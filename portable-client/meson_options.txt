@@ -1,0 +1,8 @@
+option(
+  'qt6_app',
+  type: 'feature',
+  value: 'auto',
+  description: 'Build the optional Qt 6 Widgets preview application',
+)
+option('armor_zig', type: 'string', value: 'zig', description: 'Zig 0.17.0 executable for ArmorTLS')
+option('armor_target', type: 'string', value: '', description: 'Zig target triple for cross-compiling ArmorTLS')

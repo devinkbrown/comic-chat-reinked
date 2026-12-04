@@ -1,0 +1,21 @@
+{
+  "source": "waf.avb",
+  "sha256": "debf5bd440050d4b12aa8145a54ab3e8f3fe533313501bc22d019625c1ef554e",
+  "layers": [
+    {
+      "table": "bodies2",
+      "index": 0,
+      "emotion": 9,
+      "intensity": 0,
+      "anchors": [
+        158,
+        85
+      ],
+      "file": "bodies2_000.png",
+      "size": [
+        208,
+        367
+      ]
+    }
+  ]
+}

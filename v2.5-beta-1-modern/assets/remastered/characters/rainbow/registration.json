@@ -1,0 +1,21 @@
+{
+  "source": "rainbow.avb",
+  "sha256": "2c63a4a98813f6b699c9916d5bcb45ca81762367419fd97ab208a322ced9b01e",
+  "layers": [
+    {
+      "table": "bodies2",
+      "index": 0,
+      "emotion": 9,
+      "intensity": 0,
+      "anchors": [
+        153,
+        149
+      ],
+      "file": "bodies2_000.png",
+      "size": [
+        240,
+        346
+      ]
+    }
+  ]
+}

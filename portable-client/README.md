@@ -1,0 +1,208 @@
+# Portable client core (experimental)
+
+The Qt 6 client combines the portable IRC backend with graphics and dialogue code shared with the original 2.5 Windows application. The native MFC application and Qt executable have separate UI and networking entry points. The sections below describe the shared engine and the features currently available in each client.
+
+## Original comic engine
+
+Live, echoed and replayed messages use the original English text-to-pose rules. CMake and Meson extract the eleven Windows STRINGTABLE entries when building. The MFC and Qt clients share the matcher, ordered emotion selection, registered body geometry, greedy speaker ordering and camera calculations. Actors retain previous neighbors and facing direction between panels. The order and facing of 100 test scenes match the unmodified MFC speaker ordering.
+
+The build bundles 35 avatar editions and nine backdrops in `comic-chat-art.rcc`. Keep the bundle beside the executable or under `share/comic-chat`. The original 25 avatars and six additional Art Pack characters resolve by their original names. The pose dialog offers alternative Art Pack editions of Bolo, Cro, Denise and Lynnea. The local actor uses the selected edition and retains the original basename on IRC. Peers that receive an unqualified name use their base edition. Registered pose geometry, original palettes and masks, layer order and head anchors are preserved. The backdrop renderer uses the original camera crop and selects its registered detail plane when the physical output enlarges that crop.
+
+Normal speech uses the original Woodring contour filters, beta spline, gap search and curved speaker tail. The portable library compiles the original `spline.cpp`, `splinutl.cpp` and `vector2d.cpp`. It produces the same 2,280 path points as 30 reference trajectories recorded from the original Windows GDI objects. Qt supplies Unicode text measurement and painting. The original cloud-width estimate, inter-balloon clearance, top docking and speaker-tail route exclusions govern placement. Speaker repetitions, failed fits and the original panel element limit start a new panel. A further 80 placement comparisons match native MFC. The Qt canvas also supports the classic whisper, thought and action styles. It uses the original 100-TWIP dash pattern and sampled trajectories, thought-tail ellipse placement and action-box bounds. Ninety special-style trajectories and thirty thought-tail ellipse sets were compared with Windows GDI recordings. The page uses the classic square panel sizing, row-major placement, forced breaks, speaker repetition, and five-body reaction rule. Long text is split across panels with the original 400-TWIP height allowance and continuation ellipses. Qt measures Unicode text and includes a sender/time label in each bubble, so line breaks can differ from GDI.
+
+The receiver understands `# Appears as` announcements for bundled characters, IRCX `DATA <channel> CCUDI1 :#G…E…` and inline `(#G…E…RM…T…) ` display data. It applies exact pose indices to a recognized avatar and falls back to the original emotion/intensity selection rule for other avatars. Directed speaker placement uses the named recipients. A `<Chr>` message updates the actor in a panel without adding a speech balloon. Channel history accepts inline annotations and CTCP actions. The composer supports `/me` for an outgoing IRC action. **Send pose** lists the registered expression and gesture records for each bundled character. It sends a reaction, spoken line or thought using the original avatar announcement and annotated PRIVMSG format. The native emotion wheel remains a Windows feature.
+
+**Text style** applies bold, italic, underline and the original 16-color palette to a selection or subsequent typing. Incoming and outgoing formatted messages use the native control-word decoder and encoder. Balloons retain the active format across word breaks and continuation panels. A link split between panels keeps its complete case-sensitive address. Click a web, mail or FTP link to open it, or use **Copy link address** on any recognized historical scheme. The Comic Chat wire carries literal URLs. Native and portable text layout share the classic ASCII whitespace boundaries. Qt adds Unicode shaping and a grapheme-safe break when a word exceeds the available width.
+
+The first cell shows one of the 16 original titles and the registered AVB cast icons. The cast updates as members join, speak, change nick or leave. The Windows and Qt clients share the ranking, row limits, centering and font-height calculations. Qt requests the original 12-point bold Comic Sans MS face. Systems without that font use local font substitution. **Comic font** changes the typeface and reflows the transcript.
+
+**Save comic as PDF** exports the title and conversation in the native centered print grid with page numbers, date and time. **Print comic** opens the system print dialog when Qt PrintSupport is installed at build time. A selected page range or reverse print order keeps the original physical page numbers. The PDF renderer draws each cell separately to retain the original bitmap mask operations. A paper size too small for one current cell produces an error.
+
+## Onyx voice and video calls
+
+With Qt Multimedia 6.4 or newer installed at build time, **Room call** joins the current Onyx room using the system microphone and speakers. Choose **Join with microphone and camera** to publish and view video. Closing the call window or choosing **Leave call** stops capture. The client also ends the call on disconnect, room change, removal, nickname or account change, or loss of the verified room policy. Operating-system device permissions apply.
+
+The control connection uses verified ArmorTLS. The native UDP media stream uses directional HMAC-SHA256-128 authentication and **carries unencrypted audio and video**. The call dialog displays this before joining. Rooms requiring end-to-end encryption disable native calls. Onyx browser calls use a separate encrypted WebSocket media plane. Participants on that plane cannot hear or see native callers. Native peers need a reachable advertised media host and UDP port. See the upstream [native media contract](https://github.com/devinkbrown/onyx-server/blob/9ce547ed1acb21ea820f71a07171020b3342fd81/docs/reference/native-media-mac.md).
+
+Comic Chat uses the pinned CadenceVox frame codec with 20 ms of 48 kHz mono audio per datagram and converts between this format and supported system device formats. Its CadenceVis video profile uses 80 × 60 RGB332 intra frames at up to eight frames per second. Each frame decodes independently after packet loss. Native peers need the same audio and pixel profiles. The desktop displays the most recently received video frame.
+
+Install the Qt Multimedia development module and a working platform multimedia backend to build with calls. Common package names are `qt6-multimedia-dev` on Ubuntu, `qt6-qtmultimedia-dev` and `qt6-qtmultimedia-ffmpeg` on Alpine, and `qt6-multimedia` on FreeBSD. The Windows Qt installer calls the component **Qt Multimedia**. Without this module the client builds with text chat only.
+
+`onyx_call_test` exercises signaling, device format conversion and device enumeration without opening a microphone or camera. `onyx_media_test` covers authentication, framing, codecs, ordering and malformed input. The live fixture runs both Qt call dialogs against the daemon, checks their endpoint negotiation, then transfers synthetic audio and video and verifies the decoded waveform and pixels. Provide a TLS server certificate for localhost and its issuing CA.
+
+```sh
+python3 tests/live_onyx_media.py --daemon /path/to/onyx-server --native /path/to/onyx_media_test --dialog /path/to/onyx_call_test \
+  --cert localhost.crt --key localhost.key --ca ca.crt
+```
+
+## Current implementation
+
+The `comic_chat_ircv3` library provides the following protocol components.
+
+- A bounded parser for one IRC message line, including IRCv3 message tags,
+  tag escapes, optional prefix, command, middle parameters, and trailing
+  parameter. It supports the full 8191-byte server tag header plus a 512-byte
+  IRC line. Untagged input retains the existing 8192-byte limit.
+- A CAP 302 negotiator that collects multiline listings, requests configured
+  capabilities within the IRC wire limit, waits for ACK or NAK, and sends END
+  once. It follows NEW and DEL after registration and handles legacy servers
+  that reject CAP or send a welcome without negotiating.
+- A CRLF stream framer and a regression executable covering parsing and
+  capability-state transitions in Debug and Release builds.
+
+On Linux and FreeBSD, `comic_chat_transport` exposes nonblocking IPv4 and IPv6
+TCP sockets, an event-loop descriptor, partial reads and writes, and optional
+monotonic I/O deadlines. The default connect deadline is ten seconds. System
+DNS resolution is synchronous and can outlast that deadline. The loopback
+regression test covers both address families, EOF and backpressure.
+
+The Qt 6 preview uses asynchronous TCP and the statically linked Onyx ArmorTLS
+client for TLS 1.3. DNS resolution and socket I/O run through Qt, and a background
+worker verifies the TLS handshake. On Windows, trust comes from the ROOT store and
+Windows chain policy. Linux and FreeBSD use their installed PEM CA bundles.
+Set `COMIC_CHAT_CA_FILE` to a private PEM trust bundle to select its roots for
+this application. Failed handshakes abort before IRC registration. Explicit
+plaintext connections are also available. The client registers with `NICK`/`USER`,
+answers server `PING`, joins one channel and sends and displays `PRIVMSG` text.
+During registration, the preview
+requests `message-tags`, `server-time`, `echo-message`, `batch`, `labeled-response`
+and `draft/chathistory` when the server offers the required dependencies. Server
+timestamps appear on received panels, and acknowledged echo-message makes the
+server's echo the single visible copy of an outgoing channel message.
+On joining a channel, the client requests up to 50 recent messages, subject
+to the server's advertised limit. **Load older messages** retrieves earlier
+pages using the first message's ID or server timestamp. The transcript merges
+completed pages and suppresses repeated message IDs. Historical membership
+events stay out of live channel state.
+
+On a verified Onyx account connection, an operator's channel redaction removes
+the matching message from the open conversation and its printable panels. The
+client also removes matching protected views and cached ciphertext. After Onyx
+confirms the SASL account, the client remembers the 2,048 most recently recorded
+redactions for up to 30 days across connections and application restarts. Each
+entry matches the TLS host and port, server name, confirmed account, channel
+and exact message ID. Expired entries are pruned on the next writable login
+or cache update. Entries contain timestamps and salted digests. Message
+text, room names, account names and credentials are absent from the file.
+The client hides incoming history pages if it cannot read the local index.
+Closing the application and removing `onyx-redactions-v1.bin` from its local
+application data directory clears the remembered redactions. Previously
+exported files retain their original contents.
+[IRCv3 capability negotiation](https://ircv3.net/specs/extensions/capability-negotiation) · [IRCv3 chat history](https://ircv3.net/specs/extensions/chathistory)
+
+The connection dialog defaults to guest access. For an account, choose
+**Account password (SASL PLAIN)** or **Onyx SASL session token** and enter
+the account name and its credential. Both choices require certificate-verified
+TLS. The client completes registration only after the server confirms the
+chosen mechanism succeeded. Credentials are held for the current login and
+are never saved in application settings. Onyx SASL session tokens authenticate
+an account. Restoring a channel attachment with `SESSION RESUME` is a separate
+server operation. [IRCv3 SASL](https://ircv3.net/specs/extensions/sasl-3.2) · [Onyx authentication mechanisms](https://github.com/devinkbrown/onyx-server/blob/9ce547ed1acb21ea820f71a07171020b3342fd81/docs/reference/commands/accounts-services.md)
+
+For a reusable Onyx attachment, select **Remember this attachment until exit** when signing in. After disconnecting, select **Resume remembered attachment** and sign in to the same TLS host, port and account. The client accepts a local credential from the registered server, keeps it in this window's memory, and waits for Onyx to confirm the resume. The server restores the nickname and channel memberships. The client skips the connection dialog's channel on resume. Legacy credentials reuse the logical session. Composite local credentials restore the selected physical attachment. A declined or timed-out resume disconnects and leaves the credential available for a manual retry. Closing the window discards it. Cross-node mesh credentials and unattended reconnect remain open.
+
+With a locally built Onyx daemon and the Qt tests, run `python tests/live_onyx_attachment.py <onyx-server> <qt_irc_test>` from `portable-client`. The test starts disposable loopback nodes for legacy and composite credentials. It checks the restored room and identity, incoming and outgoing sibling-message copies, read-marker updates and rewind.
+
+On authenticated TLS connections the Qt client negotiates `onyx/session-sync` and `onyx/bouncer` when available. **Private messages** shows incoming user messages and the original sender and recipient of copies delivered to sibling sessions. Select a message to reply or enter one nickname in **To nickname**. When the server supplies account tags, a reply to a sibling copy selects the other participant. For an ambiguous copy, select the sender or recipient cell explicitly. The inbox uses the server echo when available, and keeps the latest 256 messages in memory until disconnect. Selecting an unread message clears its unread flag and advances the peer's account read marker when the server provides a timestamp and supports read markers. **Mark channel read** records the timestamp of the newest delivered room message. On a later join, Onyx can rewind up to 64 retained messages after that account's marker. The client combines the rewind with requested channel history and recognizes overlapping message IDs.
+
+The Qt preview requires Qt 6 Widgets and Qt 6 Network. Automatic reconnect and complete channel rosters remain unfinished.
+
+## Build and run the test
+
+Requirements: CMake 3.25 or newer, or Meson with Ninja, and a C++ compiler with
+the C++26 features needed by this source. The core and tests need no third-party
+libraries. The optional graphical preview requires Zig 0.17.0, Python 3 and Qt 6 Widgets (6.2 or newer) and
+is included automatically when Qt is available; a missing Qt installation does
+not prevent building the core. On Linux and FreeBSD, installing the preview also
+installs a desktop application entry.
+
+Put Zig on the build PATH or provide its executable with `-DARMOR_ZIG=<path>`
+in CMake or `-Darmor_zig=<path>` in Meson. Cross-builds also require the Zig
+target triple in `ARMOR_TARGET` or `armor_target`. The linked TLS engine and
+source distribution information are in [armortls](../armortls/README.md).
+
+From this directory:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+To build just the core without probing for Qt, configure with
+`-DCOMIC_CHAT_BUILD_QT_APP=OFF`. To install the Qt preview on Linux or FreeBSD,
+run `cmake --install build --prefix <prefix>` after building.
+
+For a Visual Studio multi-configuration generator, select the same configuration for build and test.
+
+```sh
+cmake --build build --config Debug
+ctest --test-dir build -C Debug --output-on-failure
+```
+
+On Windows, the Qt preview needs Qt's DLLs and platform plugin beside the executable.
+Deploy them with the Qt kit used to configure the build:
+
+```powershell
+cmake --build build --config Debug
+./scripts/deploy-qt-windows.ps1 `
+  -Executable ./build/Debug/comic-chat-portable.exe `
+  -QtBin C:/Qt/6.8.3/msvc2022_64/bin
+```
+
+The script detects Debug versus Release from the executable's Qt DLL imports. Set
+`-BuildMode Debug` or `-BuildMode Release` to override detection. For a
+single-configuration generator or Meson, pass the corresponding executable path
+(for example `build/comic-chat-portable.exe`). It uses `windeployqt` to place the
+matching Qt runtime DLLs, the Windows platform plugin, the offscreen platform plugin
+used by the Qt test, and the MSVC runtime beside the executable. Copy or zip the
+entire deployed output directory when distributing
+the app; launch the executable directly from that directory. For CMake, the kit
+path can be read from `Qt6_DIR` in `build/CMakeCache.txt` (the `bin` directory is
+three levels above `lib/cmake/Qt6`).
+
+Meson with Ninja:
+
+```sh
+meson setup build-meson --buildtype=debug
+meson compile -C build-meson
+meson test -C build-meson --print-errorlogs
+```
+
+Meson uses `-Dqt6_app=disabled` to skip Qt detection, `enabled` to require Qt,
+or `auto` (the default) to build the preview when Qt 6 Widgets is available.
+
+These are the intended build and test workflows. They are not a claim that
+every compiler/generator combination has been validated.
+
+## Onyx support status
+
+The Qt client and original MFC client detect an Onyx capability in CAP LS or NEW. Choosing the Onyx room policy option explicitly also covers servers that withhold vendor capabilities. That option requires TLS. Use it when configuring a known Onyx server. Both clients obtain the live server identity from registration and check the selected room's security posture through the verified ArmorTLS connection.
+
+On joining an Onyx room, the client enters IRCX mode and queries `PROP #room SECURITY,encryption-policy`. The server's computed `SECURITY` property must explicitly report `off` or `optional` before a new ordinary room message can be sent. If the stored property is also present, the values must agree. An unknown or required policy locks sending. Live property notifications revoke an existing permission, including when a reply to an older query is still arriving. The classic client applies the check separately to its open rooms. Both render unavailable encrypted records as `[Encrypted room message]`.
+
+The authenticated read describes the server's current view. IRCX numerics 818 and 819 omit mesh signatures, revisions and signing keys. A server-side change can precede delivery of its notification to the client. The client checks the last confirmed state and discards unsent application output on observed revocation. Already transmitted bytes cannot be recalled. The pinned [Onyx client contract](https://github.com/devinkbrown/onyx-server/blob/9ce547ed1acb21ea820f71a07171020b3342fd81/docs/reference/protocol/onyx-client-contract.v2.json) specifies the additional authenticated group sessions required to send to encrypted rooms.
+
+**Verify Onyx devices** is available after signing in over verified TLS. To verify another account, look up its devices, select its registered ID and enter the SHA-256 signing fingerprint supplied by its owner over an independent channel. Reviews last for the current connection. A complete directory response is required. Logout and disconnect clear the review.
+
+Choose **Enroll this device** to keep a stable account-specific identity in Windows Credential Manager or a desktop Secret Service. Linux and FreeBSD builds discover libsecret 0.19 or later at build time. The OS credential store must be available to enroll. The client stores the key before sending its public ODD1 record to the selected server. **Show local device** displays its public ID and signing fingerprint. **Retire this device** confirms the server's deletion and an updated directory before erasing local keys. An interrupted retirement can be retried after reconnecting to the same endpoint and account.
+
+The native group engine verifies signed OGC1-v2 controls against reviewed devices, checks the OGCMT2 chain and roster, opens OGW1 welcomes addressed to the local device, and seals ONYXROOM1 messages. The Qt client offers protected text and comics after explicit device and room review. The original MFC client keeps required-room composition locked. Media in required rooms also remains locked. [First-party group protocol](https://github.com/devinkbrown/onyx/blob/d32dae705b199326cfe43a2b9664bd075488d577/docs/protocol/group-e2ee-c1.md)
+
+Both users enroll their own devices and compare SHA-256 signing fingerprints over an independent channel. **Protected Onyx room** uses the same configured network ID on both clients. A room operator creates a required room, chooses a passphrase for the encrypted backup and starts its first epoch while alone. When a member joins, the operator reviews the full device roster and rotates the key. The joining member independently compares the operator fingerprint, epoch and commit hash before approving the checkpoint. Each send refreshes room membership, operator authority and all registered devices. A lost connection, cancelled unlabelled request or unverified roster can require another review or reconnection.
+
+The printable transcript shows a placeholder. Successfully opened messages use a separate, transient comic view. A bounded ciphertext cache holds up to 128 messages and 384 KiB for the selected room and physical account connection. **Refresh encrypted room history** requests the server's recent page. The client can open current-epoch messages after approval, including messages received while reviewing membership. Onyx history can omit sender account tags. Such messages display under **Room history** after group authentication. The client uses the same authenticated nonce check for history and live messages. Credential release and identity or trust changes dispose of the private view. For an earlier epoch this device accepted during the current room session, select its encrypted backup file, enter the past epoch and backup passphrase, and choose **Verify past-epoch backup**. Compare the original operator's signing fingerprint through an independent channel, enter it and choose **Open verified past-epoch history**. This opens retained ciphertext in a separate **Recovered room history** window. Backup verification supports the first-party ONYXGBK1 device format and ONYXGBK2 portable same-account format. It requires the original signed receipt among the room's 128 most recent accepted epochs and a currently verified room key. Closing the connection or changing rooms discards these in-memory receipts. A prepared import expires after five minutes. Imported historical keys serve only the history window.
+
+The native group regression covers three devices, signed forks, welcome reordering, peer removal and replay. The local `tests/live_onyx_group.py` fixture takes a pinned daemon executable, the native test binary and a test TLS chain. Its `--qt-client-test` option runs two actual client windows through enrollment, cross-verification, rotation, checkpoint admission, concurrent sends, redacted printing data, server history recovery and retirement. `tests/upstream_backup_test.mjs` takes the native test binary and a checkout of the pinned first-party client. It verifies native-to-reference and reference-to-native backup recovery, signed-receipt and account binding, authenticated message opening, input bounds, tampering and preservation of the live epoch.
+
+## Remaining work
+
+- Expand interoperability coverage against live IRCv3 and Onyx servers.
+- Define the portable client's architecture and supported platforms, then add
+  transport, registration, authentication, and application layers.
+- Implement the capability behaviors the client actually supports; do not
+  request capabilities solely because a server advertises them.
+- Add an Onyx integration against the current client contract, including its
+  transport and security requirements, before claiming Onyx support.
+- Decide how this component is packaged and whether it will eventually replace
+  or coexist with any parts of the MFC client.

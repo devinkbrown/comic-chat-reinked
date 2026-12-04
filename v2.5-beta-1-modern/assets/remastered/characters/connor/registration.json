@@ -1,0 +1,231 @@
+{
+  "source": "connor.avb",
+  "sha256": "42a2ec880a6f2f1f0b4807c6452d3e4131c88c2716c5a8c21fb0367c1d8c0522",
+  "layers": [
+    {
+      "table": "bodies2",
+      "index": 0,
+      "emotion": 5,
+      "intensity": 204,
+      "anchors": [
+        133,
+        131
+      ],
+      "file": "bodies2_000.png",
+      "size": [
+        187,
+        416
+      ]
+    },
+    {
+      "table": "bodies2",
+      "index": 1,
+      "emotion": 9,
+      "intensity": 0,
+      "anchors": [
+        133,
+        131
+      ],
+      "file": "bodies2_001.png",
+      "size": [
+        166,
+        421
+      ]
+    },
+    {
+      "table": "bodies2",
+      "index": 2,
+      "emotion": 8,
+      "intensity": 255,
+      "anchors": [
+        133,
+        131
+      ],
+      "file": "bodies2_002.png",
+      "size": [
+        192,
+        423
+      ]
+    },
+    {
+      "table": "bodies2",
+      "index": 3,
+      "emotion": 3,
+      "intensity": 153,
+      "anchors": [
+        133,
+        131
+      ],
+      "file": "bodies2_003.png",
+      "size": [
+        184,
+        424
+      ]
+    },
+    {
+      "table": "bodies2",
+      "index": 4,
+      "emotion": 3,
+      "intensity": 102,
+      "anchors": [
+        133,
+        131
+      ],
+      "file": "bodies2_004.png",
+      "size": [
+        162,
+        419
+      ]
+    },
+    {
+      "table": "bodies2",
+      "index": 5,
+      "emotion": 1,
+      "intensity": 153,
+      "anchors": [
+        133,
+        131
+      ],
+      "file": "bodies2_005.png",
+      "size": [
+        161,
+        408
+      ]
+    },
+    {
+      "table": "bodies2",
+      "index": 6,
+      "emotion": 6,
+      "intensity": 255,
+      "anchors": [
+        133,
+        131
+      ],
+      "file": "bodies2_006.png",
+      "size": [
+        166,
+        419
+      ]
+    },
+    {
+      "table": "bodies2",
+      "index": 7,
+      "emotion": 7,
+      "intensity": 255,
+      "anchors": [
+        133,
+        131
+      ],
+      "file": "bodies2_007.png",
+      "size": [
+        166,
+        419
+      ]
+    },
+    {
+      "table": "bodies2",
+      "index": 8,
+      "emotion": 1,
+      "intensity": 255,
+      "anchors": [
+        133,
+        131
+      ],
+      "file": "bodies2_008.png",
+      "size": [
+        183,
+        432
+      ]
+    },
+    {
+      "table": "bodies2",
+      "index": 9,
+      "emotion": 8,
+      "intensity": 255,
+      "anchors": [
+        133,
+        131
+      ],
+      "file": "bodies2_009.png",
+      "size": [
+        183,
+        432
+      ]
+    },
+    {
+      "table": "bodies2",
+      "index": 10,
+      "emotion": 5,
+      "intensity": 127,
+      "anchors": [
+        133,
+        131
+      ],
+      "file": "bodies2_010.png",
+      "size": [
+        195,
+        431
+      ]
+    },
+    {
+      "table": "bodies2",
+      "index": 11,
+      "emotion": 1,
+      "intensity": 76,
+      "anchors": [
+        133,
+        131
+      ],
+      "file": "bodies2_011.png",
+      "size": [
+        182,
+        432
+      ]
+    },
+    {
+      "table": "bodies2",
+      "index": 12,
+      "emotion": 9,
+      "intensity": 0,
+      "anchors": [
+        133,
+        131
+      ],
+      "file": "bodies2_012.png",
+      "size": [
+        182,
+        432
+      ]
+    },
+    {
+      "table": "bodies2",
+      "index": 13,
+      "emotion": 2,
+      "intensity": 255,
+      "anchors": [
+        133,
+        131
+      ],
+      "file": "bodies2_013.png",
+      "size": [
+        210,
+        413
+      ]
+    },
+    {
+      "table": "bodies2",
+      "index": 14,
+      "emotion": 9,
+      "intensity": 0,
+      "anchors": [
+        133,
+        131
+      ],
+      "file": "bodies2_014.png",
+      "size": [
+        168,
+        422
+      ]
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "base_sha256": "25a9d1854adf4dbf303c682130a4857094c20d381485ef4ecbc4640a2d37759b",
+  "edition_sha256": "243cc234a60186918abbe1f41c4700fad9a1ebe0b15c85aa92c68a0898a612a2",
+  "layers": {
+    "faces2_000.png": "faces2_000.png",
+    "faces2_003.png": "faces2_002.png",
+    "faces2_004.png": "faces2_003.png",
+    "faces2_006.png": "faces2_005.png",
+    "faces2_008.png": "faces2_006.png",
+    "faces2_009.png": "faces2_007.png",
+    "faces2_010.png": "faces2_010.png",
+    "faces2_011.png": "faces2_011.png",
+    "faces2_012.png": "faces2_012.png",
+    "torsos2_000.png": "torsos2_000.png",
+    "torsos2_001.png": "torsos2_001.png",
+    "torsos2_002.png": "torsos2_002.png",
+    "torsos2_005.png": "torsos2_004.png",
+    "torsos2_006.png": "torsos2_005.png",
+    "torsos2_009.png": "torsos2_007.png",
+    "torsos2_011.png": "torsos2_008.png",
+    "torsos2_012.png": "torsos2_009.png",
+    "torsos2_015.png": "torsos2_012.png"
+  }
+}

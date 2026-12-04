@@ -1,0 +1,182 @@
+name: Build unofficial modern clients
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/build-modern.yml"
+      - "scripts/**"
+      - "LICENSE"
+      - "docs/MODERNIZATION.md"
+      - "v2.5-beta-1/res/**"
+      - "v2.5-beta-1/comicart/**"
+      - "v2.5-beta-1/artpack1/**"
+      - "v1.0-pre-modern/**"
+      - "v2.5-beta-1-modern/**"
+      - "armortls/**"
+      - "portable-client/ircv3.cpp"
+      - "portable-client/ircv3.h"
+      - "portable-client/tests/tls_fixture.h"
+      - "artifacts/inc/**"
+      - "artifacts/lib/i386/zlib.lib"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build, package, and smoke test
+    runs-on: windows-2022
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+
+      - name: Set up Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.0
+
+      - name: Verify original-format art and remastered UI resources
+        shell: pwsh
+        run: |
+          python -m pip install Pillow
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest scripts/test_extract_comic_art.py scripts/test_remaster_comic_art.py scripts/test_native_ui_art.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Validate remastered art assets
+        shell: pwsh
+        run: |
+          $assetDirectory = "v2.5-beta-1-modern/assets/remastered"
+          $pngFiles = @("comic-chat-app.png", "connect-network.png", "den-background.png", "room.png")
+          $icoFiles = @("comic-chat-app.ico", "connect-network.ico", "room.ico")
+
+          foreach ($name in $pngFiles) {
+            $file = Join-Path $assetDirectory $name
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing remastered art asset: $file" }
+            $bytes = [IO.File]::ReadAllBytes($file)
+            $signature = [byte[]](137, 80, 78, 71, 13, 10, 26, 10)
+            if ($bytes.Length -lt 24 -or -not [Linq.Enumerable]::SequenceEqual([byte[]]$bytes[0..7], $signature)) { throw "Invalid PNG asset: $file" }
+            $width = [Net.IPAddress]::NetworkToHostOrder([BitConverter]::ToInt32($bytes, 16))
+            $height = [Net.IPAddress]::NetworkToHostOrder([BitConverter]::ToInt32($bytes, 20))
+            if ($width -le 0 -or $height -le 0) { throw "PNG has invalid dimensions: $file" }
+          }
+
+          foreach ($name in $icoFiles) {
+            $file = Join-Path $assetDirectory $name
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing remastered art asset: $file" }
+            $bytes = [IO.File]::ReadAllBytes($file)
+            if ($bytes.Length -lt 22 -or $bytes[0] -ne 0 -or $bytes[1] -ne 0 -or $bytes[2] -ne 1 -or $bytes[3] -ne 0) { throw "Invalid ICO header: $file" }
+            $imageCount = [BitConverter]::ToUInt16($bytes, 4)
+            if ($imageCount -lt 1 -or $bytes.Length -lt (6 + 16 * $imageCount)) { throw "ICO has an invalid image directory: $file" }
+          }
+
+          Write-Host "Validated $($pngFiles.Count) PNG and $($icoFiles.Count) ICO remastered assets."
+      - name: Build both modernized clients
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%I"
+          if not defined VSINSTALL (
+            echo No Visual Studio C++ installation was found.
+            exit /b 1
+          )
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvars32.bat"
+          if errorlevel 1 exit /b 1
+          if not exist "%VCToolsInstallDir%ATLMFC\lib\spectre\x86" (
+            echo The x86 Spectre-mitigated MFC libraries are missing.
+            exit /b 1
+          )
+
+          if exist "v1.0-pre-modern\Release" rmdir /s /q "v1.0-pre-modern\Release"
+          pushd "v1.0-pre-modern"
+          nmake /f chat.mak CFG="chat - Win32 Release"
+          if errorlevel 1 exit /b 1
+          popd
+
+          if exist "v2.5-beta-1-modern\Release" rmdir /s /q "v2.5-beta-1-modern\Release"
+          pushd "v2.5-beta-1-modern"
+          nmake /f chat.mak CFG="chat - Win32 Release"
+          if errorlevel 1 exit /b 1
+          popd
+
+      - name: Run classic DCC loopback regression
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%I"
+          if not defined VSINSTALL exit /b 1
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvars32.bat"
+          if errorlevel 1 exit /b 1
+          pwsh -NoProfile -File "v2.5-beta-1-modern\tests\test-dcc.ps1"
+          if errorlevel 1 exit /b 1
+
+      - name: Run classic IRC send queue regression
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%I"
+          if not defined VSINSTALL exit /b 1
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvars32.bat"
+          if errorlevel 1 exit /b 1
+          pwsh -NoProfile -File "v2.5-beta-1-modern\tests\test-classic-network.ps1" -TestName irc-send-queue
+          if errorlevel 1 exit /b 1
+
+      - name: Build static x64 zlib
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'zlib-1.4.tar.gz'
+          Invoke-WebRequest 'https://zlib.net/fossils/zlib-1.4.tar.gz' -OutFile $archive
+          $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne '02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584') { throw 'Unexpected zlib archive hash' }
+          tar -xf $archive -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake -S "$env:RUNNER_TEMP/zlib-1.4" -B "$env:RUNNER_TEMP/zlib-x64" -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DZLIB_BUILD_SHARED=OFF -DZLIB_BUILD_TESTING=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build "$env:RUNNER_TEMP/zlib-x64" --config Release --target zlibstatic
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build and test the original x64 client with ArmorTLS and SASL
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%I"
+          if not defined VSINSTALL exit /b 1
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          pwsh -NoProfile -File "v2.5-beta-1-modern\tests\test-classic-network.ps1" -TestName irc-armor -ZlibLibrary "%RUNNER_TEMP%\zlib-x64\Release\libzs.lib"
+          if errorlevel 1 exit /b 1
+
+      - name: Verify the native x64 MFC ArmorTLS transport
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%I"
+          if not defined VSINSTALL exit /b 1
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          pwsh -NoProfile -File "v2.5-beta-1-modern\tests\test-classic-armor.ps1"
+          if errorlevel 1 exit /b 1
+
+      - name: Create archival ZIP files
+        shell: pwsh
+        run: |
+          $zigExe = (Get-Command zig -ErrorAction Stop).Source
+          $zigLicense = Join-Path (Split-Path $zigExe) 'LICENSE'
+          ./scripts/package-modern-builds.ps1 -SourceRepositoryUrl "${{ github.server_url }}/${{ github.repository }}" -ZlibLicense "$env:RUNNER_TEMP/zlib-1.4/LICENSE" -ZigLicense $zigLicense
+
+      - name: Smoke test from random folders
+        shell: pwsh
+        run: ./scripts/smoke-test-modern-builds.ps1
+
+      - name: Upload unofficial builds and x64 preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: comic-chat-unofficial-modern-builds-${{ github.sha }}
+          path: |
+            out/modern-builds/*.zip
+            out/modern-builds/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 90

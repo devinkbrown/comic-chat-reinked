@@ -1,0 +1,146 @@
+[
+  {
+    "source": "v2.5-beta-1/comicart/buckroom.bgb",
+    "source_sha256": "238dd00e0db35e48274d60a3eca29fb0d35dbae6df6ee2774e79ea603654a677",
+    "painting": "buckroom.png",
+    "native_size": [
+      350,
+      350
+    ],
+    "painting_size": [
+      1400,
+      1400
+    ],
+    "scale": 4,
+    "painting_sha256": "422f18f68aef5567fff6ede3a1a449d6eb69fc0e9d0637f4c49f6ac40907063f",
+    "bgb_sha256": "bb4a53b5f077715ad6e3092c199d9902dbddbd327e32adb99109e9a3b3c2cce8"
+  },
+  {
+    "source": "v2.5-beta-1/comicart/clouds.bgb",
+    "source_sha256": "c5b38349c32dd70b0912cb75000176a1d8d45bc669ea14966683e453a2797a6a",
+    "painting": "clouds.png",
+    "native_size": [
+      640,
+      480
+    ],
+    "painting_size": [
+      1280,
+      960
+    ],
+    "scale": 2,
+    "painting_sha256": "6dc363bd212545948c3682c7f26d7ee604030ca40944d25420004b1a47341adb",
+    "bgb_sha256": "45791196f59d6d28d3b3d2b80ef98f6d1f098b097dc7bd88a795633b1bc65f10"
+  },
+  {
+    "source": "v2.5-beta-1/comicart/field.bgb",
+    "source_sha256": "12e1fc1169e478feb05dadb416988dfa6b6bef20d3c8d54f46f75a95392b6162",
+    "painting": "field.png",
+    "native_size": [
+      315,
+      315
+    ],
+    "painting_size": [
+      1260,
+      1260
+    ],
+    "scale": 4,
+    "painting_sha256": "da08983be2b2f697e4c9cae9627cfb2fcd47299ae354c9f1e45ffb5d64c9468c",
+    "bgb_sha256": "a83a3d4873fda685daea3dc2790efd4c97cd564be50c770060f8c3b1822966ea"
+  },
+  {
+    "source": "v2.5-beta-1/comicart/pastoral.bgb",
+    "source_sha256": "9a95e496655b1e26acc11a4465c8dbbb8b76d358b3ec85084ed320871ed385e3",
+    "painting": "pastoral.png",
+    "native_size": [
+      315,
+      315
+    ],
+    "painting_size": [
+      1260,
+      1260
+    ],
+    "scale": 4,
+    "painting_sha256": "3c1e98a24d5ae3c300613bd0125245ef38d96359cc338acd952a713151b4d381",
+    "bgb_sha256": "fe5eb5cea9a977abb9d7431e7a5f28d5a8dce19e6366e4931254b095164b80f4"
+  },
+  {
+    "source": "v2.5-beta-1/comicart/room.bgb",
+    "source_sha256": "e8de014a4e155fa1ddbb19daf138aa195b1b2cbb652859fd0e7328708beb95c8",
+    "painting": "room.png",
+    "native_size": [
+      315,
+      315
+    ],
+    "painting_size": [
+      1260,
+      1260
+    ],
+    "scale": 4,
+    "painting_sha256": "65df8637124f7c206f8e5185243ec19f95e84c5962d913e35ab0b4c189f515ec",
+    "bgb_sha256": "289ab3377c0754ec4744ac23fc1fef1519ae0fef9142186f4b4161e2232328b3"
+  },
+  {
+    "source": "v2.5-beta-1/comicart/space.bgb",
+    "source_sha256": "4a33747ddc4727cf71428afddb3644bb578097863f594f7ec45ca316549eb8aa",
+    "painting": "space.png",
+    "native_size": [
+      350,
+      350
+    ],
+    "painting_size": [
+      1400,
+      1400
+    ],
+    "scale": 4,
+    "painting_sha256": "f8cf9e16665504304a9b51b59fd71973238bdeef8e5c71bccef9a9a6ffec3ef9",
+    "bgb_sha256": "26d7c0d0feb3e9a167ae8ded146c5662af56ee24289111c7c3b88ba1935176a0"
+  },
+  {
+    "source": "v2.5-beta-1/comicart/yellow.bgb",
+    "source_sha256": "28b5b879ac6345c3303a680bf6b58fa81aa8d823a92ae4decf79ff3c70c38de2",
+    "painting": "yellow.png",
+    "native_size": [
+      315,
+      315
+    ],
+    "painting_size": [
+      1260,
+      1260
+    ],
+    "scale": 4,
+    "painting_sha256": "f7d998de6116ff1a8388ebca53ce4e51c8a79eacad1be1ee8596726cef6c3b35",
+    "bgb_sha256": "a70b83e905f9ad2e9af0b5a15e5bc5defd6876de6278f3988ae1cd128ef69c6c"
+  },
+  {
+    "source": "v2.5-beta-1/artpack1/den.bgb",
+    "source_sha256": "7070ce2e3e189de1b01a53f6a693c664ed359b0523f1cfe0088190e824af4fea",
+    "painting": "den.png",
+    "native_size": [
+      315,
+      315
+    ],
+    "painting_size": [
+      1260,
+      1260
+    ],
+    "scale": 4,
+    "painting_sha256": "e977acd279fe0f5ce9d3479497f3db26886c8e039fa96ce7899f88457e68811d",
+    "bgb_sha256": "0d490d858ea3a1202e36367944d918535da5334cc9686200dc6fd97aad1d6b18"
+  },
+  {
+    "source": "v2.5-beta-1/artpack1/volcano.bgb",
+    "source_sha256": "0fae9a4b4352406d250bab825e2bba79745caf731ce0bf621b9d3bacea624e85",
+    "painting": "volcano.png",
+    "native_size": [
+      315,
+      315
+    ],
+    "painting_size": [
+      1260,
+      1260
+    ],
+    "scale": 4,
+    "painting_sha256": "013a608c172eaac48ba008542995e48d7463c0455d4cc0bb0601bdc1972311af",
+    "bgb_sha256": "1e93ce2c8980fea0b222c9d21df2e4bb9ac955b0f5a42a22f1395d7a8c88eb68"
+  }
+]

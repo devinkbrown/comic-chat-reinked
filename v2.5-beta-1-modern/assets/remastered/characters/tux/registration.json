@@ -1,0 +1,21 @@
+{
+  "source": "tux.avb",
+  "sha256": "1d9ccdb01e8edec37997f15b641c8391c87db12bbdd21f79f8d5da1e767eb182",
+  "layers": [
+    {
+      "table": "bodies2",
+      "index": 0,
+      "emotion": 9,
+      "intensity": 0,
+      "anchors": [
+        104,
+        78
+      ],
+      "file": "bodies2_000.png",
+      "size": [
+        167,
+        393
+      ]
+    }
+  ]
+}

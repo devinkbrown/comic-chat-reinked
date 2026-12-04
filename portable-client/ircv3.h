@@ -1,0 +1,193 @@
+#pragma once
+
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace ircv3 {
+
+struct Message {
+    std::map<std::string, std::optional<std::string>> tags;
+    std::string prefix;
+    std::string command;
+    std::vector<std::string> parameters;
+};
+
+// Parses one IRC line, optionally terminated by CRLF. Limits bound memory use.
+std::optional<Message> parse(std::string_view line);
+
+// Reassembles CRLF-terminated messages from arbitrary transport reads.
+// After invalid input, the buffer must be reset before accepting more data.
+class LineBuffer {
+public:
+    bool append(std::string_view bytes, std::vector<std::string>& lines);
+    void reset();
+
+private:
+    std::string pending_;
+    bool failed_ = false;
+};
+
+// begin() starts negotiation for a new connection and returns its first command.
+// receive() returns complete outbound commands without CRLF. Without begin(),
+// the object remains a passive tracker for callers that drive negotiation.
+class Capabilities {
+public:
+    enum class Auth { off, negotiating, challenge, payload, result, authenticated, failed };
+    std::string begin(std::set<std::string> implemented, std::string mechanism = {});
+    std::vector<std::string> receive(const Message& message);
+    std::vector<std::string> requestable(const std::set<std::string>& implemented) const;
+    bool enabled(std::string_view name) const;
+    std::vector<std::string> request_group_features();
+    bool listing_complete() const { return listing_complete_; }
+    Auth auth() const { return auth_; }
+    void payload_sent() { if (auth_ == Auth::payload) auth_ = Auth::result; }
+    const std::map<std::string, std::string>& offered() const { return offered_; }
+
+private:
+    enum class Phase { passive, listing, requesting, finished, unavailable };
+    Phase phase_ = Phase::passive;
+    Auth auth_ = Auth::off;
+    std::string mechanism_;
+    std::set<std::string> implemented_;
+    std::set<std::string> pending_;
+    std::set<std::string> declined_;
+    std::vector<std::string> requests();
+    std::map<std::string, std::string> offered_;
+    std::set<std::string> enabled_;
+    bool listing_complete_ = false;
+    bool listing_in_progress_ = false;
+};
+
+enum class RoomEncryption { unknown, off, optional, required };
+
+// One selected room per session. A property notification revokes the previous
+// verdict until the authenticated server completes a fresh IRCX property read.
+class RoomPolicy {
+public:
+    void reset(bool onyx = false);
+    void recognize() { onyx_ = true; }
+    void select(std::string room);
+    void hold_local_change();
+    std::optional<std::string> finish_local_change();
+    std::optional<std::string> receive(const Message& message, bool verified_tls, std::string_view nick);
+    std::optional<std::string> query();
+    bool active() const { return onyx_; }
+    RoomEncryption encryption() const { return verdict_; }
+    bool allows_message(std::string_view targets) const;
+
+private:
+    bool onyx_ = false, verified_ = false, asked_ircx_ = false, ircx_ = false;
+    bool local_change_=false;
+    bool needs_read_ = false, invalidated_ = false, malformed_ = false;
+    std::string server_, room_, reading_;
+    RoomEncryption verdict_ = RoomEncryption::unknown;
+    std::optional<RoomEncryption> computed_, stored_;
+};
+
+// The classic client supports many rooms and also uses PROP for normal IRCX
+// operations. Numeric replies have no request ID. Track their wire order.
+class ClassicRoomPolicies {
+public:
+    struct Result { std::vector<std::string> send; bool consumed=false; };
+    void reset(bool explicit_onyx=false);
+    Result receive(const Message& message,bool verified_tls);
+    bool outbound(std::string_view line);
+    void output_drained() {queued_rooms_.clear();}
+    bool queued_allowed() const;
+    bool allows(std::string_view room) const;
+    RoomEncryption encryption(std::string_view room) const;
+    bool redact_content(std::string_view targets) const;
+    void hold_policy_change(std::string_view room);
+    std::vector<std::string> finish_policy_change(std::string_view room);
+    bool active() const {return seed_.active();}
+private:
+    struct Slot { RoomPolicy policy; bool joined=false; bool changing=false; };
+    void issue(Slot& slot,std::string command,Result& result);
+    void invalidate();
+    Slot* protected_slot(std::string_view room);
+    const Slot* protected_slot(std::string_view room) const;
+    std::string case_mapping_;
+    RoomPolicy seed_;
+    std::map<std::string,Slot> rooms_;
+    std::map<std::string,std::deque<bool>> prop_requests_;
+    std::optional<Message> ircx_reply_;
+    std::set<std::string> queued_rooms_;
+    std::string nick_,server_;
+    bool asked_ircx_=false,verified_=false,disabled_=false;
+};
+
+bool encrypted_room_message(const Message& message);
+std::string display_room_message(const Message& message);
+
+struct HistoryEntry {
+    std::string sender, text, msgid, time;
+    std::optional<Message> sealed;
+};
+
+struct HistoryResult {
+    enum class Kind { live, consumed, page, rewind, failed, invalid };
+    Kind kind = Kind::consumed;
+    std::vector<HistoryEntry> entries{};
+    std::string detail{};
+};
+
+// One connection, one selected channel and one outstanding history request.
+// Batch members are classified before the caller applies live IRC state changes.
+class ChannelHistory {
+public:
+    void select(std::string channel);
+    void cancel();
+    void expire();
+    bool can_request() const { return !channel_.empty() && !pending_ && !exhausted_; }
+    bool pending() const { return pending_.has_value(); }
+    std::optional<std::string> request(bool labeled);
+    HistoryResult receive(const Message& message, bool onyx_bouncer = false);
+    bool accept_redaction(const Message& message, std::string_view server);
+    bool redacted(std::string_view id) const;
+    // Keep room aliases from separate IRC case mappings in separate indexes.
+    std::string redaction_room_key() const {return case_mapping_+'\0'+channel_key(channel_);}
+    using RedactionLookup=std::function<bool(const std::string&,std::string_view)>;
+    void set_redaction_lookup(RedactionLookup lookup) {stored_redaction_=std::move(lookup);}
+    void clear_redactions() {stored_redaction_={};redactions_.clear();redaction_order_.clear();}
+
+private:
+    struct Batch {
+        std::string parent, label, history_id;
+        bool history_response = false;
+    };
+    struct Request {
+        std::string label, root, history_id;
+        bool history_closed = false;
+        bool end_of_history = false;
+        std::vector<HistoryEntry> entries;
+    };
+    HistoryResult batch(const Message& message, const std::string& parent, const std::string& label, bool onyx_bouncer);
+    HistoryResult finish();
+    void isupport(const Message& message);
+    bool same_channel(std::string_view a, std::string_view b) const;
+    bool issued_label(std::string_view label) const;
+
+    std::map<std::string, Batch> batches_;
+    std::optional<Request> pending_;
+    std::optional<std::vector<HistoryEntry>> rewind_;
+    std::string channel_, cursor_;
+    std::uint64_t next_label_ = 0;
+    unsigned limit_ = 50;
+    bool exhausted_ = false;
+    std::vector<std::string> refs_{"msgid", "timestamp"};
+    std::string case_mapping_ = "rfc1459";
+    std::map<std::string, std::set<std::string, std::less<>>> redactions_;
+    std::deque<std::pair<std::string,std::string>> redaction_order_;
+    RedactionLookup stored_redaction_;
+    char fold_channel_char(char value) const;
+    std::string channel_key(std::string_view name) const;
+};
+
+} // namespace ircv3

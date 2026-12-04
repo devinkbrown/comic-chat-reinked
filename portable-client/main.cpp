@@ -1,0 +1,1564 @@
+#include <QApplication>
+#include <QPointer>
+#include <QDateTime>
+#include <QStandardPaths>
+#include <QCryptographicHash>
+#include <QGuiApplication>
+#include <QScreen>
+#include <QWindow>
+#include <QFont>
+#include <QFontMetrics>
+#include <QMainWindow>
+#include <QPainter>
+#include <QPainterPath>
+#include <QSplitter>
+#include <QListWidget>
+#include <QTreeWidget>
+#include <QTextEdit>
+#include "private_inbox.h"
+#include <QPushButton>
+#include <QToolBar>
+#include <QToolButton>
+#include <QStatusBar>
+#include <QLabel>
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QVector>
+#include <QSet>
+#include <QTimer>
+#include <QStyle>
+#include <QAction>
+#include <QFileDialog>
+#include <QFontDialog>
+#include <QPdfWriter>
+#include <QSaveFile>
+#ifdef COMIC_CHAT_PRINT_DIALOG
+#include <QPrintDialog>
+#include <QPrinter>
+#endif
+#include <QFrame>
+#include <QDialog>
+#include <QFormLayout>
+#include <QLineEdit>
+#include <QSpinBox>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QInputDialog>
+#include <QEvent>
+#include <QKeyEvent>
+#include <QTcpSocket>
+#include <QCloseEvent>
+#include <QFutureWatcher>
+#include <QPromise>
+#include <QThreadPool>
+#include <memory>
+#ifdef COMIC_CHAT_MULTIMEDIA
+#include "onyx_call_dialog.h"
+#include <QPointer>
+#endif
+#include "armor_session.h"
+#include "device_review_dialog.h"
+#include "protected_room.h"
+#include "redaction_cache.h"
+#include "classic_pose.h"
+#include <QHostAddress>
+#include <QStringList>
+#include "ircv3.h"
+#include <algorithm>
+#include <cstddef>
+#include <utility>
+#include <string_view>
+
+// Scrub buffers owned by the client as soon as the socket has copied them.
+static void eraseBytes(QByteArray &bytes) {
+    volatile char *p = bytes.data();
+    for (qsizetype i = 0; i < bytes.size(); ++i) p[i] = 0;
+    bytes.clear();
+}
+
+#include "comic_canvas.h"
+
+class ArmorHandshakePool final : public QThreadPool {
+public:
+    ArmorHandshakePool() {
+        // ArmorTLS certificate verification uses more stack than musl's
+        // default pthread allocation. Configure only the handshake workers.
+        setStackSize(4 * 1024 * 1024);
+    }
+};
+
+class ChatWindow final : public QMainWindow {
+public:
+#ifdef COMIC_CHAT_NO_MAIN
+    friend struct ModerationFixture;
+#endif
+#ifdef COMIC_CHAT_GROUP_ACCEPTANCE
+    friend class GroupWindow;
+    // Schedules a real competing UI send during the loopback acceptance test.
+    std::function<void()> beforeProtectedDelivery,afterDirectoryRequest;
+    bool simulateMissedDelivery=false;
+#endif
+    explicit ChatWindow(QString backupLocation={},QString moderationDirectory={})
+        : redactionCache(std::move(moderationDirectory)), backupLocation(std::move(backupLocation)) {
+        setWindowTitle("Comic Chat — portable preview");
+        QApplication::setWindowIcon(ClassicArt::uiIcon("comic-chat-app"));
+        // Qt widget and screen geometry both use device-independent pixels.
+        QScreen *screen = QGuiApplication::screenAt(QCursor::pos());
+        if (!screen) screen = QGuiApplication::primaryScreen();
+        const QRect available = screen ? screen->availableGeometry() : QRect(0, 0, 1180, 790);
+        setMinimumSize(QSize(620, 440).boundedTo(available.size()));
+        setGeometry(QStyle::alignedRect(Qt::LeftToRight, Qt::AlignCenter, preferredSize(available.size()), available));
+        auto *splitter = new QSplitter;
+        splitter->setChildrenCollapsible(false);
+        splitter->addWidget(makeSidebar());
+
+        auto *center = new QWidget;
+        auto *layout = new QVBoxLayout(center);
+        layout->setContentsMargins(0, 0, 0, 0);
+        auto *header = new QWidget;
+        header->setObjectName("channelHeader");
+        auto *headLayout = new QHBoxLayout(header);
+        auto *title = new QLabel("#  the-lighthouse");
+        QFont titleFont = title->font(); titleFont.setBold(true); titleFont.setPointSize(titleFont.pointSize() + 2);
+        title->setFont(titleFont);
+        headLayout->addWidget(title);
+        headLayout->addStretch();
+        headLayout->addWidget(new QLabel("●  3 in channel"));
+        layout->addWidget(header);
+
+        auto *scroll = new QScrollArea;
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        canvas = new ComicCanvas;
+        scroll->setWidget(canvas);
+        layout->addWidget(scroll, 1);
+
+        auto *compose = new QWidget;
+        auto *composeLayout = new QHBoxLayout(compose);
+        composeLayout->setContentsMargins(12, 8, 12, 12);
+        input = new QTextEdit; input->setObjectName("ircComposer");
+        connect(input, &QTextEdit::textChanged, this, [this] {
+            if (protectedDraft && input->document()->isEmpty() && roomPolicy.allows_message(currentChannel.toStdString())) {
+                protectedDraft = false;
+                input->document()->clearUndoRedoStacks();
+            } else if (!input->document()->isEmpty() && registered && joined && roomPolicy.active()
+                       && !roomPolicy.allows_message(currentChannel.toStdString())) {
+                protectedDraft = true;
+            }
+        });
+        input->setPlaceholderText("Write a message…");
+        input->setFixedHeight(72);
+        input->installEventFilter(this);
+        sendButton = new QPushButton("Send");
+        sendButton->setIcon(ClassicArt::uiIcon("glyphs/say"));
+        sendButton->setDefault(true);
+        composeLayout->addWidget(input, 1);
+        composeLayout->addWidget(sendButton);
+        layout->addWidget(compose);
+        connect(sendButton, &QPushButton::clicked, this, [this, scroll] { sendMessage(scroll); });
+        transcriptScroll = scroll;
+        splitter->addWidget(center);
+        splitter->setStretchFactor(1, 1);
+        splitter->setSizes({235, 945});
+        setCentralWidget(splitter);
+        createToolbar();
+        attachmentTimer.setSingleShot(true);
+        connect(&attachmentTimer, &QTimer::timeout, this, [this] {
+            failAuthentication(tr("Onyx session request timed out. Reconnect to retry."));
+        });
+        authTimer.setSingleShot(true);
+        handshakeTimer.setSingleShot(true);
+        handshakeTimer.setObjectName("armorHandshakeDeadline");
+        connect(&handshakeTimer, &QTimer::timeout, this, [this] {
+            if (socket && useTls && !secureReady) failAuthentication("ArmorTLS handshake timed out");
+        });
+        connect(&authTimer, &QTimer::timeout, this, [this] { failAuthentication("Account authentication timed out"); });
+        statusBar()->showMessage("Disconnected · choose Connect to enter an IRC server");
+        setStyleSheet("QMainWindow { background: #f5f3ee; } #channelHeader { background: #fffdf9; border-bottom: 1px solid #ded9d0; } QTextEdit { border: 1px solid #cfc9bf; border-radius: 8px; padding: 7px; background: white; } QPushButton { padding: 10px 20px; border-radius: 7px; background: #365f76; color: white; font-weight: 600; } QPushButton:hover { background: #274a60; }");
+    }
+    ~ChatWindow() override {
+        retireCall();
+        eraseBytes(attachmentToken);
+        eraseBytes(authSecret);
+        if (!socket) return;
+        QObject::disconnect(socket, nullptr, this, nullptr);
+        socket->abort();
+    }
+private:
+    QSize preferredSize(QSize available) const {
+        return QSize(available.width() * 85 / 100, available.height() * 85 / 100)
+            .expandedTo(minimumSize()).boundedTo(QSize(1180, 790));
+    }
+
+    QRect currentWorkArea;
+    QSize requestedWorkAreaSize;
+
+    void fitWorkArea(const QRect &area) {
+        currentWorkArea = area;
+        requestedWorkAreaSize = {};
+        if (area.isEmpty() || !windowHandle()) return;
+        const auto margins = windowHandle()->frameMargins();
+        const QSize available = area.marginsRemoved(margins).size().expandedTo(QSize(1, 1));
+        setMinimumSize(QSize(620, 440).boundedTo(available));
+        if (isMaximized() || isFullScreen()) return;
+        const QSize preferred = preferredSize(available);
+        const QSize target(width() > available.width() ? preferred.width() : width(),
+                           height() > available.height() ? preferred.height() : height());
+        if (target != size()) {
+            requestedWorkAreaSize = target;
+            resize(target);
+        }
+    }
+
+    void resizeEvent(QResizeEvent *event) override {
+        QMainWindow::resizeEvent(event);
+        if (requestedWorkAreaSize.isValid() && event->size() != requestedWorkAreaSize) {
+            // Wayland may deliver an older compositor configure after the new
+            // screen geometry. Recheck the resulting size after acknowledging it.
+            requestedWorkAreaSize = {};
+            QTimer::singleShot(0, this, [this] { fitWorkArea(currentWorkArea); });
+        }
+    }
+
+    QMetaObject::Connection workAreaConnection;
+    void watchScreen(QScreen *screen) {
+        disconnect(workAreaConnection);
+        if (!screen) return;
+        workAreaConnection = connect(screen, &QScreen::availableGeometryChanged, this, &ChatWindow::fitWorkArea);
+        fitWorkArea(screen->availableGeometry());
+    }
+
+    void showEvent(QShowEvent *event) override {
+        QMainWindow::showEvent(event);
+        if (auto *native = windowHandle()) {
+            connect(native, &QWindow::screenChanged, this, &ChatWindow::watchScreen, Qt::UniqueConnection);
+            watchScreen(native->screen());
+        }
+    }
+
+    void closeEvent(QCloseEvent *event) override {
+        if (!socket || socket->state() == QAbstractSocket::UnconnectedState) {
+            QMainWindow::closeEvent(event);
+            return;
+        }
+        event->ignore();
+        closeRequested = true;
+        closeConnection();
+    }
+    QWidget *makeSidebar() {
+        auto *side = new QWidget;
+        side->setMinimumWidth(205);
+        side->setMaximumWidth(320);
+        auto *layout = new QVBoxLayout(side);
+        auto *brand = new QLabel("COMIC CHAT");
+        QFont bf = brand->font(); bf.setBold(true); bf.setLetterSpacing(QFont::AbsoluteSpacing, 1.2); bf.setPointSize(bf.pointSize() + 2);
+        brand->setFont(bf);
+        brand->setStyleSheet("color:#35596b; padding:12px 4px;");
+        layout->addWidget(brand);
+        auto *tree = new QTreeWidget;
+        tree->setHeaderHidden(true);
+        auto *server = new QTreeWidgetItem(tree, {"Comic Chat preview"});
+        server->setIcon(0, ClassicArt::uiIcon("icons/tosrv"));
+        auto *channels = new QTreeWidgetItem(server, {"Channels"});
+        channels->setIcon(0, ClassicArt::uiIcon("glyphs/rooms"));
+        new QTreeWidgetItem(channels, {"#  the-lighthouse"});
+        new QTreeWidgetItem(channels, {"#  town-square"});
+        new QTreeWidgetItem(channels, {"#  sketchbook"});
+        auto *direct = new QTreeWidgetItem(server, {"Direct messages"});
+        direct->setIcon(0, ClassicArt::uiIcon("icons/whisper"));
+        new QTreeWidgetItem(direct, {"Bolo"});
+        new QTreeWidgetItem(direct, {"Buck"});
+        server->setExpanded(true); channels->setExpanded(true); direct->setExpanded(true);
+        layout->addWidget(tree, 1);
+        auto *members = new QLabel("CHARACTERS\n\n●  Bolo     curious\n●  Buck    excited\n●  You       ready");
+        members->setStyleSheet("padding:12px; background:#fffdf9; border:1px solid #e0dbd2; border-radius:8px; color:#514b43;");
+        layout->addWidget(members);
+        return side;
+    }
+#ifdef COMIC_CHAT_MULTIMEDIA
+    QPointer<OnyxCallDialog> mediaCall;
+    bool canCall(const QString& room) const {
+        return socket && !closing && registered && joined && secureReady && roomPolicy.active() &&
+            attachmentMode != AttachmentMode::resume && room == currentChannel &&
+            roomPolicy.allows_message(room.toStdString()) && !registrationServer.empty();
+    }
+#endif
+    void retireCall() {
+#ifdef COMIC_CHAT_MULTIMEDIA
+        if (mediaCall) {
+            auto old = mediaCall;
+            mediaCall.clear();
+            old->reject();
+        }
+#endif
+    }
+    void createToolbar() {
+        auto *bar = addToolBar("Main");
+        bar->setMovable(false);
+#ifdef COMIC_CHAT_MULTIMEDIA
+        connect(bar->addAction(ClassicArt::uiIcon("glyphs/sound"), tr("Room call")), &QAction::triggered, this, [this] {
+            if (mediaCall) { mediaCall->raise(); mediaCall->activateWindow(); return; }
+            if (!canCall(currentChannel)) {
+                statusBar()->showMessage(tr("Native calls require a joined Onyx room with verified TLS and a room policy permitting unencrypted media."));
+                return;
+            }
+            const auto room = currentChannel;
+            mediaCall = new OnyxCallDialog(room, nickName, QString::fromStdString(registrationServer),
+                serverName, socket->peerAddress(), [this](QString line){return sendRaw(line);},
+                [this,room]{return canCall(room);}, this);
+            mediaCall->setAttribute(Qt::WA_DeleteOnClose);
+            mediaCall->show();
+        });
+#endif
+        auto *connectAction = bar->addAction(ClassicArt::uiIcon("icons/tosrv"), "Connect");
+        connect(connectAction, &QAction::triggered, this, [this] {
+            showConnectDialog();
+        });
+        deviceReview=new DeviceReviewDialog(this);
+        protectedRoom=new ProtectedRoom(this,{
+            [this]{return canReviewDevices();},[this]{return groupCapable();},
+            [this]{return groupRequired();},[this]{return deviceReview->usingDirectory();},
+            [this]{return currentChannel.toUtf8();},[this](const auto& p){return deviceReview->trusts(p);},
+            [this]{
+                const auto commands=capabilities.request_group_features();
+                return !commands.empty() && std::all_of(commands.begin(),commands.end(),[this](const auto& c){return sendRawBytes(QByteArray::fromStdString(c));});
+            },
+            [this](const QByteArray& line){
+                const bool sent=canReviewDevices() && sendRawBytes(line);
+#ifdef COMIC_CHAT_GROUP_ACCEPTANCE
+                if(sent && line.startsWith("E2EEKEY LIST ") && afterDirectoryRequest){
+                    auto callback=std::exchange(afterDirectoryRequest,{});callback();
+                }
+#endif
+                return sent;
+            },
+            [this](const auto& line){return writeProtected(line);},
+            [this]{
+                const bool pending=std::exchange(groupQueued,false);
+                if(pending && socket && socket->bytesToWrite())socket->abort();
+            },
+            [this]{roomPolicy.hold_local_change(); updateComposerReadiness();},
+            [this]{if(auto cmd=roomPolicy.finish_local_change())sendRawBytes(QByteArray::fromStdString(*cmd));},
+            [this](const auto& digest){sendVerified(digest);},
+            [this]{clearPrivateTranscript();},
+            [this](const ircv3::Message& m,QByteArray& body,bool identified){
+                auto tag=[&](const char* name){const auto i=m.tags.find(name);return i!=m.tags.end()&&i->second?QString::fromStdString(*i->second):QString{};};
+                displayProtected(identified?QString::fromStdString(m.prefix).section('!',0,0):tr("Room history"),body,QDateTime::fromString(tag("time"),Qt::ISODateWithMs),tag("msgid"));
+            },
+            [this]{
+                if(!historyAvailable()||history.pending())return false;
+                history.select(currentChannel.toStdString());requestHistory();return history.pending();
+            },
+            [this]{clearHistoricalTranscript();},
+            [this](const ircv3::Message& m,QByteArray& clear){
+                const auto it=m.tags.find("time");
+                const auto when=it!=m.tags.end()&&it->second?QDateTime::fromString(QString::fromStdString(*it->second),Qt::ISODateWithMs):QDateTime{};
+                const auto id=m.tags.find("msgid");
+                displayProtected(tr("Room history"),clear,when,
+                    id!=m.tags.end() && id->second?QString::fromStdString(*id->second):QString{},true);
+            }
+        }, backupLocation.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+"/room-key-backups" : backupLocation);
+        deviceReview->directoryReviewed=[this](const auto& a,const auto& peers,bool complete){protectedRoom->reviewedDirectory(a,peers,complete);};
+        connect(bar->addAction(ClassicArt::uiIcon("glyphs/rooms"), tr("Protected Onyx room")),&QAction::triggered,this,[this]{
+            if(canReviewDevices()){protectedRoom->show();protectedRoom->raise();}
+            else statusBar()->showMessage(tr("Connect to Onyx over verified TLS and sign in first."));
+        });
+        auto* reviewDevices=bar->addAction(ClassicArt::uiIcon("glyphs/profile"), tr("Verify Onyx devices"));
+        connect(reviewDevices,&QAction::triggered,this,[this] {
+            if (!canReviewDevices()) {
+                statusBar()->showMessage(tr("Connect to Onyx over TLS and sign in to verify devices.")); return;
+            }
+            deviceReview->present({serverName.toUtf8(),connectionPort,QByteArray::fromStdString(registrationServer),authAccount},[this](QByteArray command) {
+                return canReviewDevices() && (!protectedRoom || !protectedRoom->listing()) && sendRawBytes(command);
+            });
+        });
+        auto *poseAction=bar->addAction(ClassicArt::uiIcon("glyphs/action"), "Send pose");
+        connect(poseAction,&QAction::triggered,this,&ChatWindow::sendPose);
+        auto* textStyle=new QToolButton(bar);
+        textStyle->setText(tr("Text style"));
+        textStyle->setIcon(ClassicArt::uiIcon("glyphs/textmode"));
+        textStyle->setToolTip(textStyle->text());
+        textStyle->setPopupMode(QToolButton::InstantPopup);
+        auto* styleMenu=new QMenu(textStyle);
+        textStyle->setMenu(styleMenu);
+        bar->addWidget(textStyle);
+        auto addStyle=[&](const QString& name,const QString& glyph,QKeySequence shortcut,auto change,auto enabled) {
+            auto* action=styleMenu->addAction(ClassicArt::uiIcon(glyph),name);
+            action->setCheckable(true);
+            action->setShortcut(shortcut);
+            action->setShortcutContext(Qt::WidgetShortcut);
+            input->addAction(action);
+            connect(action,&QAction::triggered,this,[this,change](bool on) {
+                QTextCharFormat format;
+                change(format,on);
+                input->mergeCurrentCharFormat(format);
+                input->setFocus();
+            });
+            connect(input,&QTextEdit::currentCharFormatChanged,action,[action,enabled](const QTextCharFormat& format) {
+                action->setChecked(enabled(format));
+            });
+        };
+        addStyle(tr("Bold"),"glyphs/bold",QKeySequence::Bold,[](auto& f,bool on){f.setFontWeight(on?QFont::Bold:QFont::Normal);},
+                 [](const auto& f){return f.fontWeight()>=QFont::Bold;});
+        addStyle(tr("Italic"),"glyphs/italic",QKeySequence::Italic,[](auto& f,bool on){f.setFontItalic(on);},
+                 [](const auto& f){return f.fontItalic();});
+        addStyle(tr("Underline"),"glyphs/underline",QKeySequence::Underline,[](auto& f,bool on){f.setFontUnderline(on);},
+                 [](const auto& f){return f.fontUnderline();});
+        auto* colors=styleMenu->addMenu(ClassicArt::uiIcon("glyphs/palette"), tr("Text color"));
+        const QStringList names={"White","Black","Navy","Green","Red","Maroon","Purple","Olive",
+                                 "Yellow","Lime","Teal","Cyan","Blue","Magenta","Gray","Silver"};
+        for (int i=0;i<names.size();++i)
+            connect(colors->addAction(names[i]),&QAction::triggered,this,[this,i] {
+                QTextCharFormat format;
+                format.setForeground(QColor::fromRgb(comic_text::colors[i]));
+                input->mergeCurrentCharFormat(format);
+                input->setFocus();
+            });
+        connect(styleMenu->addAction(tr("Clear formatting")),&QAction::triggered,this,[this] {
+            input->setCurrentCharFormat(QTextCharFormat{});
+            input->setFocus();
+        });
+        auto *joinAction = bar->addAction(ClassicArt::uiIcon("glyphs/enter"), "Join channel");
+        connect(joinAction, &QAction::triggered, this, [this] {
+            if (attachmentMode == AttachmentMode::resume) return;
+            if (!registered) { statusBar()->showMessage("Connect and register before joining a channel"); return; }
+            bool ok = false;
+            QString channel = QInputDialog::getText(this, "Join channel", "Channel (for example #lighthouse):", QLineEdit::Normal, currentChannel, &ok).trimmed();
+            if (!ok || channel.isEmpty()) return;
+            if (!channel.startsWith('#') && !channel.startsWith('&')) channel.prepend('#');
+            if (!sendRaw("JOIN " + channel)) return;
+            pendingChannel = channel;
+            statusBar()->showMessage("Joining " + channel + "…");
+        });
+        auto* backdrop = new QComboBox(bar);
+        backdrop->setAccessibleName("Panel backdrop");
+        backdrop->setToolTip("Panel backdrop");
+        backdrop->addItems(canvas->backdrops());
+        backdrop->setCurrentText("room");
+        connect(backdrop, &QComboBox::currentTextChanged, canvas, &ComicCanvas::setBackdrop);
+        bar->addWidget(backdrop);
+        auto* messagesAction = bar->addAction(ClassicArt::uiIcon("icons/whisper"), tr("Private messages"));
+        messagesAction->setObjectName("ircPrivateAction");
+        privateInbox = new PrivateInbox(this);
+        privateInbox->sendMessage = [this](const QString& nick, const QString& words) { return sendPrivate(nick, words); };
+        privateInbox->read = [this](const QString& peer, const QDateTime& when) {
+            if (registered && accountCapability("draft/read-marker") && isPrivateTarget(peer.toStdString()))
+                sendRaw("MARKREAD " + peer + " timestamp=" + when.toUTC().toString(Qt::ISODateWithMs));
+        };
+        privateInbox->unreadChanged = [this, messagesAction](int count) {
+            messagesAction->setText(count ? tr("Private messages (%1)").arg(count) : tr("Private messages"));
+        };
+        connect(messagesAction, &QAction::triggered, this, [this] { privateInbox->show(); privateInbox->raise(); });
+        markReadAction = bar->addAction(ClassicArt::uiIcon("glyphs/check"), tr("Mark channel read"));
+        markReadAction->setEnabled(false);
+        connect(markReadAction, &QAction::triggered, this, [this] {
+            if (canMarkRead() && sendRaw("MARKREAD " + currentChannel + " timestamp=" +
+                                         latestRoomTime.toUTC().toString(Qt::ISODateWithMs)))
+                pendingReadTime = latestRoomTime;
+        });
+        historyAction = bar->addAction(ClassicArt::uiIcon("glyphs/file-open"), "Load older messages");
+        historyAction->setEnabled(false);
+        connect(historyAction, &QAction::triggered, this, [this] { requestHistory(); });
+        historyTimer.setSingleShot(true);
+        connect(&historyTimer, &QTimer::timeout, this, [this] {
+            history.expire();
+            updateHistoryAction();
+            statusBar()->showMessage("Channel history request timed out");
+        });
+        bar->addSeparator();
+        auto* fonts=bar->addAction(ClassicArt::uiIcon("glyphs/font"), tr("Comic font"));
+        connect(fonts,&QAction::triggered,this,[this] {
+            bool ok=false;
+            const auto chosen=QFontDialog::getFont(&ok,canvas->font(),this,tr("Comic font"));
+            if (ok) canvas->setComicFont(chosen);
+        });
+        auto* pdf=bar->addAction(ClassicArt::uiIcon("glyphs/save"), tr("Save comic as PDF"));
+        connect(pdf,&QAction::triggered,this,[this] {
+            const QString name=QFileDialog::getSaveFileName(this,tr("Save comic as PDF"),{},tr("PDF documents (*.pdf)"));
+            if (name.isEmpty()) return;
+            QSaveFile file(name);
+            int pages=0;
+            if (file.open(QIODevice::WriteOnly)) {
+                QPdfWriter writer(&file);
+                writer.setTitle(canvas->documentTitle());
+                writer.setResolution(300);
+                pages=canvas->printDocument(writer);
+            }
+            if (!pages || !file.commit()) statusBar()->showMessage(tr("Could not save the comic PDF"));
+            else statusBar()->showMessage(tr("Saved %n page(s)",nullptr,pages));
+        });
+#ifdef COMIC_CHAT_PRINT_DIALOG
+        auto* print=bar->addAction(ClassicArt::uiIcon("glyphs/printer"), tr("Print comic"));
+        print->setShortcut(QKeySequence::Print);
+        connect(print,&QAction::triggered,this,[this] {
+            QPrinter printer(QPrinter::HighResolution);
+            printer.setDocName(canvas->documentTitle());
+            QPrintDialog dialog(&printer,this);
+            dialog.setOption(QAbstractPrintDialog::PrintPageRange,true);
+            dialog.setOption(QAbstractPrintDialog::PrintSelection,false);
+            dialog.setOption(QAbstractPrintDialog::PrintCurrentPage,false);
+            if (dialog.exec()!=QDialog::Accepted) return;
+            QPageRanges range;
+            if (printer.printRange()==QPrinter::PageRange) {
+                range=printer.pageRanges();
+                if (range.isEmpty() && printer.fromPage()>0) range.addRange(printer.fromPage(),printer.toPage());
+            }
+            if (!canvas->printDocument(printer,range,printer.pageOrder()==QPrinter::LastPageFirst))
+                statusBar()->showMessage(tr("The comic could not be printed at this paper size"));
+        });
+#endif
+        auto *aboutAction = bar->addAction(ClassicArt::uiIcon("glyphs/comic"), "About");
+        connect(aboutAction, &QAction::triggered, this, [this] {
+            statusBar()->showMessage("Qt 6 IRC preview · plaintext and optional TLS connections");
+        });
+    }
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        if (watched == input && event->type() == QEvent::KeyPress) {
+            auto *key = static_cast<QKeyEvent *>(event);
+            if (key->key() == Qt::Key_Return && !(key->modifiers() & Qt::ShiftModifier)) {
+                sendMessage(transcriptScroll);
+                return true;
+            }
+        }
+        return QMainWindow::eventFilter(watched, event);
+    }
+    void showConnectDialog() {
+        if (socket && socket->state() != QAbstractSocket::UnconnectedState) {
+            statusBar()->showMessage("Disconnecting from " + serverName + "…");
+            closeConnection();
+            return;
+        }
+        QDialog dialog(this);
+        dialog.setWindowTitle("Connect to IRC");
+        auto *form = new QFormLayout(&dialog);
+        auto *server = new QLineEdit("irc.libera.chat"); server->setObjectName("ircServer");
+        auto *port = new QSpinBox; port->setObjectName("ircPort"); port->setRange(1, 65535); port->setValue(6697);
+        auto *nick = new QLineEdit("ComicGuest"); nick->setObjectName("ircNickname");
+        auto *channel = new QLineEdit("#comic-chat"); channel->setObjectName("ircChannel");
+        auto *tls = new QCheckBox("Use TLS encryption"); tls->setObjectName("ircTls"); tls->setChecked(true);
+        auto *onyx = new QCheckBox("Require Onyx room policy checks"); onyx->setObjectName("ircOnyx");
+        auto *auth = new QComboBox; auth->setObjectName("ircAuth");
+        auth->addItem("Guest", "");
+        auth->addItem("Account password (SASL PLAIN)", "PLAIN");
+        auth->addItem("Onyx SASL session token", "SESSION-TOKEN");
+        auto *attachment = new QComboBox;
+        attachment->setObjectName("ircAttachment");
+        attachment->addItem(tr("New connection"));
+        attachment->addItem(tr("Remember this attachment until exit"));
+        if (!attachmentToken.isEmpty()) attachment->addItem(tr("Resume remembered attachment"));
+        attachment->setEnabled(false);
+        connect(attachment, &QComboBox::currentIndexChanged, &dialog, [=](int mode) {
+            channel->setEnabled(mode != int(AttachmentMode::resume));
+        });
+        auto *account = new QLineEdit; account->setObjectName("ircAccount"); account->setEnabled(false);
+        auto *secret = new QLineEdit; secret->setObjectName("ircSecret"); secret->setEnabled(false);
+        secret->setEchoMode(QLineEdit::Password);
+        connect(auth, &QComboBox::currentIndexChanged, &dialog, [=](int index) {
+            const bool required = index != 0;
+            attachment->setEnabled(required);
+            if (!required) attachment->setCurrentIndex(0);
+            account->setEnabled(required);
+            secret->clear();
+            secret->setEnabled(required);
+            if (required || onyx->isChecked()) tls->setChecked(true);
+            tls->setEnabled(!required && !onyx->isChecked());
+        });
+        connect(onyx,&QCheckBox::toggled,&dialog,[=](bool checked) {
+            if (checked) tls->setChecked(true);
+            tls->setEnabled(!checked && auth->currentIndex()==0);
+        });
+        form->addRow("",onyx);
+        form->addRow("Server", server); form->addRow("Port", port);
+        form->addRow("Nickname", nick); form->addRow("Channel", channel); form->addRow("", tls);
+        form->addRow("Authentication", auth); form->addRow("Account", account); form->addRow("Password or token", secret);
+        form->addRow(tr("Onyx session"), attachment);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+        form->addRow(buttons);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        if (dialog.exec() != QDialog::Accepted) return;
+        serverName = server->text().trimmed(); nickName = nick->text().trimmed();
+        pendingChannel = channel->text().trimmed();
+        if (serverName.isEmpty() || nickName.isEmpty()) { statusBar()->showMessage("Server and nickname are required"); return; }
+        if (!pendingChannel.isEmpty() && !pendingChannel.startsWith('#') && !pendingChannel.startsWith('&')) pendingChannel.prepend('#');
+        useTls = tls->isChecked(); registered = false; joined = false;
+        authMechanism = auth->currentData().toString().toStdString();
+        eraseBytes(authSecret);
+        authAccount = account->text().trimmed().toUtf8();
+        if (!authMechanism.empty()) {
+            QString entry = secret->text();
+            secret->clear();
+            authSecret = entry.toUtf8();
+            entry.fill(QChar(0));
+            if (!useTls || authAccount.isEmpty() || authAccount.size() > 255 || authAccount.contains('\0') ||
+                authSecret.isEmpty() || authSecret.size() > 1024 || authSecret.contains('\0')) {
+                eraseBytes(authSecret);
+                statusBar()->showMessage("Account login requires TLS, an account and a valid password or session token");
+                return;
+            }
+        }
+        attachmentMode = static_cast<AttachmentMode>(attachment->currentIndex());
+        connectionPort = quint16(port->value());
+        registrationServer.clear();
+        if (attachmentMode == AttachmentMode::resume &&
+            (serverName.compare(savedHost, Qt::CaseInsensitive) != 0 || connectionPort != savedPort || authAccount != savedAccount)) {
+            eraseBytes(authSecret);
+            statusBar()->showMessage(tr("Resume requires the same TLS host, port and account as the remembered attachment."));
+            return;
+        }
+        currentChannel.clear();
+        setComposerEnabled(false);
+        if (!socket) {
+            socket = new QTcpSocket(this);
+            socket->setReadBufferSize(128 * 1024);
+            connect(socket, &QTcpSocket::connected, this, [this] {
+                if (!useTls) { beginRegistration(); return; }
+                statusBar()->showMessage("ArmorTLS handshake with " + serverName + "…");
+                startHandshakeWork({});
+            });
+            connect(socket, &QTcpSocket::readyRead, this, [this] { readServer(); });
+            connect(socket,&QTcpSocket::bytesWritten,this,[this](qint64){if(socket && !socket->bytesToWrite())groupQueued=false;});
+            connect(socket, &QTcpSocket::disconnected, this, [this] {
+                retireCall();
+                const bool truncated = useTls && secureReady && !closing;
+                attachmentTimer.stop();
+                attachmentMode = AttachmentMode::none;
+                armor.reset();
+                secureReady = handshakePending = false;
+                handshakeTimer.stop();
+                authTimer.stop();
+                eraseBytes(authSecret);
+                registered = joined = false; currentChannel.clear(); setComposerEnabled(false); roomPolicy.reset();
+                latestRoomTime = pendingReadTime = QDateTime{};
+                authenticatedDeviceReview=false; deviceReview->reset();
+                groupQueued=false;if(protectedRoom)protectedRoom->reset();clearPrivateTranscript();clearProtectedDraft();
+                privateInbox->clearSession();
+                historyTimer.stop();
+                history = {};
+                clearRedactionOwner();
+                updateHistoryAction();
+                statusBar()->showMessage(truncated ? "ArmorTLS connection ended without close notification"
+                                                   : "Disconnected from " + serverName);
+                if (closeRequested) QTimer::singleShot(0, this, &QWidget::close);
+            });
+            connect(socket, &QTcpSocket::errorOccurred, this, [this](QAbstractSocket::SocketError) {
+                authTimer.stop();
+                eraseBytes(authSecret);
+                statusBar()->showMessage("IRC connection error: " + socket->errorString());
+            });
+        }
+        socket->abort();
+        queuedRoom.clear();
+        roomPolicy.reset(onyx->isChecked() || authMechanism=="SESSION-TOKEN" || attachmentMode != AttachmentMode::none);
+        armor = useTls ? std::make_shared<ArmorSession>() : nullptr;
+        handshakePending = secureReady = false;
+        closing = false;
+        closeRequested = false;
+        framer.reset();
+        historyTimer.stop();
+        history = {};
+        clearRedactionOwner();
+        updateHistoryAction();
+        statusBar()->showMessage(QString("Resolving %1:%2 (%3)…").arg(serverName).arg(port->value()).arg(useTls ? "TLS" : "plaintext"));
+        socket->connectToHost(serverName, quint16(port->value()));
+        if (useTls) handshakeTimer.start(30000);
+        if (!authMechanism.empty() && socket->state() != QAbstractSocket::UnconnectedState) authTimer.start(30000);
+    }
+    bool canReviewDevices() const {
+        return authenticatedDeviceReview && registered && secureReady && roomPolicy.active() && !registrationServer.empty() &&
+            capabilities.auth()==ircv3::Capabilities::Auth::authenticated && !authAccount.isEmpty();
+    }
+    void beginRegistration() {
+        if (!socket || registered) return;
+        statusBar()->showMessage("Connected to " + serverName + "; registering nickname " + nickName + "…");
+        std::set<std::string> wanted{"batch", "draft/chathistory", "echo-message", "labeled-response",
+                                     "message-tags", "server-time"};
+        if (secureReady && !authMechanism.empty())
+            wanted.insert({"account-tag", "draft/message-redaction", "draft/read-marker", "onyx/bouncer", "onyx/session-sync"});
+        sendRaw(QString::fromStdString(capabilities.begin(std::move(wanted), authMechanism)));
+        sendRaw("NICK " + nickName);
+        sendRaw("USER " + nickName + " 0 * :Comic Chat portable preview");
+    }
+    void failAuthentication(const QString &reason) {
+        attachmentTimer.stop();
+        authTimer.stop();
+        eraseBytes(authSecret);
+        if (socket) socket->abort();
+        statusBar()->showMessage(reason);
+    }
+    bool sendAuthPayload() {
+        if (!socket || !useTls || !secureReady || authSecret.isEmpty()) return false;
+        QByteArray raw;
+        raw.reserve(authAccount.size() + authSecret.size() + 2);
+        if (authMechanism == "PLAIN") raw.append('\0');
+        raw.append(authAccount).append('\0').append(authSecret);
+        eraseBytes(authSecret);
+        QByteArray encoded = raw.toBase64();
+        eraseBytes(raw);
+        bool ok = true;
+        for (qsizetype pos = 0; ok && pos < encoded.size(); pos += 400) {
+            QByteArray frame;
+            frame.reserve(415);
+            frame.append("AUTHENTICATE ").append(encoded.constData() + pos, std::min<qsizetype>(400, encoded.size() - pos));
+            frame.append("\r\n");
+            ok = writeIrc(frame);
+            eraseBytes(frame);
+        }
+        if (ok && encoded.size() % 400 == 0) ok = sendRaw("AUTHENTICATE +");
+        eraseBytes(encoded);
+        return ok;
+    }
+    enum class AttachmentMode { none, remember, resume };
+
+    static bool validLocalCredential(std::string_view value) {
+        const auto validId = [](std::string_view id) {
+            return id.size() == 32 && id.find_first_not_of("0123456789abcdef") == id.npos &&
+                   id.find_first_not_of('0') != id.npos;
+        };
+        return validId(value) || (value.size() == 71 && value.starts_with("srm2l.") &&
+               value[38] == '.' && validId(value.substr(6, 32)) && validId(value.substr(39)));
+    }
+
+    bool beginAttachment(const ircv3::Message& welcome) {
+        if (!secureReady || capabilities.auth() != ircv3::Capabilities::Auth::authenticated ||
+            welcome.prefix.empty() || welcome.prefix.find_first_of("!@") != welcome.prefix.npos ||
+            welcome.parameters.empty() || QString::fromStdString(welcome.parameters.front()).compare(nickName, Qt::CaseInsensitive) != 0) {
+            failAuthentication(tr("Onyx session requires authenticated TLS registration."));
+            return false;
+        }
+        attachmentTimer.start(15000);
+        if (attachmentMode == AttachmentMode::remember) {
+            if (sendRaw("SESSION TOKEN")) return true;
+        } else if (registrationServer == savedServer && !attachmentToken.isEmpty()) {
+            QByteArray frame("SESSION RESUME ");
+            frame.append(attachmentToken).append("\r\n");
+            const bool sent = writeIrc(frame);
+            eraseBytes(frame);
+            if (sent) return true;
+        }
+        failAuthentication(tr("Could not start the Onyx session request on this server."));
+        return false;
+    }
+
+    bool handleAttachment(const ircv3::Message& message) {
+        if (attachmentMode == AttachmentMode::none || !attachmentTimer.isActive()) return false;
+        if ((message.prefix.empty() || message.prefix == registrationServer) &&
+            (message.command == "FAIL" || message.command == "WARN") &&
+            message.parameters.size() >= 2 && message.parameters.front() == "SESSION") {
+            failAuthentication(tr("Onyx declined the session request. Reconnect to retry or start a new connection."));
+            return true;
+        }
+        if (message.prefix != registrationServer || message.command != "NOTICE" || message.parameters.size() != 2 ||
+            QString::fromStdString(message.parameters.front()).compare(nickName, Qt::CaseInsensitive) != 0) return false;
+        const std::string_view body = message.parameters[1];
+        if (body.starts_with("FAIL SESSION ") || body.starts_with("WARN SESSION ") ||
+            body.starts_with("SESSION:")) {
+            failAuthentication(tr("Onyx declined the session request. Reconnect to retry or start a new connection."));
+            return true;
+        }
+        if (attachmentMode == AttachmentMode::remember && body.starts_with("SESSION TOKEN ")) {
+            const auto value = body.substr(14);
+            if (!validLocalCredential(value)) {
+                failAuthentication(tr("Onyx returned an invalid local attachment credential."));
+                return true;
+            }
+            eraseBytes(attachmentToken);
+            attachmentToken = QByteArray(value.data(), qsizetype(value.size()));
+            savedHost = serverName;
+            savedPort = connectionPort;
+            savedAccount = authAccount;
+            savedServer = registrationServer;
+            attachmentMode = AttachmentMode::none;
+            attachmentTimer.stop();
+            statusBar()->showMessage(tr("Onyx attachment remembered until exit."));
+            if (!pendingChannel.isEmpty()) sendRaw("JOIN " + pendingChannel);
+            return true;
+        }
+        if (attachmentMode != AttachmentMode::resume || !body.starts_with("SESSION RESUME: ")) return false;
+        const auto result = body.substr(16);
+        if (result != "already attached to this exact session" && result != "already attached to this session" &&
+            result != "exact session restored" && result != "exact session reclaimed" &&
+            result != "attached to live session" && result != "legacy session state cloned into a new attachment" &&
+            result != "legacy session attached as a new attachment") {
+            failAuthentication(tr("Onyx returned an unrecognized session result."));
+            return true;
+        }
+        attachmentTimer.stop();
+        attachmentMode = AttachmentMode::none;
+        updateComposerReadiness();
+        statusBar()->showMessage(joined ? tr("Onyx attachment resumed in %1").arg(currentChannel) : tr("Onyx attachment resumed"));
+        return true;
+    }
+
+    void setComposerEnabled(bool enabled) {
+        input->setEnabled(enabled);
+        sendButton->setEnabled(enabled);
+    }
+
+    void updateComposerReadiness() {
+        const bool ready = registered && joined && attachmentMode != AttachmentMode::resume &&
+            (roomPolicy.allows_message(currentChannel.toStdString()) || groupRequired());
+        setComposerEnabled(ready);
+    }
+
+    bool maySendTo(std::string_view channel) {
+        if (attachmentMode == AttachmentMode::resume) return false;
+        if (roomPolicy.allows_message(channel)) return true;
+        const auto reason = !secureReady ? tr("A verified TLS connection is required to send to Onyx rooms") :
+            roomPolicy.encryption()==ircv3::RoomEncryption::required ? tr("This room requires end-to-end encryption. Sending is unavailable.") :
+            tr("Waiting for the server to verify the room encryption policy");
+        statusBar()->showMessage(reason);
+        return false;
+    }
+    bool groupCapable() const {
+        return canReviewDevices() && capabilities.enabled("onyx/e2ee") && capabilities.enabled("account-notify") &&
+               capabilities.enabled("account-tag") && capabilities.enabled("message-tags");
+    }
+    bool groupRequired() const {
+        return joined && canReviewDevices() && roomPolicy.encryption()==ircv3::RoomEncryption::required;
+    }
+    bool writeProtected(const QByteArray& line) {
+        if(!protectedRoom || !groupCapable() || !groupRequired() || line.size()>8192 ||
+           line.contains('\r') || line.contains('\n') || line.contains('\0'))return false;
+        const auto parsed=ircv3::parse(line.toStdString());
+        if(!parsed || parsed->parameters.empty() || !parsed->prefix.empty() ||
+           !protectedRoom->matches(QByteArray::fromStdString(parsed->parameters[0])))return false;
+        const bool control=parsed->command=="E2EEGROUP" && parsed->tags.empty() && parsed->parameters.size()>=4 &&
+            (parsed->parameters[1]=="commit" || parsed->parameters[1]=="welcome");
+        const bool sealed=parsed->command=="PRIVMSG" && parsed->parameters.size()==2 && parsed->parameters[1].starts_with("ONYXROOM1 ") &&
+            parsed->tags.size()==1 && parsed->tags.contains("+onyx/e2ee") && parsed->tags.at("+onyx/e2ee")=="mls";
+        if(!control&&!sealed)return false;
+        if(!writeIrc(line+"\r\n"))return false;
+        groupQueued=socket->bytesToWrite()>0;return true;
+    }
+    void clearProtectedDraft(){
+        if(!protectedDraft)return;
+        input->setPlainText({});input->document()->clearUndoRedoStacks();protectedDraft=false;
+    }
+    void clearHistoricalTranscript(){
+        if(historicalTranscript){delete historicalTranscript;historicalTranscript=nullptr;historicalCanvas=nullptr;}
+    }
+    void clearPrivateTranscript(){
+        clearHistoricalTranscript();
+        if(privateTranscript){delete privateTranscript;privateTranscript=nullptr;privateCanvas=nullptr;}
+    }
+    void displayProtected(const QString& sender,QByteArray& body,const QDateTime& time,const QString& id,bool historical=false){
+        auto& view=historical?historicalTranscript:privateTranscript;
+        auto& rendered=historical?historicalCanvas:privateCanvas;
+        if(!view){
+            view=new QDialog(this);view->setAttribute(Qt::WA_DeleteOnClose);view->setWindowTitle((historical?tr("Recovered room history — %1"):tr("Protected conversation — %1")).arg(currentChannel));
+            view->resize(720,520);auto* layout=new QVBoxLayout(view);
+            auto* scroller=new QScrollArea;rendered=new ComicCanvas;rendered->setObjectName(historical?"historicalCanvas":"protectedCanvas");
+            rendered->setAttribute(Qt::WA_TransparentForMouseEvents);rendered->setContextMenuPolicy(Qt::NoContextMenu);
+            rendered->beginChannel(nickName);scroller->setWidgetResizable(true);scroller->setWidget(rendered);layout->addWidget(scroller);
+        }
+        rendered->addWireMessage(sender,{body.constData(),size_t(body.size())},time,id);
+        eraseBytes(body);view->show();
+    }
+    bool sendRaw(const QString &line) { return sendRawBytes(line.toUtf8()); }
+    bool sendRawBytes(const QByteArray& bytes) {
+        if (!socket || socket->state() != QAbstractSocket::ConnectedState || (useTls && !secureReady)) {
+            statusBar()->showMessage("Not connected to an IRC server"); return false;
+        }
+        if (bytes.contains('\r') || bytes.contains('\n') || bytes.contains('\0') || bytes.size() > 510) {
+            statusBar()->showMessage("IRC command is invalid or exceeds the 510-byte line limit"); return false;
+        }
+        bool roomContent=false;
+        if (roomPolicy.active()) {
+            std::string_view raw(bytes.constData(),size_t(bytes.size()));
+            auto word=[&]() {
+                const auto split=raw.find(' ');
+                const auto token=raw.substr(0,split);
+                if (split==raw.npos) raw={};
+                else raw.remove_prefix(split+1);
+                return token;
+            };
+            auto command=word();
+            if (command.starts_with('@')) command=word();
+            roomContent=command=="PRIVMSG" || command=="NOTICE" || command=="DATA" || command=="WHISPER";
+            if (roomContent && !maySendTo(word())) return false;
+        }
+        if (!socket->bytesToWrite()) queuedRoom.clear();
+        const bool sent=writeIrc(bytes + "\r\n");
+        if (sent && roomContent && socket->bytesToWrite()) queuedRoom=currentChannel;
+        return sent;
+    }
+    bool queueArmor(const ArmorSession::Result &result) {
+        if (result.error.isEmpty()) return queueWire(result.wire);
+        socket->abort();
+        statusBar()->showMessage("ArmorTLS failed: " + result.error);
+        return false;
+    }
+    bool queueWire(QByteArrayView data) {
+        if (data.empty()) return true;
+        constexpr qint64 maxPending = 256 * 1024;
+        const bool full = data.size() > maxPending - socket->bytesToWrite();
+        if (!full && socket->write(data.data(), data.size()) == data.size()) return true;
+        socket->abort();
+        statusBar()->showMessage(full ? "IRC output queue limit exceeded" : "Could not queue IRC data: " + socket->errorString());
+        return false;
+    }
+    bool writeIrc(QByteArrayView data) {
+        if (closing) return false;
+        if (useTls) return secureReady && queueArmor(armor->send(data));
+        return queueWire(data);
+    }
+    void closeConnection() {
+        if (closing) return;
+        retireCall();
+        closing = true;
+        if (useTls && secureReady && !queueArmor(armor->close())) return;
+        socket->disconnectFromHost();
+        const auto closingSession = ++closeSerial;
+        QTimer::singleShot(3000, this, [this, closingSession] {
+            if (!socket || !closing || closeSerial != closingSession) return;
+            if (socket->state() != QAbstractSocket::UnconnectedState) socket->abort();
+            if (closeRequested) close();
+        });
+    }
+    bool historyAvailable() const {
+        return registered && joined && capabilities.enabled("batch") &&
+               capabilities.enabled("server-time") && capabilities.enabled("message-tags") &&
+               capabilities.enabled("draft/chathistory");
+    }
+    bool sendPrivate(const QString& recipient, const QString& words) {
+        const auto target = recipient.trimmed();
+        const auto nick = target.toUtf8();
+        if (!isPrivateTarget(std::string_view(nick.constData(), size_t(nick.size())))) {
+            privateInbox->showFeedback(tr("Enter one IRC nickname."));
+            return false;
+        }
+        if (!registered || closing || !socket || socket->state() != QAbstractSocket::ConnectedState ||
+            attachmentMode == AttachmentMode::resume || (roomPolicy.active() && !secureReady)) {
+            privateInbox->showFeedback(tr("Connect before sending a private message. Onyx requires verified TLS."));
+            return false;
+        }
+        const auto body = words.toUtf8();
+        if (body.trimmed().isEmpty() || body.contains('\0') || body.contains('\r') || body.contains('\n') ||
+            nick.size() + body.size() + 10 > 510) {
+            privateInbox->showFeedback(tr("Enter a message that fits on one IRC line (510 bytes)."));
+            return false;
+        }
+        // This writer accepts exactly one validated nickname. Room and status targets
+        // continue through sendRawBytes and its independent room-encryption policy.
+        if (!writeIrc("PRIVMSG " + nick + " :" + body + "\r\n")) {
+            privateInbox->showFeedback(tr("Could not queue the private message."));
+            return false;
+        }
+        if (!capabilities.enabled("echo-message") && target.compare(nickName, Qt::CaseInsensitive) != 0) {
+            QString display = words;
+            comic_text::parse(display);
+            privateInbox->append(nickName, target, display, target, {}, {}, false);
+        }
+        privateInbox->showFeedback(tr("Queued private message for %1").arg(target));
+        return true;
+    }
+
+    static bool isPrivateTarget(std::string_view nick) {
+        constexpr std::string_view nickStart = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ[]\\`_^{}|";
+        return !nick.empty() && nickStart.find(nick.front()) != nickStart.npos &&
+            std::all_of(nick.begin() + 1, nick.end(), [&](char c) {
+                return nickStart.find(c) != nickStart.npos || (c >= '0' && c <= '9') || c == '-';
+            });
+    }
+    bool accountCapability(std::string_view name) const {
+        return secureReady && capabilities.auth() == ircv3::Capabilities::Auth::authenticated && capabilities.enabled(name);
+    }
+    void clearRedactionOwner() {
+        history.clear_redactions();
+        redactionCache.clear();
+        redactionBound=redactionReadError=confirmedRedactionLogin=false;
+        redactionServer.clear();
+        redactionAccount.clear();
+    }
+    void observeRedactionLogin(const ircv3::Message& m) {
+        if (registered || !secureReady || capabilities.auth()!=ircv3::Capabilities::Auth::result ||
+            m.tags.contains("batch") || m.tags.contains("label") || m.prefix.empty() ||
+            m.prefix.find_first_of("!@ ")!=std::string::npos || m.parameters.empty()) return;
+        if (m.command=="900") {
+            redactionServer.clear();
+            redactionAccount.clear();
+            confirmedRedactionLogin=false;
+        }
+        const auto target=QByteArray::fromStdString(m.parameters.front());
+        if (target!="*" && target.compare(nickName.toUtf8(),Qt::CaseInsensitive)!=0) return;
+        if (m.command=="900" && m.parameters.size()>=3) {
+            const auto account=QByteArray::fromStdString(m.parameters[2]);
+            if (!account.isEmpty() && account.compare(authAccount,Qt::CaseInsensitive)==0) {
+                redactionServer=m.prefix;
+                redactionAccount=account;
+            }
+        } else if (m.command=="903" && m.prefix==redactionServer) confirmedRedactionLogin=true;
+    }
+    bool canMarkRead() const {
+        return registered && joined && latestRoomTime.isValid() && accountCapability("draft/read-marker");
+    }
+    void recordRoomTime(const QDateTime& when) {
+        if (when.isValid() && (!latestRoomTime.isValid() || when > latestRoomTime)) latestRoomTime = when;
+        markReadAction->setEnabled(canMarkRead());
+    }
+    void updateHistoryAction() {
+        markReadAction->setEnabled(canMarkRead());
+        historyAction->setEnabled(historyAvailable() && history.can_request());
+    }
+    void requestHistory() {
+        if (!historyAvailable()) return;
+        const auto request = history.request(capabilities.enabled("labeled-response"));
+        if (!request) return;
+        if (sendRaw(QString::fromStdString(*request))) historyTimer.start(15000);
+        else history.cancel();
+        updateHistoryAction();
+    }
+    void startHandshakeWork(QByteArray bytes) {
+        handshakePending = true;
+        const auto session = armor;
+        auto promise = std::make_shared<QPromise<ArmorSession::Result>>();
+        auto *watcher = new QFutureWatcher<ArmorSession::Result>(this);
+        connect(watcher, &QFutureWatcher<ArmorSession::Result>::finished, this, [this, watcher, session] {
+            watcher->deleteLater();
+            if (armor != session || !socket || socket->state() != QAbstractSocket::ConnectedState) return;
+            handshakePending = false;
+            if (consumeArmor(watcher->result())) readServer();
+        });
+        promise->start();
+        watcher->setFuture(promise->future());
+        static ArmorHandshakePool workers;
+        workers.start([session, promise, bytes = std::move(bytes), host = serverName] {
+            promise->addResult(bytes.isEmpty() ? session->start(host) : session->receive(bytes));
+            promise->finish();
+        });
+    }
+    bool consumeArmor(const ArmorSession::Result &result) {
+        if (!queueArmor(result)) return false;
+        if (!secureReady && result.ready) {
+            secureReady = true;
+            handshakeTimer.stop();
+            if (!result.peerClosed && !closing) beginRegistration();
+        }
+        if (!result.plain.isEmpty() && !consumeIrc(result.plain)) return false;
+        if (result.peerClosed) { closeConnection(); return false; }
+        return socket->state() == QAbstractSocket::ConnectedState;
+    }
+    bool consumeIrc(QByteArrayView bytes) {
+        std::vector<std::string> lines;
+        if (!framer.append({bytes.data(), std::size_t(bytes.size())}, lines)) {
+            socket->abort();
+            statusBar()->showMessage("Invalid IRC line framing");
+            return false;
+        }
+        processLines(lines);
+        return socket->state() == QAbstractSocket::ConnectedState;
+    }
+    void readServer() {
+        while (!handshakePending && socket->bytesAvailable() > 0) {
+            auto bytes = socket->read(8192);
+            if (bytes.isEmpty()) return;
+            if (useTls && !secureReady) {
+                if (armor && !closing) startHandshakeWork(std::move(bytes));
+                return;
+            }
+            if (useTls ? !consumeArmor(armor->receive(bytes)) : !consumeIrc(bytes)) return;
+        }
+    }
+    void processLines(const std::vector<std::string> &lines) {
+        for (const auto &line : lines) {
+            const auto parsed = ircv3::parse(line);
+            if (!parsed) continue;
+            const auto &message = *parsed;
+            observeRedactionLogin(message);
+            if (message.command=="005" && (!registered || message.prefix!=registrationServer ||
+                message.tags.contains("batch") || message.tags.contains("label"))) continue;
+            const bool bouncer = accountCapability("onyx/bouncer") && capabilities.enabled("batch") &&
+                                 capabilities.enabled("message-tags") && capabilities.enabled("server-time");
+            const auto replay = history.receive(message, bouncer);
+            using Kind = ircv3::HistoryResult::Kind;
+            if (replay.kind != Kind::live) {
+                if (replay.kind == Kind::invalid) {
+                    socket->abort();
+                    statusBar()->showMessage("Invalid IRC batch framing");
+                    return;
+                }
+                if (replay.kind == Kind::page || replay.kind == Kind::rewind || replay.kind == Kind::failed) {
+                    if (replay.kind != Kind::rewind) historyTimer.stop();
+                    if (redactionReadError && replay.kind!=Kind::failed) {
+                        statusBar()->showMessage(tr("History hidden because the local moderation cache could not be read."));
+                        updateHistoryAction();
+                        continue;
+                    }
+                    if (replay.kind == Kind::failed) statusBar()->showMessage(QString::fromStdString(replay.detail));
+                    else {
+                        canvas->prependHistory(replay.entries);
+                        if(protectedRoom){
+                            for(const auto& entry:replay.entries)if(entry.sealed)protectedRoom->remember(*entry.sealed,true);
+                            protectedRoom->openStored();
+                        }
+                        for (const auto& entry : replay.entries)
+                            recordRoomTime(QDateTime::fromString(QString::fromStdString(entry.time), Qt::ISODateWithMs));
+                        if (replay.kind == Kind::rewind && !replay.entries.empty())
+                            statusBar()->showMessage(tr("Received missed messages for %1").arg(currentChannel));
+                    }
+                    updateHistoryAction();
+                }
+                continue;
+            }
+            if (joined && authenticatedDeviceReview && accountCapability("draft/message-redaction") && capabilities.enabled("message-tags") &&
+                history.accept_redaction(message, registrationServer)) {
+                const auto& id=message.parameters[1];
+                if (redactionBound && !redactionCache.remember(QByteArray::fromStdString(history.redaction_room_key()),
+                        QByteArray::fromStdString(id)))
+                    statusBar()->showMessage(tr("Message removed for this connection. The local moderation cache could not be updated."));
+                const auto key=QString::fromStdString(id);
+                canvas->redactMessage(key);
+                if(privateCanvas)privateCanvas->redactMessage(key);
+                if(historicalCanvas)historicalCanvas->redactMessage(key);
+                if(protectedRoom)protectedRoom->discardMessage(id);
+                continue;
+            }
+            if (registered && (((message.command=="901" || message.command=="900") && message.prefix==registrationServer) ||
+                (message.command=="ACCOUNT" && QString::fromStdString(message.prefix).section('!',0,0).compare(nickName,Qt::CaseInsensitive)==0))) {
+                authenticatedDeviceReview=false; deviceReview->reset();
+                clearRedactionOwner();
+                if(protectedRoom)protectedRoom->reset();clearPrivateTranscript();clearProtectedDraft();
+            } else if (canReviewDevices() && (!protectedRoom || !protectedRoom->listing())) deviceReview->receive(message,nickName.toStdString());
+            if(registered && message.command=="CAP" && message.prefix!=registrationServer)continue;
+            const bool hadHistory = historyAvailable();
+            for (const auto& reply : capabilities.receive(message)) {
+                if (!sendRaw(QString::fromStdString(reply))) {
+                    socket->abort();
+                    return;
+                }
+            }
+            const auto oldPolicy=roomPolicy.encryption();
+            const auto policyReply=roomPolicy.receive(message,useTls && secureReady,nickName.toStdString());
+            if (!socket->bytesToWrite()) queuedRoom.clear();
+            if (!queuedRoom.isEmpty() && !roomPolicy.allows_message(queuedRoom.toStdString())) {
+                socket->abort();
+                statusBar()->showMessage(tr("Room policy changed while a message was waiting to send. Disconnected."));
+                return;
+            }
+            if (policyReply) sendRaw(QString::fromStdString(*policyReply));
+            if (oldPolicy != roomPolicy.encryption()) {
+                if (roomPolicy.encryption() == ircv3::RoomEncryption::required && !input->document()->isEmpty())
+                    protectedDraft = true;
+                if (protectedDraft && input->document()->isEmpty() && roomPolicy.allows_message(currentChannel.toStdString()))
+                    clearProtectedDraft();
+            }
+            updateComposerReadiness();
+            if(protectedRoom){
+                if(!socket->bytesToWrite())groupQueued=false;
+                if(oldPolicy!=roomPolicy.encryption()){protectedRoom->policyChanged();if(!groupRequired())clearPrivateTranscript();}
+                protectedRoom->observe(message);
+                if(socket->state()==QAbstractSocket::UnconnectedState)return;
+            }
+#ifdef COMIC_CHAT_MULTIMEDIA
+            if (mediaCall) {
+                const auto owner = QString::fromStdString(message.prefix).section('!',0,0);
+                const bool changedAccount = ((message.command=="900" || message.command=="901") && message.prefix==registrationServer) ||
+                    (message.command=="ACCOUNT" && owner.compare(nickName,Qt::CaseInsensitive)==0);
+                if (!canCall(currentChannel) || changedAccount) retireCall();
+                else mediaCall->receive(message);
+            }
+#endif
+            using Auth = ircv3::Capabilities::Auth;
+            if (capabilities.auth() == Auth::failed) {
+                failAuthentication("Account authentication failed");
+                return;
+            }
+            if (capabilities.auth() == Auth::payload) {
+                if (!sendAuthPayload()) {
+                    failAuthentication("Could not send account authentication over TLS");
+                    return;
+                }
+                capabilities.payload_sent();
+            }
+            if (capabilities.auth() == Auth::authenticated) authTimer.stop();
+            if (hadHistory && !historyAvailable()) {
+                history.cancel();
+                historyTimer.stop();
+            }
+            if (hadHistory != historyAvailable() || message.command == "CAP") updateHistoryAction();
+            auto parameter = [&message](size_t index) {
+                if (index >= message.parameters.size()) return QString();
+                const auto &value = message.parameters[index];
+                return QString::fromUtf8(value.data(), qsizetype(value.size()));
+            };
+            const QString command = QString::fromLatin1(message.command.data(), qsizetype(message.command.size())).toUpper();
+            if (handleAttachment(message)) {
+                if (socket->state() == QAbstractSocket::UnconnectedState) return;
+                continue;
+            }
+            if (command == "PING") {
+                if (!message.parameters.empty()) sendRaw("PONG :" + parameter(message.parameters.size() - 1));
+            } else if (command == "001" && !registered) {
+                registered = true;
+                registrationServer = message.prefix;
+                authenticatedDeviceReview = capabilities.auth()==Auth::authenticated && secureReady &&
+                    !registrationServer.empty() && registrationServer.find_first_of("!@ ")==std::string::npos;
+                if (authenticatedDeviceReview && confirmedRedactionLogin && registrationServer==redactionServer &&
+                    !message.tags.contains("label") && !message.tags.contains("batch") &&
+                    parameter(0).compare(nickName,Qt::CaseInsensitive)==0) {
+                    redactionBound=true;
+                    redactionReadError=!redactionCache.bind(serverName.toUtf8(),connectionPort,
+                        QByteArray::fromStdString(registrationServer),redactionAccount);
+                    history.set_redaction_lookup([this](const std::string& room,std::string_view id) {
+                        return redactionCache.contains(QByteArray::fromStdString(room),QByteArray::fromRawData(id.data(),qsizetype(id.size())));
+                    });
+                }
+                if(protectedRoom && authenticatedDeviceReview)protectedRoom->bind({serverName.toUtf8(),connectionPort,QByteArray::fromStdString(registrationServer),authAccount},nickName.toUtf8());
+                QString status = "Registered on " + serverName + " as " + nickName;
+                if (capabilities.auth() == Auth::authenticated) status += " (account " + QString::fromUtf8(authAccount) + ")";
+                statusBar()->showMessage(status);
+                if (attachmentMode != AttachmentMode::none) {
+                    if (!beginAttachment(message)) return;
+                } else if (!pendingChannel.isEmpty()) sendRaw("JOIN " + pendingChannel);
+            } else if (command == "MARKREAD" && accountCapability("draft/read-marker") &&
+                       (message.prefix.empty() || message.prefix == registrationServer) && message.parameters.size() == 2 &&
+                       isPrivateTarget(message.parameters[0]) && parameter(1).startsWith("timestamp=")) {
+                const auto marker = QDateTime::fromString(parameter(1).mid(10), Qt::ISODateWithMs);
+                if (marker.isValid()) privateInbox->markThrough(parameter(0), marker);
+            } else if (command == "MARKREAD" && pendingReadTime.isValid() && accountCapability("draft/read-marker") &&
+                       (message.prefix.empty() || message.prefix == registrationServer) && message.parameters.size() == 2 &&
+                       parameter(0).compare(currentChannel, Qt::CaseInsensitive) == 0 && parameter(1).startsWith("timestamp=")) {
+                const auto marker = QDateTime::fromString(parameter(1).mid(10), Qt::ISODateWithMs);
+                if (marker.isValid() && marker >= pendingReadTime) {
+                    pendingReadTime = {};
+                    statusBar()->showMessage(tr("Marked %1 as read").arg(currentChannel));
+                }
+            } else if (command == "DATA" && message.parameters.size()==3 && parameter(1)=="CCUDI1") {
+                if (joined && !currentChannel.isEmpty() && parameter(0).compare(currentChannel,Qt::CaseInsensitive)==0)
+                    canvas->displayData(QString::fromStdString(message.prefix).section('!',0,0),message.parameters[2]);
+            } else if ((command == "PRIVMSG" || command == "NOTICE") && message.parameters.size() == 2 &&
+                       message.prefix.find('!') != std::string::npos && message.prefix.find('@') != std::string::npos &&
+                       isPrivateTarget(message.parameters[0])) {
+                const QString sender = QString::fromStdString(message.prefix).section('!', 0, 0);
+                const QString target = parameter(0);
+                const bool fromMe = sender.compare(nickName, Qt::CaseInsensitive) == 0;
+                const bool toMe = target.compare(nickName, Qt::CaseInsensitive) == 0;
+                if (!fromMe && !toMe && !accountCapability("onyx/session-sync")) continue;
+
+                const bool accountTags = capabilities.enabled("account-tag");
+                const auto senderAccount = message.tags.find("account");
+                const bool fromSibling = accountTags && senderAccount != message.tags.end() && senderAccount->second &&
+                    QString::fromStdString(*senderAccount->second).compare(QString::fromUtf8(authAccount), Qt::CaseInsensitive) == 0;
+                const bool outgoing = fromMe || fromSibling;
+                QString peer;
+                if (outgoing) peer = target;
+                else if (toMe || accountTags) peer = sender;
+                QString text = QString::fromStdString(ircv3::display_room_message(message));
+                comic_text::parse(text);
+                const auto id = message.tags.find("msgid");
+                const auto time = message.tags.find("time");
+                privateInbox->append(sender, target, text, peer,
+                    id != message.tags.end() && id->second ? QString::fromStdString(*id->second) : QString{},
+                    time != message.tags.end() && time->second ? QDateTime::fromString(QString::fromStdString(*time->second), Qt::ISODateWithMs) : QDateTime{},
+                    !outgoing);
+                if (!outgoing) statusBar()->showMessage(tr("Private message from %1").arg(sender));
+            } else if (command == "PRIVMSG") {
+                if (message.parameters.size() < 2) continue;
+                const QString target = parameter(0);
+                const QString who = QString::fromUtf8(message.prefix.data(), qsizetype(message.prefix.size())).section('!', 0, 0);
+                if (!currentChannel.isEmpty() && (target.compare(currentChannel, Qt::CaseInsensitive) == 0 || (protectedRoom && protectedRoom->matches(target.toUtf8())))) {
+                    QDateTime timestamp;
+                    const auto time = message.tags.find("time");
+                    if (capabilities.enabled("server-time") && time != message.tags.end() && time->second)
+                        timestamp = QDateTime::fromString(QString::fromStdString(*time->second), Qt::ISODateWithMs);
+                    recordRoomTime(timestamp);
+                    const auto id = message.tags.find("msgid");
+                    if(id!=message.tags.end() && id->second && history.redacted(*id->second))continue;
+                    const QString msgid = capabilities.enabled("message-tags") && id != message.tags.end() && id->second
+                        ? QString::fromStdString(*id->second) : QString{};
+                    QString edition;
+                    if (who.compare(nickName,Qt::CaseInsensitive)==0 && !poseEchoes.empty()) {
+                        const auto& payload=message.parameters[1];
+                        const auto digest=QCryptographicHash::hash(QByteArrayView(payload.data(),qsizetype(payload.size())),QCryptographicHash::Sha256);
+                        const auto found=std::find_if(poseEchoes.begin(),poseEchoes.end(),[&](const auto& pending){return pending.first==digest;});
+                        if (found!=poseEchoes.end()) {edition=found->second; poseEchoes.erase(found);}
+                    }
+                    if(protectedRoom && ircv3::encrypted_room_message(message)){
+#ifdef COMIC_CHAT_GROUP_ACCEPTANCE
+                        if(std::exchange(simulateMissedDelivery,false))continue;
+                        if(beforeProtectedDelivery){auto callback=std::exchange(beforeProtectedDelivery,{});callback();}
+#endif
+                        auto decoded=protectedRoom->open(message);
+                        if(!decoded.isEmpty())displayProtected(who,decoded,timestamp,msgid);
+                    }
+                    const auto displayed=groupRequired()?std::string("[Encrypted room message]"):ircv3::display_room_message(message);
+                    canvas->addWireMessage(who,displayed,timestamp,msgid,edition);
+                    scrollTranscript();
+                }
+            } else if (command == "JOIN") {
+                if (message.parameters.empty()) continue;
+                const QString who = QString::fromUtf8(message.prefix.data(), qsizetype(message.prefix.size())).section('!', 0, 0);
+                const QString channel = parameter(0);
+                if (who.compare(nickName, Qt::CaseInsensitive) == 0) {
+                    const bool changed = !joined || currentChannel.compare(channel, Qt::CaseInsensitive) != 0;
+                    currentChannel = channel; joined = true;
+                    statusBar()->showMessage("Joined " + currentChannel + " on " + serverName);
+                    if (changed) {
+                        retireCall();
+                        clearProtectedDraft();roomPolicy.select(channel.toStdString());
+                        if(protectedRoom)protectedRoom->select(channel.toUtf8());clearPrivateTranscript();
+                        if (const auto reply=roomPolicy.query()) sendRaw(QString::fromStdString(*reply));
+                        latestRoomTime = pendingReadTime = QDateTime{};
+                        canvas->beginChannel(nickName);
+                        announcedSelf.clear();
+                        poseEchoes.clear();
+                        historyTimer.stop();
+                        history.select(channel.toStdString());
+                        requestHistory();
+                        updateHistoryAction();
+                    }
+                    updateComposerReadiness();
+                } else if (joined && channel.compare(currentChannel, Qt::CaseInsensitive) == 0) {
+                    canvas->joinUser(who);
+                    canvas->addMessage(who, "joined " + channel);
+                    scrollTranscript();
+                }
+            } else if (command=="353" && joined && message.parameters.size()>=4 &&
+                       parameter(2).compare(currentChannel,Qt::CaseInsensitive)==0) {
+                for (auto member:parameter(3).split(' ',Qt::SkipEmptyParts)) {
+                    while (!member.isEmpty() && QStringLiteral("~&@%+").contains(member.front())) member.remove(0,1);
+                    canvas->joinUser(member.section('!',0,0));
+                }
+            } else if (command=="NICK" && !message.parameters.empty()) {
+                const auto oldName=QString::fromStdString(message.prefix).section('!',0,0);
+                canvas->renameUser(oldName,parameter(0));
+                if (oldName.compare(nickName,Qt::CaseInsensitive)==0) { retireCall(); nickName=parameter(0); }
+            } else if (command=="QUIT") {
+                canvas->forgetUser(QString::fromStdString(message.prefix).section('!',0,0));
+            } else if ((command == "PART" || command == "KICK") && joined &&
+                       parameter(0).compare(currentChannel, Qt::CaseInsensitive) == 0) {
+                const QString who = command == "KICK" ? parameter(1) : QString::fromStdString(message.prefix).section('!', 0, 0);
+                canvas->forgetUser(who);
+                if (who.compare(nickName, Qt::CaseInsensitive) == 0) {
+                    retireCall();
+                    joined = false;
+                    currentChannel.clear();
+                    if(protectedRoom)protectedRoom->select({});clearPrivateTranscript();clearProtectedDraft();
+                    roomPolicy.select({});
+                    history.select({});
+                    historyTimer.stop();
+                    setComposerEnabled(false);
+                    updateHistoryAction();
+                }
+            } else if (command.size() == 3 && command[0].isDigit()) {
+                if ((command.startsWith('4') || command.startsWith('5')) && message.parameters.size() > 1)
+                    statusBar()->showMessage("IRC " + command + ": " + parameter(message.parameters.size() - 1));
+                if (command == "433" && !registered) {
+                    registered = joined = false;
+                    currentChannel.clear();
+                    setComposerEnabled(false);
+                }
+            } else if (command == "ERROR" && !message.parameters.empty())
+                statusBar()->showMessage("IRC server error: " + parameter(message.parameters.size() - 1));
+        }
+    }
+    void scrollTranscript() {
+        if (transcriptScroll) transcriptScroll->verticalScrollBar()->setValue(transcriptScroll->verticalScrollBar()->maximum());
+    }
+    void sendPose() {
+        if (!registered || !joined || currentChannel.isEmpty()) {
+            statusBar()->showMessage("Join a channel before sending a pose"); return;
+        }
+        if (!maySendTo(currentChannel.toStdString())) return;
+        const auto& art=canvas->artwork();
+        if (!art.ready()) return;
+        QDialog dialog(this);
+        dialog.setWindowTitle("Send a comic pose");
+        QFormLayout form(&dialog);
+        QComboBox character,face,gesture,mode;
+        character.setObjectName("poseCharacter");face.setObjectName("poseExpression");
+        gesture.setObjectName("poseGesture");mode.setObjectName("poseMode");
+        for (const auto& name:art.avatars) character.addItem(name,name);
+        for (const auto& id:art.alternateAvatars)
+            character.addItem(tr("%1 (Art Pack 1)").arg(art.avatarPack(id)->wireName),id);
+        character.setCurrentIndex(character.findData(lastPoseAvatar.isEmpty() ? QStringLiteral("bolo") : lastPoseAvatar));
+        mode.addItem("Reaction");
+        mode.addItem("Say");mode.addItem("Think");
+        if (!input->toPlainText().trimmed().isEmpty()) mode.setCurrentIndex(1);
+        form.addRow("Character",&character);form.addRow("Expression",&face);
+        form.addRow("Gesture",&gesture);form.addRow("Send as",&mode);
+        QLineEdit words(input->toPlainText().trimmed());
+        words.setObjectName("poseWords");
+        form.addRow("Words",&words);
+        auto setWords=[&]{words.setEnabled(mode.currentIndex()!=0);};
+        connect(&mode,&QComboBox::currentIndexChanged,&dialog,setWords);
+        setWords();
+        auto populate=[&] {
+            const auto* pack=art.avatarPack(character.currentData().toString());
+            face.clear(); gesture.clear();
+            if (!pack) return;
+            static constexpr const char* names[]={"Neutral","Happy","Coy","Bored","Scared","Sad","Angry",
+                "Shout","Laugh","Neutral","Wave","Point","Point to self","Double point","Shrug","Walk back","Walk sideways","Walk forward"};
+            auto fill=[&](QComboBox& combo,const QVector<ArtPose>& poses) {
+                for(int i=0;i<poses.size() && i<128;++i) {
+                    const int e=poses[i].wireEmotion;
+                    const QString label=e>=0 && e<18 ? QString::fromLatin1(names[e]) : QStringLiteral("Pose");
+                    combo.addItem(QString("%1 — %2 (%3%)").arg(i).arg(label).arg(qRound(100*poses[i].intensity)));
+                }
+            };
+            fill(face,pack->faces);fill(gesture,pack->bodies);
+            face.setEnabled(!pack->faces.empty());
+            if (character.currentData().toString()==lastPoseAvatar) {
+                if(lastFace>=0 && lastFace<face.count()) face.setCurrentIndex(lastFace);
+                if(lastGesture>=0 && lastGesture<gesture.count()) gesture.setCurrentIndex(lastGesture);
+            }
+        };
+        connect(&character,&QComboBox::currentTextChanged,&dialog,populate);
+        populate();
+        QDialogButtonBox buttons(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+        form.addRow(&buttons);
+        connect(&buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
+        connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+        const auto channel=currentChannel;
+        const auto connection=socket;
+        if (dialog.exec()!=QDialog::Accepted || !joined || socket!=connection || currentChannel!=channel || !maySendTo(channel.toStdString())) return;
+        const auto avatar=character.currentData().toString();
+        const auto* pack=art.avatarPack(avatar);
+        const int bodyIndex=gesture.currentIndex(),faceIndex=face.currentIndex();
+        if(!pack || bodyIndex<0 || bodyIndex>=pack->bodies.size())return;
+        const bool single=pack->faces.empty();
+        if (!single && (faceIndex<0 || faceIndex>=pack->faces.size()))return;
+        auto wirePose=[](const ArtPose& pose,int index) {
+            // EmotionToBytes takes the first matching emFloats entry and
+            // writes intensity in tenths. Neutral/happy share a wheel angle.
+            const int emotion=pose.wireEmotion==0 || pose.wireEmotion==9 ? 1 : pose.wireEmotion;
+            return classic_wire::Pose{index,emotion,int(pose.intensity*10)};
+        };
+        classic_wire::Display info;
+        info.requested=true;
+        info.mode=mode.currentIndex()==2 ? classic_wire::Mode::think : classic_wire::Mode::say;
+        info.gesture=single?classic_wire::Pose{bodyIndex,1,0}:wirePose(pack->bodies[bodyIndex],bodyIndex);
+        info.expression=single?wirePose(pack->bodies[bodyIndex],0):wirePose(pack->faces[faceIndex],faceIndex);
+        QString body=mode.currentIndex()==0?QStringLiteral("<Chr>"):words.text().trimmed();
+        if(body.isEmpty())return;
+        if (mode.currentIndex()!=0) {
+            const auto draft=input->toPlainText();
+            if (body==draft.trimmed()) body=comic_text::encode(*input->document(),draft,int(draft.indexOf(body)),int(body.size()));
+        }
+        const auto encoded=QByteArray::fromStdString(classic_wire::encode(info,true))+body.toUtf8();
+        const auto prefix=QByteArray("PRIVMSG ")+channel.toUtf8()+" :";
+        if(prefix.size()+encoded.size()>510 || encoded.contains('\r') || encoded.contains('\n') || encoded.contains('\0')) {
+            statusBar()->showMessage("The pose and words must fit on one IRC line");return;
+        }
+        const bool expectEcho=capabilities.enabled("echo-message");
+        if (expectEcho && poseEchoes.size()>=128) {
+            statusBar()->showMessage(tr("Waiting for the server to echo earlier poses"));
+            return;
+        }
+        if(pack->wireName!=announcedSelf) {
+            const auto announcement=QByteArray("# Appears as ")+pack->wireName.toUtf8();
+            if(!sendRawBytes(prefix+announcement))return;
+            canvas->displayData(nickName,announcement.toStdString());
+            announcedSelf=pack->wireName;
+        }
+        if(!sendRawBytes(prefix+encoded))return;
+        canvas->selectLocalAvatar(avatar);
+        if (expectEcho) {
+            poseEchoes.append({QCryptographicHash::hash(encoded,QCryptographicHash::Sha256),avatar});
+        }
+        lastPoseAvatar=avatar;lastFace=faceIndex;lastGesture=bodyIndex;
+        if (!capabilities.enabled("echo-message")) canvas->addWireMessage(nickName,encoded.toStdString());
+        if (mode.currentIndex()!=0) input->clear();
+        scrollTranscript();
+    }
+    QString lastPoseAvatar,announcedSelf;
+    QList<std::pair<QByteArray,QString>> poseEchoes;
+    int lastFace{},lastGesture{};
+    QByteArray composerPayload() const {
+        const QString plain=input->toPlainText(),text=plain.trimmed();
+        if(text.isEmpty())return {};
+        const bool action=text.startsWith("/me ",Qt::CaseInsensitive);
+        const int skip=action?4:0;
+        QString payload=comic_text::encode(*input->document(),plain,int(plain.indexOf(text))+skip,int(text.size())-skip);
+        if (action) payload=QStringLiteral("\001ACTION ")+payload+QChar(1);
+        return payload.toUtf8();
+    }
+    void sendVerified(const QByteArray& digest){
+        auto encoded=composerPayload();
+        if(QCryptographicHash::hash(encoded,QCryptographicHash::Sha256)!=digest){eraseBytes(encoded);return;}
+        const auto sealed=protectedRoom->sealValidated(encoded);
+        eraseBytes(encoded);
+        if(!sealed.isEmpty() && writeProtected("@+onyx/e2ee=mls PRIVMSG "+currentChannel.toUtf8()+" :"+sealed))input->clear();
+    }
+    void sendMessage(QScrollArea *scroll) {
+        if (!registered || !joined || currentChannel.isEmpty()) { statusBar()->showMessage("Join an IRC channel before sending messages"); return; }
+        auto encoded=composerPayload();if(encoded.isEmpty())return;
+        if(protectedRoom && groupRequired()){
+            const bool requested=protectedRoom->submit(encoded);eraseBytes(encoded);
+            statusBar()->showMessage(requested?tr("Checking current room membership before encrypted send."):tr("Review the protected room and its confirmed epoch before sending."));
+            return;
+        }
+        if(!maySendTo(currentChannel.toStdString()))return;
+        if (protectedDraft) {
+            statusBar()->showMessage(tr("This draft was written for an encrypted room. Clear it before sending an unencrypted message."));
+            return;
+        }
+        if (encoded.contains('\r') || encoded.contains('\n') || encoded.size() > 510 - currentChannel.toUtf8().size() - 10) {
+            statusBar()->showMessage("Message must fit on one IRC line (510 bytes maximum)"); return;
+        }
+        if (!sendRawBytes("PRIVMSG " + currentChannel.toUtf8() + " :" + encoded)) return;
+        if (!capabilities.enabled("echo-message")) canvas->addWireMessage(nickName,encoded.toStdString());
+        input->clear();
+        scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());
+    }
+    ComicCanvas *canvas = nullptr;
+    QTextEdit *input = nullptr;
+    QPushButton *sendButton = nullptr;
+    QScrollArea *transcriptScroll = nullptr;
+    QTcpSocket *socket = nullptr;
+    std::shared_ptr<ArmorSession> armor;
+    bool secureReady = false;
+    bool handshakePending = false;
+    bool closing = false;
+    bool closeRequested = false;
+    quint64 closeSerial = 0;
+    ircv3::Capabilities capabilities;
+    ircv3::LineBuffer framer;
+    ircv3::ChannelHistory history;
+    RedactionCache redactionCache;
+    QByteArray redactionAccount;
+    std::string redactionServer;
+    bool redactionBound=false,redactionReadError=false,confirmedRedactionLogin=false;
+    ircv3::RoomPolicy roomPolicy;
+    QString queuedRoom;
+    QAction *historyAction = nullptr, *markReadAction = nullptr;
+    PrivateInbox *privateInbox = nullptr;
+    DeviceReviewDialog *deviceReview = nullptr;
+    QString backupLocation;
+    ProtectedRoom* protectedRoom=nullptr;
+    QPointer<QDialog> privateTranscript;
+    QPointer<ComicCanvas> privateCanvas,historicalCanvas;
+    QPointer<QDialog> historicalTranscript;
+    bool protectedDraft=false;
+    bool groupQueued=false;
+    bool authenticatedDeviceReview = false;
+    QDateTime latestRoomTime, pendingReadTime;
+    QTimer historyTimer;
+    QTimer attachmentTimer;
+    AttachmentMode attachmentMode = AttachmentMode::none;
+    QByteArray attachmentToken, savedAccount;
+    std::string registrationServer, savedServer;
+    QString savedHost;
+    quint16 connectionPort = 0, savedPort = 0;
+    QTimer authTimer;
+    QTimer handshakeTimer{this};
+    std::string authMechanism;
+    QByteArray authAccount, authSecret;
+    QString serverName, nickName, pendingChannel, currentChannel;
+    bool useTls = true, registered = false, joined = false;
+};
+
+#ifndef COMIC_CHAT_NO_MAIN
+int main(int argc, char **argv) {
+    QApplication app(argc, argv);
+    QApplication::setApplicationName("Comic Chat Portable Preview");
+    QApplication::setOrganizationName("Microsoft Comic Chat contributors");
+    ChatWindow window;
+    window.show();
+    return app.exec();
+}
+#endif

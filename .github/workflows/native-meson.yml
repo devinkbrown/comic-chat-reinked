@@ -1,0 +1,101 @@
+name: Build original MFC client with Meson
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/native-meson.yml'
+      - 'v2.5-beta-1-modern/**'
+      - 'portable-client/**'
+      - 'armortls/**'
+      - 'artifacts/**'
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86, vcvars: vcvars32, ui: base }
+          - { arch: x64, vcvars: vcvars64, ui: base }
+          - { arch: x64, vcvars: vcvars64, ui: protected }
+    name: MFC ${{ matrix.arch }} ${{ matrix.ui }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install Meson and Ninja
+        run: python -m pip install meson==1.12.1 ninja==1.13.0
+      - name: Set up Zig
+        if: matrix.arch == 'x64'
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.0
+      - name: Build static x64 zlib
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'zlib-1.4.tar.gz'
+          Invoke-WebRequest 'https://zlib.net/fossils/zlib-1.4.tar.gz' -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne '02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584') { throw 'Unexpected zlib archive hash' }
+          tar -xf $archive -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake -S "$env:RUNNER_TEMP/zlib-1.4" -B "$env:RUNNER_TEMP/zlib-x64" -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DZLIB_BUILD_SHARED=OFF -DZLIB_BUILD_TESTING=OFF
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build "$env:RUNNER_TEMP/zlib-x64" --config Release --target zlibstatic
+      - name: Install MSVC Qt for the protected bridge
+        if: matrix.ui == 'protected'
+        shell: pwsh
+        run: |
+          python -m pip install aqtinstall==3.3.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 --archives qtbase --outputdir "$env:RUNNER_TEMP/qt"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Add-Content $env:GITHUB_PATH "$env:RUNNER_TEMP/qt/6.8.3/msvc2022_64/bin"
+      - name: Check out the protocol fixture
+        if: matrix.ui == 'protected'
+        uses: actions/checkout@v5
+        with:
+          repository: devinkbrown/onyx-server
+          ref: 9ce547ed1acb21ea820f71a07171020b3342fd81
+          path: native-onyx-fixture
+          persist-credentials: false
+      - name: Build the local Onyx test daemon
+        if: matrix.ui == 'protected'
+        working-directory: native-onyx-fixture
+        run: zig build -Doptimize=ReleaseSafe -Dwindows-self-hosted=true -p "$env:RUNNER_TEMP/onyx-fixture"
+      - name: Configure, build, test and stage
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%I"
+          if not defined VSINSTALL exit /b 1
+          call "%VSINSTALL%\VC\Auxiliary\Build\${{ matrix.vcvars }}.bat"
+          if errorlevel 1 exit /b 1
+          if "${{ matrix.arch }}"=="x64" (
+            meson setup native-build v2.5-beta-1-modern "--prefix=%RUNNER_TEMP%\native-stage" "-Dzlib_lib=%RUNNER_TEMP%\zlib-x64\Release\libzs.lib" -Donyx_ui=${{ matrix.ui }}
+          ) else (
+            meson setup native-build v2.5-beta-1-modern "--prefix=%RUNNER_TEMP%\native-stage"
+          )
+          if errorlevel 1 exit /b 1
+          if "${{ matrix.ui }}"=="protected" (
+            meson configure native-build "-Donyx_server=%RUNNER_TEMP%\onyx-fixture\bin\onyx-server.exe"
+            if errorlevel 1 exit /b 1
+          )
+          meson compile -C native-build -j 2
+          if errorlevel 1 exit /b 1
+          meson test -C native-build --print-errorlogs
+          if errorlevel 1 exit /b 1
+          meson install -C native-build
+          if errorlevel 1 exit /b 1
+          if not exist "%RUNNER_TEMP%\native-stage\bin\CChat.exe" exit /b 1
+          if not exist "%RUNNER_TEMP%\native-stage\bin\icchat.tlb" exit /b 1
+          if not exist "%RUNNER_TEMP%\native-stage\bin\cchat.hlp" exit /b 1
+          if not exist "%RUNNER_TEMP%\native-stage\bin\ComicArt\tux.avb" exit /b 1
+          if not exist "%RUNNER_TEMP%\native-stage\bin\ArtPack1\sage.avb" exit /b 1
+          if "${{ matrix.ui }}"=="protected" if not exist "%RUNNER_TEMP%\native-stage\bin\classic_onyx_review.dll" exit /b 1

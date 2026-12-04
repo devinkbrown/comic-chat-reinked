@@ -1,0 +1,111 @@
+name: Build portable client core
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/portable-client.yml'
+      - '.github/scripts/test-secret-service.sh'
+      - 'portable-client/**'
+      - 'armortls/**'
+      - 'v2.5-beta-1-modern/**'
+      - 'scripts/extract-comic-art.py'
+      - 'scripts/inventory-comic-art.py'
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux CMake and Meson
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+
+      - name: Install GCC 14
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes g++-14 ninja-build pkg-config libsecret-1-dev gnome-keyring dbus-daemon python3-venv fonts-dejavu-core qt6-base-dev qt6-base-dev-tools qt6-qpa-plugins qt6-multimedia-dev
+
+      - name: Install Zig 0.17.0
+        working-directory: ${{ runner.temp }}
+        run: |
+          archive=zig-x86_64-linux-0.17.0.tar.xz
+          curl -fsSLo "$archive" "https://ziglang.org/download/0.17.0/$archive"
+          echo "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026  $archive" | sha256sum --check
+          tar -xf "$archive"
+          echo "$PWD/zig-x86_64-linux-0.17.0" >> "$GITHUB_PATH"
+
+      - name: Verify the ArmorTLS C ABI with OpenSSL
+        working-directory: ${{ runner.temp }}
+        run: |
+          openssl req -x509 -newkey rsa:2048 -noenc -subj '/CN=Test CA' -keyout ca.key -out ca.pem -days 2 \
+            -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign'
+          openssl req -new -newkey rsa:2048 -noenc -subj '/CN=localhost' -keyout leaf.key -out leaf.csr
+          cat > leaf.ext <<'EOF'
+          basicConstraints=critical,CA:FALSE
+          keyUsage=critical,digitalSignature
+          extendedKeyUsage=serverAuth
+          subjectAltName=DNS:localhost,IP:127.0.0.1,IP:::1
+          EOF
+          openssl x509 -req -in leaf.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 1 -extfile leaf.ext -out leaf.pem
+          python3 "$GITHUB_WORKSPACE/armortls/build.py" --output libcomic_chat_armor.so
+          python3 "$GITHUB_WORKSPACE/armortls/test_adapter.py" libcomic_chat_armor.so leaf.pem leaf.key ca.pem \
+            --ip-san 127.0.0.1 --ip-san ::1
+
+      - name: Build and run portable loopback tests with CMake
+        working-directory: portable-client
+        run: |
+          set -eux
+          cmake -G Ninja -S . -B ../build/portable-cmake -DCMAKE_CXX_COMPILER=g++-14
+          cmake --build ../build/portable-cmake --parallel 2
+          cmake --build ../build/portable-cmake --target comic-chat-portable qt_irc_test onyx_call_test --parallel 2
+          QT_QPA_PLATFORM=offscreen ctest --test-dir ../build/portable-cmake --output-on-failure
+          sh ../.github/scripts/test-secret-service.sh ../build/portable-cmake/onyx_vault_test
+
+      - name: Build and test with Meson
+        working-directory: portable-client
+        run: |
+          set -eux
+
+          python3 -m venv "$RUNNER_TEMP/meson-venv"
+          "$RUNNER_TEMP/meson-venv/bin/pip" install meson
+          CXX=g++-14 "$RUNNER_TEMP/meson-venv/bin/meson" setup ../build/portable-meson . -Dqt6_app=enabled
+          "$RUNNER_TEMP/meson-venv/bin/meson" compile -C ../build/portable-meson -j 2
+          "$RUNNER_TEMP/meson-venv/bin/meson" compile -C ../build/portable-meson -j 2 qt_irc_test onyx_call_test
+          "$RUNNER_TEMP/meson-venv/bin/meson" test -C ../build/portable-meson --print-errorlogs
+
+  freebsd:
+    name: FreeBSD 15 CMake and Meson
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+
+      - name: Build and test in FreeBSD VM
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: '15.1'
+          copyback: false
+          prepare: pkg install -y cmake ninja meson pkgconf libsecret gnome-keyring dbus dejavu python3 qt6-base qt6-multimedia
+          run: |
+            set -eu
+            archive=zig-x86_64-freebsd-0.17.0.tar.xz
+            fetch -o "/tmp/$archive" "https://ziglang.org/download/0.17.0/$archive"
+            test "$(sha256 -q "/tmp/$archive")" = 'a314f1cc92d098bd39caf9e5607a0de2a8fd0d00064776cb3fd5b3bee38a67c9'
+            tar -C /tmp -xf "/tmp/$archive"
+            export PATH="/tmp/zig-x86_64-freebsd-0.17.0:$PATH"
+            cmake -G Ninja -S portable-client -B build/portable-freebsd -DCMAKE_CXX_COMPILER=clang++
+            cmake --build build/portable-freebsd --parallel 2
+            cmake --build build/portable-freebsd --target comic-chat-portable qt_irc_test onyx_call_test --parallel 2
+            ctest --test-dir build/portable-freebsd --output-on-failure
+            dbus-uuidgen --ensure
+            sh .github/scripts/test-secret-service.sh build/portable-freebsd/onyx_vault_test
+
+            meson setup build/portable-meson portable-client -Dqt6_app=enabled
+            meson compile -C build/portable-meson -j 2
+            meson compile -C build/portable-meson -j 2 qt_irc_test onyx_call_test
+            meson test -C build/portable-meson --print-errorlogs

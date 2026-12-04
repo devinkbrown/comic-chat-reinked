@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Comic Chat Portable Preview
+Comment=Preview the portable Comic Chat interface
+Exec=comic-chat-portable
+Icon=comic-chat-portable
+Terminal=false
+Categories=Network;InstantMessaging;

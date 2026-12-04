@@ -1,0 +1,21 @@
+{
+  "source": "glenda.avb",
+  "sha256": "2dd54cbd75dcc4c60c2d65e45436ef9c984fc314f779b07ef5c4e94d51660db9",
+  "layers": [
+    {
+      "table": "bodies2",
+      "index": 0,
+      "emotion": 9,
+      "intensity": 0,
+      "anchors": [
+        152,
+        70
+      ],
+      "file": "bodies2_000.png",
+      "size": [
+        224,
+        387
+      ]
+    }
+  ]
+}

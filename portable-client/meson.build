@@ -1,0 +1,165 @@
+project(
+  'comic-chat-portable-client',
+  'cpp',
+  version: '0.1.0',
+  meson_version: '>=1.8.0',
+  default_options: ['cpp_std=c++26'],
+)
+
+ircv3 = static_library(
+  'comic_chat_ircv3',
+  'ircv3.cpp',
+  install: false,
+)
+ircv3_dep = declare_dependency(
+  link_with: ircv3,
+  include_directories: include_directories('.'),
+)
+
+python = import('python').find_installation()
+woodring = static_library('comic_chat_woodring', 'woodring.cpp',
+  '../v2.5-beta-1-modern/spline.cpp', '../v2.5-beta-1-modern/splinutl.cpp',
+  '../v2.5-beta-1-modern/vector2d.cpp', cpp_args: ['-DCOMIC_CHAT_PORTABLE_SPLINE'])
+woodring_test = executable('woodring_test', 'tests/woodring_test.cpp', link_with: woodring)
+test('woodring', woodring_test)
+
+pose_resources = custom_target('classic_pose_resources',
+  input: '../v2.5-beta-1-modern/chat.rc',
+  output: 'classic_pose_resources.inc',
+  command: [python, files('scripts/emit_pose_rules.py'), '@INPUT@', '@OUTPUT@'],
+)
+pose_engine = static_library('comic_chat_textpose', ['classic_pose.cpp', pose_resources], install: false)
+pose_test = executable('classic_pose_test', 'tests/classic_pose_test.cpp', link_with: pose_engine)
+test('classic_pose', pose_test)
+
+qt_app = get_option('qt6_app')
+if not qt_app.disabled()
+  qt6_widgets = dependency('qt6', modules: ['Core', 'Gui', 'Widgets', 'Network'], required: qt_app)
+  if qt6_widgets.found()
+    zig = find_program(get_option('armor_zig'))
+    target_args = []
+    if get_option('armor_target') != ''
+      target_args = ['--target', get_option('armor_target')]
+    elif meson.is_cross_build()
+      error('Set -Darmor_target to the Zig triple for the Qt target')
+    endif
+    win = host_machine.system() == 'windows'
+    armor = custom_target('armor_tls',
+      input: '../armortls/build.py',
+      output: win ? 'comic_chat_armortls.lib' : 'libcomic_chat_armortls.a',
+      depfile: 'armor-tls.d',
+      command: [python, '@INPUT@', '--zig', zig.full_path(), '--static', '--depfile', '@DEPFILE@',
+                '--output', '@OUTPUT@'] + target_args,
+    )
+    native_libs = []
+    if win
+      cpp = meson.get_compiler('cpp')
+      foreach lib : ['crypt32', 'advapi32', 'ntdll']
+        native_libs += cpp.find_library(lib)
+      endforeach
+    endif
+    vault_defs = []
+    if not win
+      qt6_widgets = declare_dependency(dependencies: [qt6_widgets, dependency('threads')])
+      vault_service = dependency('libsecret-1', version: '>=0.19', required: false)
+      if vault_service.found()
+        native_libs += vault_service
+        vault_defs = ['-DCOMIC_CHAT_HAS_LIBSECRET']
+      endif
+    endif
+    armor_dep = declare_dependency(link_with: armor, dependencies: native_libs, compile_args: vault_defs)
+    rcc = find_program('rcc6', 'rcc-qt6', 'rcc', required: false)
+    if not rcc.found()
+      qmake = find_program('qmake6', 'qmake-qt6', 'qmake')
+      qt_libexec = run_command(qmake, '-query', 'QT_HOST_LIBEXECS', check: true).stdout().strip()
+      qt_bins = run_command(qmake, '-query', 'QT_HOST_BINS', check: true).stdout().strip()
+      rcc = find_program('rcc', dirs: [qt_libexec, qt_bins])
+    endif
+    art_bundle = custom_target('classic_art_bundle',
+      input: 'scripts/build_art_resources.py',
+      output: 'comic-chat-art.rcc',
+      command: [python, '@INPUT@', rcc, '@OUTPUT@', '@DEPFILE@'],
+      depfile: 'classic-art.d',
+      build_by_default: true,
+      install: true,
+      install_dir: get_option('datadir') / 'comic-chat',
+    )
+    art_lib = static_library('comic_chat_art', 'classic_art.cpp', link_with: woodring, dependencies: qt6_widgets)
+    qt_print = dependency('qt6', modules: ['PrintSupport'], required: false)
+    qt_media = dependency('qt6', modules: ['Multimedia'], version: '>=6.4', required: false)
+    media_args = qt_media.found() ? ['-DCOMIC_CHAT_MULTIMEDIA'] : []
+    media_test = executable('onyx_media_test', 'tests/onyx_media_test.cpp', dependencies: [qt6_widgets, armor_dep])
+    test('onyx_media', media_test)
+    if qt_media.found()
+      call_test = executable('onyx_call_test', 'tests/onyx_call_test.cpp', dependencies: [qt6_widgets, qt_media, ircv3_dep, armor_dep])
+      test('onyx_call', call_test, env: ['QT_QPA_PLATFORM=offscreen'])
+    endif
+    print_args = qt_print.found() ? ['-DCOMIC_CHAT_PRINT_DIALOG'] : []
+    app_resources = []
+    if host_machine.system() == 'windows'
+      app_resources = import('windows').compile_resources('comic-chat-portable.rc',
+        depend_files: files('../v2.5-beta-1-modern/assets/remastered/comic-chat-app.ico'))
+    endif
+    executable(
+      'comic-chat-portable',
+      ['main.cpp', 'protected_room.cpp', 'armor_session.cpp', 'onyx_group.cpp', 'onyx_backup.cpp', 'onyx_directory.cpp', 'onyx_vault.cpp', 'onyx_members.cpp'],
+      app_resources,
+      dependencies: [qt6_widgets, qt_print, qt_media, ircv3_dep, armor_dep],
+      cpp_args: print_args + media_args,
+      link_with: [pose_engine, art_lib],
+      link_depends: art_bundle,
+      install: true,
+    )
+    vault_test = executable('onyx_vault_test', ['tests/onyx_vault_test.cpp', 'onyx_group.cpp', 'onyx_backup.cpp', 'onyx_vault.cpp'],
+      dependencies: [qt6_widgets, armor_dep], install: false)
+    test('onyx_vault', vault_test)
+    group_test = executable('onyx_group_test', ['tests/onyx_group_test.cpp', 'onyx_group.cpp', 'onyx_backup.cpp', 'onyx_directory.cpp', 'onyx_vault.cpp', 'onyx_members.cpp'],
+      dependencies: [qt6_widgets, ircv3_dep, armor_dep], install: false)
+    test('onyx_group', group_test)
+    art_test = executable('classic_art_test', 'tests/classic_art_test.cpp', link_with: [art_lib, pose_engine],
+      dependencies: qt6_widgets, link_depends: art_bundle)
+    test('classic_art', art_test, env: ['QT_QPA_PLATFORM=offscreen'])
+    qt_irc_test = executable(
+      'qt_irc_test',
+      ['tests/qt_irc_test.cpp', 'protected_room.cpp', 'armor_session.cpp', 'onyx_group.cpp', 'onyx_backup.cpp', 'onyx_directory.cpp', 'onyx_vault.cpp', 'onyx_members.cpp'],
+      dependencies: [qt6_widgets, qt_print, qt_media, ircv3_dep, armor_dep],
+      cpp_args: ['-DCOMIC_CHAT_GROUP_ACCEPTANCE'] + print_args + media_args,
+      link_with: [pose_engine, art_lib],
+      link_depends: art_bundle,
+      install: false,
+    )
+    test('qt_irc', qt_irc_test, env: ['QT_QPA_PLATFORM=offscreen'])
+    if host_machine.system() in ['linux', 'freebsd']
+      install_data('../v2.5-beta-1-modern/assets/remastered/comic-chat-app.png', rename: 'comic-chat-portable.png',
+                   install_dir: get_option('datadir') / 'pixmaps')
+      install_data('../armortls/onyx/LICENSE', rename: 'ArmorTLS-AGPL.txt',
+                   install_dir: get_option('datadir') / 'licenses' / 'comic-chat-portable')
+      install_data(
+        'comic-chat-portable.desktop',
+        install_dir: get_option('datadir') / 'applications',
+      )
+    endif
+  endif
+endif
+
+ircv3_test = executable(
+  'ircv3_test',
+  'tests/ircv3_test.cpp',
+  dependencies: ircv3_dep,
+  install: false,
+)
+
+test('ircv3', ircv3_test)
+
+if host_machine.system() in ['linux', 'freebsd']
+  transport = static_library('comic_chat_transport', 'posix_transport.cpp', install: false)
+  transport_test = executable(
+    'posix_transport_test',
+    'tests/posix_transport_test.cpp',
+    link_with: transport,
+    include_directories: include_directories('.'),
+    dependencies: dependency('threads'),
+    install: false,
+  )
+  test('posix_transport', transport_test)
+endif

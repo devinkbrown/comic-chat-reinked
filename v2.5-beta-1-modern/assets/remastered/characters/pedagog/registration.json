@@ -1,0 +1,21 @@
+{
+  "source": "pedagog.avb",
+  "sha256": "ac7e684d3132f2aa71a167b28f20ee1a79c65e56ad7cc9a82ef106be7fb89d5e",
+  "layers": [
+    {
+      "table": "bodies2",
+      "index": 0,
+      "emotion": 9,
+      "intensity": 0,
+      "anchors": [
+        113,
+        82
+      ],
+      "file": "bodies2_000.png",
+      "size": [
+        173,
+        397
+      ]
+    }
+  ]
+}

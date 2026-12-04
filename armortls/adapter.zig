@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: MIT
+const std = @import("std");
+const builtin = @import("builtin");
+// A library embedded in MSVC applications cannot rely on Zig's executable
+// stack-trace loader. Runtime safety checks still trap on a violated invariant.
+// Zig 0.17's simple_panic discards an error set in the POSIX runtime path.
+// Terminate on the violated invariant without allocating or printing state.
+fn trapInvariant(_: []const u8, _: ?usize) noreturn {
+    @trap();
+}
+pub const panic = if (builtin.os.tag == .windows) std.debug.simple_panic else std.debug.FullPanic(trapInvariant);
+const tls = @import("onyx/src/crypto/tls_client.zig");
+const mem = std.heap.page_allocator;
+const Bytes = extern struct {
+    data: ?[*]const u8 = null,
+    size: usize = 0,
+
+    fn from(s: []const u8) Bytes {
+        return .{ .data = s.ptr, .size = s.len };
+    }
+    fn slice(self: Bytes) ![]const u8 {
+        if (self.size == 0) return &.{};
+        return (self.data orelse return error.InvalidInput)[0..self.size];
+    }
+};
+const Output = extern struct {
+    wire: Bytes = .{},
+    plain: Bytes = .{},
+    ready: c_int = 0,
+    peer_closed: c_int = 0,
+};
+const ErrorName = ?[*:0]const u8;
+const List = std.ArrayList(u8);
+const Client = struct {
+    engine: tls.Client,
+    anchors: std.heap.ArenaAllocator,
+    record: List = .empty,
+    wire: List = .empty,
+    plain: List = .empty,
+    failed: bool = false,
+    peer_closed: bool = false,
+
+    fn clear(self: *Client, out: *Output) !void {
+        out.* = .{};
+        self.wire.clearRetainingCapacity();
+        self.plain.clearRetainingCapacity();
+        if (self.failed) return error.BadState;
+    }
+    fn result(self: *Client, out: *Output) ErrorName {
+        out.* = .{ .wire = .from(self.wire.items), .plain = .from(self.plain.items), .ready = @intFromBool(self.engine.handshakeDone()), .peer_closed = @intFromBool(self.peer_closed) };
+        return null;
+    }
+    fn fail(self: *Client, err: anyerror) ErrorName {
+        self.failed = true;
+        return @errorName(err).ptr;
+    }
+    fn take(list: *List, owned: []u8) !void {
+        defer mem.free(owned);
+        try list.appendSlice(mem, owned);
+    }
+    fn processRecord(self: *Client, rec: []const u8) !void {
+        if (!self.engine.handshakeDone()) {
+            switch (try self.engine.feed(rec)) {
+                .need_more => {},
+                .bytes_to_send => |wire| try take(&self.wire, wire),
+            }
+            if (self.engine.handshakeDone() and self.engine.pendingBytes().len != 0) return error.UnexpectedRecord;
+            return;
+        }
+        const read = self.engine.decryptApp(rec) catch |err| switch (err) {
+            error.EndOfStream => {
+                self.peer_closed = true;
+                return;
+            },
+            else => return err,
+        };
+        switch (read) {
+            .application_data => |plain| try take(&self.plain, plain),
+            .control => {},
+        }
+        if (try self.engine.takePendingSend()) |wire| try take(&self.wire, wire);
+    }
+    fn receive(self: *Client, input: []const u8) !void {
+        var rest = input;
+        while (rest.len != 0 and !self.peer_closed) {
+            if (self.record.items.len < 5) {
+                const n = @min(rest.len, 5 - self.record.items.len);
+                try self.record.appendSlice(mem, rest[0..n]);
+                rest = rest[n..];
+                if (self.record.items.len < 5) break;
+            }
+            const len: usize = std.mem.readInt(u16, self.record.items[3..5], .big);
+            if (len > 16384 + 256) return error.RecordOverflow;
+            const n = @min(rest.len, 5 + len - self.record.items.len);
+            try self.record.appendSlice(mem, rest[0..n]);
+            rest = rest[n..];
+            if (self.record.items.len == 5 + len) {
+                try self.processRecord(self.record.items);
+                self.record.clearRetainingCapacity();
+            }
+        }
+    }
+};
+
+fn create(host: Bytes, roots: ?[*]const Bytes, count: usize, now: i64, system: c_int) !*Client {
+    const name = try host.slice();
+    if (name.len == 0 or name.len > 255 or std.mem.indexOfScalar(u8, name, 0) != null or
+        count == 0 or count > 16384 or roots == null or now <= 0 or
+        (system != 0 and (system != 1 or builtin.os.tag != .windows))) return error.InvalidInput;
+    var arena = std.heap.ArenaAllocator.init(mem);
+    errdefer arena.deinit();
+    const a = arena.allocator();
+    const anchors = try a.alloc([]const u8, count);
+    for (anchors, roots.?[0..count]) |*dest, root| {
+        if (root.size == 0 or root.size > 256 * 1024) return error.InvalidInput;
+        dest.* = try a.dupe(u8, try root.slice());
+    }
+    const c = try mem.create(Client);
+    errdefer mem.destroy(c);
+    c.* = .{ .anchors = arena, .engine = try tls.Client.init(mem, .{
+        .server_name = name,
+        .trust_anchors = anchors,
+        .now_unix_seconds = now,
+        .windows_chain_policy = system != 0,
+    }) };
+    return c;
+}
+
+export fn cc_armor_create(out: *?*Client, host: Bytes, roots: ?[*]const Bytes, count: usize, now: i64, system: c_int) ErrorName {
+    out.* = null;
+    out.* = create(host, roots, count, now, system) catch |err| return @errorName(err).ptr;
+    return null;
+}
+export fn cc_armor_destroy(client: ?*Client) void {
+    const c = client orelse return;
+    c.engine.deinit();
+    c.anchors.deinit();
+    c.record.deinit(mem);
+    c.wire.deinit(mem);
+    c.plain.deinit(mem);
+    mem.destroy(c);
+}
+export fn cc_armor_start(c: *Client, out: *Output) ErrorName {
+    c.clear(out) catch |err| return c.fail(err);
+    Client.take(&c.wire, c.engine.start() catch |err| return c.fail(err)) catch |err| return c.fail(err);
+    return c.result(out);
+}
+export fn cc_armor_receive(c: *Client, input: Bytes, out: *Output) ErrorName {
+    c.clear(out) catch |err| return c.fail(err);
+    c.receive(input.slice() catch |err| return c.fail(err)) catch |err| return c.fail(err);
+    return c.result(out);
+}
+export fn cc_armor_send(c: *Client, input: Bytes, out: *Output) ErrorName {
+    c.clear(out) catch |err| return c.fail(err);
+    const data = input.slice() catch |err| return c.fail(err);
+    Client.take(&c.wire, c.engine.encrypt(data) catch |err| return c.fail(err)) catch |err| return c.fail(err);
+    return c.result(out);
+}
+export fn cc_armor_close(c: *Client, out: *Output) ErrorName {
+    c.clear(out) catch |err| return c.fail(err);
+    Client.take(&c.wire, c.engine.closeNotify() catch |err| return c.fail(err)) catch |err| return c.fail(err);
+    return c.result(out);
+}
+comptime { _ = @import("ogc.zig"); }
+comptime { _ = @import("cadence.zig"); }

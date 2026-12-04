@@ -1,323 +1,185 @@
-# Comic Chat: Reinked
+# Microsoft Comic Chat
 
-A portable, source-faithful continuation of **Comic Chat: Reinked**, built in Zig with
-a software renderer, native X11/Wayland/Win32 presentation, and verified TLS.
+Microsoft Comic Chat is a Microsoft-developed Internet Relay Chat (IRC) chat client released in 1996 that rendered conversations as automatically generated comic strips. Instead of plain text, users communicated through cartoon avatars with messages displayed in speech bubbles inside dynamically composed comic panels. The application used an expert system to determine character placement, gestures, facial expressions, balloon shape, and panel layout in real time. It shipped as part of Internet Explorer 3.0 and was later bundled with Windows 98 and MSN before being discontinued in the early 2000s.
 
-![Dark Comic Chat character picker](ui-dark-preview.png)
+![Comic Chat](v1.0-pre/client/readme.gif)
 
-![Compact menu layout](ui-compact-menu-preview.png)
+## About This Repository
 
-![Expression context menu](ui-context-preview.png)
+Microsoft released the original Comic Chat source under the MIT license. This
+working tree preserves its historical snapshots and contains an ongoing,
+unofficial modernization of the 2.5 client and its comic engine.
 
-Comic Chat turns IRC conversations into auto-generated comic strips. Each
-participant has an avatar, and the client composes panels with speech balloons,
-poses, and emotions while remaining interoperable with ordinary IRC clients.
+## Table of Contents
 
-The rendering reference is Microsoft's open-source Comic Chat repository:
-<https://github.com/microsoft/comic-chat>. The portable implementation ports
-the original panel, avatar-placement, balloon, and emotion behavior from that
-source instead of approximating it from screenshots. The external historical
-reference is pinned to revision `c7df00f60bc8e9fdef413f139e61f7c37e024684`.
+- [Microsoft Comic Chat](#microsoft-comic-chat)
+  - [About This Repository](#about-this-repository)
+  - [Table of Contents](#table-of-contents)
+  - [How Comic Chat Works](#how-comic-chat-works)
+  - [Download Comic Chat](#download-comic-chat)
+  - [IRC servers](#irc-servers)
+  - [Repository Structure](#repository-structure)
+    - [Version notes](#version-notes)
+  - [Building](#building)
+    - [Original build (Visual C++ 4.x)](#original-build-visual-c-4x)
+    - [Modernized build (Visual Studio 2022)](#modernized-build-visual-studio-2022)
+    - [Cloud builds](#cloud-builds)
+    - [A note on the modernized folders](#a-note-on-the-modernized-folders)
+    - [Original build requirements](#original-build-requirements)
+  - [History](#history)
+  - [License](#license)
+  - [Contributing](#contributing)
+  - [Trademarks](#trademarks)
 
-The portable page keeps the released client's visible contract: an implicit
-borderless title/starring panel, 2300×2300 logical conversation panels, two
-panels per row, 144-unit interstices, authored AVB icons and mask layers, and
-source-seeded panel/balloon layout. Comic Neue Bold and Bold Italic are bundled
-as the SIL-OFL portable substitutes for the proprietary Comic Sans MS faces
-requested by the historical Windows client. As in Microsoft's source, only
-Woodring whisper balloons select the
-italic face.
+## How Comic Chat Works
 
-## Project layout
+As users type messages, each Comic Chat client automatically determines:
 
-| Area | Path | Purpose |
-| --- | --- | --- |
-| Portable client | `src/` | Zig IRC client, AVB/BGB decoding, original rendering behavior, software rasterizer, and native X11/Wayland/Win32 presentation |
-| Runtime assets | `assets/` and `src/assets/testdata/` | Attributed character, backdrop, and emotion content required by the portable renderer |
-| Protocol notes | `docs/PROTOCOL.md` | Comic Chat wire-format and interoperability notes |
-| Microsoft wire audit | `docs/MICROSOFT_WIRE_AUDIT.md` | Source-by-source IRC/IRCX/UDI/CTCP compatibility ledger |
-| Completeness audit | `docs/PORTABLE_COMPLETENESS_AUDIT.md` | Reachable, substrate-only, partial, and missing portable product surfaces |
-| Repository map | `docs/PROJECT_STRUCTURE.md` | Portable-first repository ownership and layout |
-| Historical reference | `legacy/docs/` | Repository-only Microsoft-source audits and migration records; excluded from release packages |
+- Which characters to place in each panel
+- Gestures and facial expressions based on message content
+- Character placement and orientation
+- Word balloon shape, outline, and layout
+- When to advance to a new panel
+- Zoom factor for each panel
 
-## Portable Zig client
+The application connects to standard IRC servers and is fully interoperable with text-based IRC clients. Non-Comic Chat users are automatically assigned characters so the entire conversation is rendered graphically.
 
-The active tree is tested with Zig `0.17.0-dev.1282+c0f9b51d8`:
+## Download Comic Chat
 
-```sh
-zig build test
-zig build
-zig build run                         # record-codec demo
-zig build run -- render-strip > comic.ppm
-zig build run -- window anna          # native window/backend smoke
-zig build run -- app irc.example nick '#channel'              # verified TLS, port 6697
-zig build run -- app irc.example 6697 nick '#channel' --ca-file ./ca.pem
-zig build run -- app irc.example nick '#channel' --socks5 127.0.0.1:1080
-zig build run -- app irc.example nick '#channel' --http-proxy proxy.example:8080
-zig build run -- app localhost 6667 nick '#channel' --plaintext
-zig build run -- app your-nick                          # eshmaki.me, #root
-zig build run -- app eshmaki.me your-nick '#root' \
-  --tls-cert ./client-cert-and-key.pem --sasl-user your-account --sasl-external
+If you want to jump right in and try Comic Chat without cloning the source and building it yourself, you have two options.
+
+1. You can download Microsoft Comic Chat 2.5 from [Mermaid Elizabeth's Microsoft Chat Resources Link Page](https://mermeliz.com/). This is the version that shipped in the early 2000s.
+2. You can download an [unofficial modern build](https://github.com/microsoft/comic-chat/releases/tag/unofficial-modern-builds-2026-07) of version 1.0 and version 2.5b1. These versions have been modernized with support for high-resolution monitors.
+
+## IRC servers
+
+Mermaid Elizabeth maintains a list of [IRC servers](https://mermeliz.com/srvr_rms.htm) that work with Comic Chat.
+
+## Repository Structure
+
+This repository contains source snapshots spanning the development history of Comic Chat, from a 1996 pre-release through the 2.5 beta. The **`*-modern`** folders build on those snapshots for current Windows systems; the portable Qt preview reuses parts of the original 2.5 comic engine and original-format art.
+
+| Folder | Date | Description |
+|--------|------|-------------|
+| [`v1.0-pre/`](v1.0-pre/) | August 1996 | Pre-release source snapshot (rup 206 "Beta 2") — [README](docs/v1.0-pre/README.md) |
+| [`v1.0/`](v1.0/) | August 1996 | Comic Chat 1.0 release source — [README](docs/v1.0/README.md) |
+| [`v2.1b/`](v2.1b/) | February 1998 | Comic Chat 2.1 beta source — [README](docs/v2.1b/README.md) |
+| [`v2.5-beta-1/`](v2.5-beta-1/) | June 1998 | Comic Chat 2.5 beta 1 source — [README](docs/v2.5-beta-1/README.md) |
+| [`artifacts/`](artifacts/) | January 1998 | SDK, companion tools, JChat, documentation |
+| [`v1.0-pre-modern/`](v1.0-pre-modern/) | 2026 | Modernized v1.0-pre: builds with current Visual Studio, DPI-aware UI scaling, native TLS |
+| [`v2.5-beta-1-modern/`](v2.5-beta-1-modern/) | 2026 | Original 2.5 MFC client under modernization: Win32 and x64 builds, per-monitor DPI awareness, remastered art and modern IRC support |
+| [`portable-client/`](portable-client/) | 2026 | Qt-based Linux, FreeBSD and Windows preview using original comic-engine components and art formats |
+| [`docs/`](docs/) | — | Modernization write-ups and documentation |
+
+See [`file dates.txt`](file%20dates.txt) for the original file modification timestamps from each archive.
+
+### Version notes
+
+- **v1.0-pre** and **v1.0** share the same internal version number (`rup 206, "Beta 2"`) but differ in ~99 of 111 shared source files. `v1.0` adds build infrastructure (`build/`, `help/`, `setup/`, `shared/`).
+- **v2.1b** and **v2.5-beta-1** include an IRC protocol layer with multi-server support, OLE automation for scripting, and the Art Pack 1 character set in addition to the original characters.
+- **artifacts/** contains the Comic Chat SDK, JChat (a Java client), the Betty Bot sample, xcchat, and internal design documents.
+
+## Building
+
+### Original build (Visual C++ 4.x)
+
+All versions target Win32 (x86) using Visual C++ 4.x with MFC and NMAKE makefiles.
+
+**v1.0-pre and v1.0:**
+```batch
+cd v1.0/client
+NMAKE /f "chat.mak" CFG="chat - Win32 Release"
 ```
 
-## Releases
-
-Each `comicchat-portable-*` GitHub release contains a portable source archive,
-Windows x86_64 ZIP, Linux x86_64 tarball, FreeBSD x86_64 tarball, OpenBSD
-x86_64 tarball, and a SHA-256 manifest. Download the archive for your
-platform, extract it, and run `reinked` (or `reinked.exe` on Windows).
-
-Verify downloaded artifacts before use:
-
-```sh
-sha256sum -c reinked-*-SHA256SUMS.txt
+**v2.5-beta-1:**
+```batch
+cd v2.5-beta-1
+NMAKE /f "chat.mak" CFG="chat - Win32 Release"
 ```
 
-To produce the same release set locally from a clean committed checkout:
+A `.mdp` (Visual C++ 4.x) project file is included in `v1.0-pre/client/` and `v1.0/client/` for IDE use.
 
-```sh
-OUTPUT_DIR="$PWD/dist" TMPDIR="$PWD/.tmp-release" \
-  tools/package-release.sh comicchat-portable-YYYY-MM-DD.N
+### Modernized build (Visual Studio 2022)
+
+`v1.0-pre-modern/` builds with a current Visual Studio C++/MFC toolchain and runs on modern high-DPI Windows:
+
+```bat
+call "<VisualStudio>\VC\Auxiliary\Build\vcvars32.bat"
+cd v1.0-pre-modern
+nmake /f chat.mak CFG="chat - Win32 Debug"
 ```
 
-The tag workflow runs the portable tests, creates this exact artifact set, and
-publishes it with its checksum manifest. Historical Microsoft/MFC workflows
-are not part of the portable release contract.
+The modernization covers build fixes (legacy C++, MFC/OLE macro clashes, linker libs), **DPI-aware rendering and UI scaling**, several **UX fixes** (mouse-wheel scrolling, panels-per-row auto-fit, balloon word-wrap), and optional **native TLS** for connecting to modern IRC networks. See [`docs/MODERNIZATION.md`](docs/MODERNIZATION.md) for details.
 
-On Windows, double-clicking `reinked.exe` opens the desktop client directly
-with the configured `eshmaki.me`, `ircx.us`, and `#root` defaults. Use
-`reinked.exe app <nick>` or the full command form above to override them.
-Passing a `.ccc` conversation or `.ccr` locator as the only argument opens it
-directly. Optional per-user Windows and freedesktop file-association helpers
-are included under `packaging/`.
+`v2.5-beta-1-modern/` brings the more advanced **Comic Chat 2.5 beta-1** (June 1998) client — which originally built with the Windows NT DDK `BUILD.EXE` system — up on the modern toolchain with its own clean `nmake` makefile:
 
-The app opens before DNS/TCP/TLS setup and keeps the native event loop live
-while a bounded connector races IPv6/IPv4 candidates. `--connect-timeout-ms`
-sets the per-address and proxy-read deadline. SOCKS5 uses no-auth remote-DNS
-CONNECT; HTTP proxies use a bounded CONNECT response. TLS hostname and chain
-verification still target the IRC host after either proxy handshake.
+The Win32 build uses Visual Studio's x86 C++ and static MFC components and the bundled x86 zlib. The x64 build uses the x64 C++ and static MFC components, a static x64 zlib, Python 3, and Zig 0.17.0 on `PATH` to build and link the ArmorTLS adapter. Both targets use MSVC's latest available C++ language mode through `/std:c++latest`.
 
-Hostname lookup uses the pinned Onyx Server DNS wire codec and resolver policy.
-The transport, resolver, TLS client, and native socket adapters are Zig-only;
-Windows uses a direct Winsock boundary so the same executable works on Windows
-and Wine without Zig's AFD backend. The Windows DNS service is used only if
-direct Onyx UDP resolution is unavailable.
-
-On Onyx Server, authenticated clients persist reusable `SESSION TOKEN` and
-portable `SESSION MTOKEN` credentials in `.comicchat-session` (override with
-`--session-file`). After SASL succeeds, reconnects prefer the unexpired mesh
-credential, issue `SESSION RESUME` before joining, and then request fresh
-credentials. This is the exact-token boundary required for multiple live
-clients using the same account and nickname to share one logical session.
-Session files are written atomically with owner-only permissions on POSIX.
-
-Inside the desktop client, room tabs are clickable and retain independent
-transcripts, rosters, unread counts, and unfinished drafts. The corresponding
-keyboard commands are `/join #room`, `/switch #room`, and `/part`. Use
-`/view comic`, `/view text`, `/members`, `/avatar name`, and `/dialog IDD_*`
-for view and source-dialog workflows. Conversation files and rendered UI
-captures use `/open path.ccc`, `/save path.ccc`, and `/export path.png`;
-writes are bounded and atomic.
-
-File, Edit, and Format also expose native Open/Save selection, recent
-conversations, transcript range selection/copy/delete, source page-break
-editing, printable PDF export/open/print, and bold/italic/underline composer
-controls. The multiline composer sends each entered line through the same
-bounded IRC path. Windows uses the Unicode clipboard and common file dialogs;
-Wayland/X11 use the installed desktop clipboard and picker services with the
-internal clipboard/path editor as a safe fallback.
-
-The status bar and the first toolbar button both open a prefilled live
-Connection Setup dialog. Applying it stops the current connection, validates
-the endpoint and security choice, and reconnects immediately. The room member
-pane consumes live NAMES/JOIN/PART/QUIT/NICK state, reports active rather than
-historical members, scrolls with the wheel, keeps keyboard selection visible,
-and maps selection and context actions to the correct scrolled member.
-NAMES prefixes and live MODE changes drive visible voice/half-op/operator/owner
-badges; room administration, Kick, and Ban controls disable when the local
-member lacks permission.
-Edit > Settings controls persistent conversation view, panel density,
-member-pane visibility, and member layout. Connection Setup remains the
-separate live reconnect path. Room List
-uses source-shaped LIST/LISTX queries and optionally joins a result, User List
-selects an active member, and Comic View applies both content mode and one-to-six panel density. Sparse conversations
-reserve that selected desktop grid, so a single message or break control can
-never expand into a full-buffer panel.
-
-Room and Member menus now expose the remaining live workflows: IRCX PROP,
-ACCESS, LISTX, and operator EVENT commands; persistent personal-profile and
-member-profile requests; bundled backdrop synchronization; greeting/flood
-automation; persistent rules; WHO-backed logon notifications; portable HTTPS
-call links; and consent-gated DCC transfers. Incoming files require an explicit
-save path, never replace an existing file, remain bounded to 16 MiB, report
-progress, and can be cancelled without retaining a partial file. The retired
-Windows NetMeeting control is answered with `NOHAVE`; it is never launched.
-Favorites, recent files, advanced rule sets/import/export, occurrence limits,
-desktop online/offline notifications, Connection Features, and an independent
-room-window command are reachable from the modern menus.
-
-The live comic wire path is checked against Microsoft's released
-`bInsertAnnotations`, `bChatSendToTarget`, `OnDataMsg`, and `ProcessSay`
-implementations. IRCX uses `DATA ... CCUDI1` for both UDI and comment controls;
-plain IRC embeds UDI or sends comment controls with `PRIVMSG`. Comic actions
-stay as readable text with mode `M5`, and selected/whisper members are included
-in the UDI `T` list.
-
-The complete source-to-wire ledger is
-[`docs/MICROSOFT_WIRE_AUDIT.md`](docs/MICROSOFT_WIRE_AUDIT.md). It also covers
-the two-stage IRCX probe, exact trailing parameters, password JOIN, CREATE,
-reasoned KICK, exact IRCX ACCESS/PROP/LISTX/EVENT grammar, DCC consent and ACK
-flow, CTCP SOUND/AWAY/information controls, and the Onyx same-account same-nick
-session extension.
-
-The portable desktop UI has a shared Fluent-style component library and a
-separate neutral application font; Comic Neue remains confined to comic
-content. Its persistent Settings surface controls light or dark studio chrome,
-cobalt/violet/forest accents, standard or high contrast, comic density, member
-presentation, and status detail. Dark studio colors are resolved while controls
-are drawn; comic pages and character artwork retain their authored pixels. The
-Status tab and bottom connection strip open the same connection/activity panel
-with direct Connection setup and Settings actions. See `docs/UI_LIBRARY.md`.
-Exact headless previews are available with `zig build run -- render-ui`, plus
-the `conversation`, `menu`, `settings`, `dark`, `dark-settings`, `character`,
-and `status` variants. Any registered dialog has a deterministic preview through
-`zig build run -- render-ui dialog-<enum_name>`, for example
-`dialog-file_transfer` or `dialog-room_access`.
-
-`--tls-cert <cert-and-key.pem>` presents a PEM client certificate and private
-key for SASL EXTERNAL. Onyx TLS presents the certificate during a verified TLS
-1.3 handshake; connections without a client certificate use the same verified
-TLS 1.3 transport.
-
-### Regenerating the portable font atlas
-
-The generated atlas is reproducible from
-[Comic Neue](https://github.com/crozynski/comicneue) commit
-`ef5be72411141d01f0b865df8edb47e552c11c3c`. With Python and Pillow installed,
-pass that revision's `ComicNeue-Bold.ttf` and `ComicNeue-BoldItalic.ttf` to the
-generator. Pillow is pinned because its bundled FreeType rasterizer is part of
-the byte-exact atlas toolchain:
-
-```sh
-python3 -m pip install -r tools/font-requirements.txt
-python3 tools/generate_font.py \
-  /path/to/ComicNeue-Bold.ttf \
-  /path/to/ComicNeue-BoldItalic.ttf
+```bat
+call "<VisualStudio>\VC\Auxiliary\Build\vcvars32.bat"
+cd v2.5-beta-1-modern
+nmake /f chat.mak CFG="chat - Win32 Release"    REM everyday use
+nmake /f chat.mak CFG="chat - Win32 Debug"      REM asserts + TRACE for DebugView
 ```
 
-The generator rejects inputs unless their SHA-256 values are respectively
-`3e7e5fccfd7e0788f317b43312151c1bd5cf058c9697a8d83eac3939050bd61e`
-and
-`5c312c2a2fa64eee82f3b87fcfab8f3b12a5e59b043124401d322eb323cfbf16`.
-It also rejects rasterizer drift before rewriting `font.zig`/`fontdata.bin` and
-`font_italic.zig`/`fontdata_italic.bin`. The SIL Open Font License covering both
-faces is retained in `src/render/COMIC_NEUE_LICENSE.txt`.
+The 2.5 client declares **PerMonitorV2 DPI awareness** and scales its original comic view and controls, including the refreshed toolbar and expression wheel. It also supports mouse-wheel scrolling and automatic panel fitting. See [`v2.5-beta-1-modern/README.md`](v2.5-beta-1-modern/README.md) for build instructions and current limitations.
 
-Cross-compile examples:
+### Cloud builds
 
-```sh
-zig build -Dtarget=x86_64-windows
-zig build -Dtarget=aarch64-windows
-zig build -Dtarget=x86_64-linux
-```
+The manually triggered **Build unofficial modern clients** GitHub Actions
+workflow builds both modernized clients on a pinned Windows runner, including an
+x64 preview of the 2.5 client. It packages the executables with their art and
+documentation, smoke-tests the extracted ZIPs from random folders, and uploads
+the unofficial builds with SHA-256 hashes.
+Fork owners can enable Actions and run the workflow without any secrets. See
+[`docs/UNOFFICIAL-RELEASE.md`](docs/UNOFFICIAL-RELEASE.md) for the packaging and
+manual release process.
 
-Cross-compilation installs the Windows binary at
-`zig-out\bin\comicchat.exe`; it does not execute it. The pinned Onyx TLS
-implementation requires a 64-bit target, so 32-bit Windows is not supported.
-On Linux, a nonempty
-`WAYLAND_DISPLAY` selects the Wayland backend and an unset/empty value selects
-X11. There is no automatic fallback after a Wayland connection failure. To
-force the X11 smoke explicitly:
+### A note on the modernized folders
 
-```sh
-env -u WAYLAND_DISPLAY zig build run -- window anna
-```
+The original historical sources remain available for reference. The `*-modern` folders are ongoing unofficial builds, and the portable client is a preview; feature parity and testing are still in progress. Their changes include:
 
-## Release packages
+- Getting it to **build with a current Visual Studio / MFC toolchain** on a normal developer machine (the original Visual C++ 4.x and NT DDK `BUILD.EXE` systems are long gone).
+- **Display scaling** so the window and its controls are legible on today's high-DPI monitors.
+- A handful of modern-Windows compatibility fixes — Common Controls v6 for the toolbar, modern RichEdit/CRT behavior, IRC parsing that works with present-day servers, and short-circuiting the long-dead Microsoft art-download servers in favor of the bundled art.
 
-The current published release is `comicchat-portable-2026-07-21.1`.
-It contains x86_64 binary packages for Windows, Linux, FreeBSD, and OpenBSD,
-an explicit buildable source archive, and a single SHA-256 manifest covering
-all five artifacts. The source archive includes the narrow Onyx TLS dependency
-snapshot exported from its pinned revision, so it builds after extraction
-without a separate submodule checkout.
+The work is still in progress. The 2.5 Windows client supports per-monitor DPI awareness and verified TLS in its x64 build; see its README for the remaining limitations. Portable feature parity and physical-device testing are ongoing.
 
-Verify downloaded artifacts before use:
+### Original build requirements
 
-```sh
-sha256sum -c comicchat-portable-2026-07-21.1-SHA256SUMS.txt
-```
+- Visual C++ 4.x (or compatible NMAKE toolchain)
+- MFC 4.x libraries
+- Windows 95 or Windows NT 4.0
+- 486 processor, 8 MB RAM, 256-color video (minimum)
 
-To build the binary archives from a clean checkout:
+## History
 
-```sh
-./tools/package-release.sh portable-2026-07-21.1
-```
+Comic Chat was originally a Microsoft Research project developed by DJ Kurlander. The 1.0 release shipped in June 1996 bundled with Internet Explorer 3.0 and could run standalone or embedded as an OLE server within the browser. Version 2.0 shipped with Internet Explorer 4.0 and Windows 98 in 1997–1998, adding multi-server support, OLE scripting, and the Comic Chat SDK for third-party bots and extensions. The application was discontinued in the early 2000s as graphical chat gave way to instant messaging.
 
-Each archive contains the executable, this README, the AGPL license, and
-third-party notices. The explicit source archive contains only the Onyx crypto,
-protocol, and certificate-loader sources used by ComicChat and builds without
-a second checkout. Legacy audit material is not included. Comic characters,
-backdrops, face expressions, and fonts are embedded in the binaries.
-`comicchat app <nick>` defaults to the `eshmaki.me` server and `#root` channel;
-pass a host and/or channel to override either default.
+## License
 
-The direct Wayland client parses compositor XKB keymaps, implements configured
-key repeat, accepts committed compose/dead-key/IME text through text-input-v3,
-maps native touch contacts to the shared interaction contract, and allocates
-scaled buffers from `wl_output` scale. Win32 uses per-monitor-v2 DPI geometry,
-Unicode/IME input, the Unicode clipboard, and native common dialogs. Window
-creation, configure/resize, scaled presentation, keyboard/pointer input, IRC
-traffic, and clean close are implemented across Wayland, X11, Win32, FreeBSD,
-and OpenBSD.
+Microsoft's original source is licensed under the [MIT License](LICENSE). Added
+components retain their own licenses, including the AGPL-3.0-or-later Onyx code
+used by the ArmorTLS adapter; see [`armortls/README.md`](armortls/README.md).
 
-The portable lane has no SDL dependency. Native backends speak the Wayland/X11
-protocols or Win32 APIs directly, and all display the same software-rendered
-comic framebuffer. IRC connections use verified TLS by default on port 6697,
-through the pinned Onyx TLS implementation. The client
-requires a trusted certificate, sends SNI, verifies the requested hostname,
-and never falls back to plaintext. It loads the Windows ROOT certificate store
-or common Unix CA bundles; `--ca-file <pem>` overrides those roots.
-`--plaintext` is an explicit compatibility mode for trusted local servers that
-do not offer TLS and must not be used for credentials on untrusted networks.
+## Contributing
 
-Live messages use the released compact UDI grammar: the portable client reads
-both embedded non-IRCX annotations and IRCX `DATA ... CCUDI1` state; preserves
-the authored face/torso ordinals, emotion, intensity, requested-pose flag,
-balloon mode, and talk-to participants; and renders that cooked AVB state. For
-outgoing text it runs the source-derived pose rules and uses the original
-embedded annotation form in one `PRIVMSG`, including when IRCX is available.
-It also accepts standalone `DATA` metadata sent by peers. Ordinary IRC clients
-still receive readable message text.
-The client also consumes the source `# Appears as ...` avatar control, announces
-its current bundled avatar after joining, and supports `/avatar <name>` in the
-interactive input so later panels use the selected character.
+This project welcomes contributions and suggestions. Most contributions require you to agree to a
+Contributor License Agreement (CLA) declaring that you have the right to, and actually do, grant us
+the rights to use your contribution. For details, visit https://cla.opensource.microsoft.com.
 
-## Design tenets
+When you submit a pull request, a CLA bot will automatically determine whether you need to provide
+a CLA and decorate the PR appropriately (e.g., status check, comment). Simply follow the instructions
+provided by the bot. You will only need to do this once across all repos using our CLA.
 
-- **Source-faithful rendering.** Microsoft's original implementation is the
-  behavioral source of truth for panel splitting, avatar order and scale,
-  emotion selection, text measurement, balloon routing, and tails.
-- **One portable core.** Protocol, assets, layout, rendering, and client state
-  are platform-independent; native backends own window/event integration and
-  framebuffer presentation.
-- **Interoperable IRC.** Comic metadata remains compatible with ordinary IRC;
-  clients without Comic Chat still see the conversation text.
-- **Portable product first.** This repository ships one portable client; it
-  does not vendor a second MFC/C++ implementation.
+This project has adopted the [Microsoft Open Source Code of Conduct](https://opensource.microsoft.com/codeofconduct/).
+For more information see the [Code of Conduct FAQ](https://opensource.microsoft.com/codeofconduct/faq/) or
+contact [opencode@microsoft.com](mailto:opencode@microsoft.com) with any additional questions or comments.
 
-## License and provenance
+## Trademarks
 
-ComicChat's portable code is licensed under **AGPL-3.0-or-later**. The
-historical Comic Chat source is MIT-licensed and remains an external reference
-at <https://github.com/microsoft/comic-chat>; its MFC/C++ tree is not vendored
-here. Microsoft names, logos, and artwork may be trademarks, and
-builds from this repository are unofficial and unsupported. The portable asset
-set's historical source and transformation record is repository-only legacy
-material and is intentionally excluded from release packages.
-The generated portable font atlases are derived from Comic Neue Bold and Bold
-Italic under the SIL Open Font License; see
-[`src/render/COMIC_NEUE_LICENSE.txt`](src/render/COMIC_NEUE_LICENSE.txt).
-The pinned Onyx Server TLS implementation is included as an AGPL-3.0-or-later
-submodule under `third_party/onyx-server`; release sources export only the
-dependency subset used by the client.
+This project may contain trademarks or logos for projects, products, or services. Authorized use of Microsoft
+trademarks or logos is subject to and must follow
+[Microsoft's Trademark & Brand Guidelines](https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks/usage/general).
+Use of Microsoft trademarks or logos in modified versions of this project must not cause confusion or imply Microsoft sponsorship.
+Any use of third-party trademarks or logos are subject to those third-party's policies.

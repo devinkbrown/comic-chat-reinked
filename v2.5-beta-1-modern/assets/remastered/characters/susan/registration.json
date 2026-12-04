@@ -1,0 +1,551 @@
+{
+  "source": "susan.avb",
+  "sha256": "dfbb2bcf184fafca7f52356d4cfe67e9da4baa425abf6a4f15d944967d5abae4",
+  "layers": [
+    {
+      "table": "faces2",
+      "index": 0,
+      "emotion": 1,
+      "intensity": 178,
+      "anchors": [
+        99,
+        137,
+        0,
+        -9,
+        109,
+        95
+      ],
+      "file": "faces2_000.png",
+      "size": [
+        179,
+        155
+      ]
+    },
+    {
+      "table": "faces2",
+      "index": 1,
+      "emotion": 2,
+      "intensity": 204,
+      "anchors": [
+        93,
+        145,
+        0,
+        -9,
+        107,
+        100
+      ],
+      "file": "faces2_001.png",
+      "size": [
+        176,
+        159
+      ]
+    },
+    {
+      "table": "faces2",
+      "index": 2,
+      "emotion": 4,
+      "intensity": 204,
+      "anchors": [
+        100,
+        146,
+        0,
+        -9,
+        115,
+        101
+      ],
+      "file": "faces2_002.png",
+      "size": [
+        191,
+        160
+      ]
+    },
+    {
+      "table": "faces2",
+      "index": 3,
+      "emotion": 6,
+      "intensity": 178,
+      "anchors": [
+        105,
+        147,
+        0,
+        -9,
+        118,
+        99
+      ],
+      "file": "faces2_003.png",
+      "size": [
+        190,
+        166
+      ]
+    },
+    {
+      "table": "faces2",
+      "index": 4,
+      "emotion": 5,
+      "intensity": 51,
+      "anchors": [
+        99,
+        131,
+        0,
+        -9,
+        115,
+        93
+      ],
+      "file": "faces2_004.png",
+      "size": [
+        185,
+        145
+      ]
+    },
+    {
+      "table": "faces2",
+      "index": 5,
+      "emotion": 2,
+      "intensity": 102,
+      "anchors": [
+        86,
+        135,
+        0,
+        -9,
+        90,
+        97
+      ],
+      "file": "faces2_005.png",
+      "size": [
+        167,
+        148
+      ]
+    },
+    {
+      "table": "faces2",
+      "index": 6,
+      "emotion": 9,
+      "intensity": 0,
+      "anchors": [
+        93,
+        150,
+        0,
+        -9,
+        101,
+        108
+      ],
+      "file": "faces2_006.png",
+      "size": [
+        177,
+        163
+      ]
+    },
+    {
+      "table": "faces2",
+      "index": 7,
+      "emotion": 1,
+      "intensity": 102,
+      "anchors": [
+        87,
+        129,
+        0,
+        -9,
+        103,
+        86
+      ],
+      "file": "faces2_007.png",
+      "size": [
+        175,
+        143
+      ]
+    },
+    {
+      "table": "faces2",
+      "index": 8,
+      "emotion": 9,
+      "intensity": 0,
+      "anchors": [
+        117,
+        155,
+        0,
+        -9,
+        132,
+        114
+      ],
+      "file": "faces2_008.png",
+      "size": [
+        206,
+        172
+      ]
+    },
+    {
+      "table": "faces2",
+      "index": 9,
+      "emotion": 1,
+      "intensity": 229,
+      "anchors": [
+        131,
+        153,
+        0,
+        -9,
+        138,
+        105
+      ],
+      "file": "faces2_009.png",
+      "size": [
+        203,
+        186
+      ]
+    },
+    {
+      "table": "faces2",
+      "index": 10,
+      "emotion": 8,
+      "intensity": 204,
+      "anchors": [
+        113,
+        148,
+        0,
+        -9,
+        131,
+        104
+      ],
+      "file": "faces2_010.png",
+      "size": [
+        215,
+        159
+      ]
+    },
+    {
+      "table": "faces2",
+      "index": 11,
+      "emotion": 6,
+      "intensity": 229,
+      "anchors": [
+        117,
+        155,
+        0,
+        -9,
+        127,
+        111
+      ],
+      "file": "faces2_011.png",
+      "size": [
+        201,
+        172
+      ]
+    },
+    {
+      "table": "faces2",
+      "index": 12,
+      "emotion": 9,
+      "intensity": 0,
+      "anchors": [
+        124,
+        149,
+        0,
+        -9,
+        123,
+        106
+      ],
+      "file": "faces2_012.png",
+      "size": [
+        214,
+        177
+      ]
+    },
+    {
+      "table": "faces2",
+      "index": 13,
+      "emotion": 7,
+      "intensity": 229,
+      "anchors": [
+        123,
+        153,
+        0,
+        -9,
+        143,
+        111
+      ],
+      "file": "faces2_013.png",
+      "size": [
+        220,
+        173
+      ]
+    },
+    {
+      "table": "faces2",
+      "index": 14,
+      "emotion": 1,
+      "intensity": 25,
+      "anchors": [
+        87,
+        125,
+        0,
+        -9,
+        104,
+        83
+      ],
+      "file": "faces2_014.png",
+      "size": [
+        181,
+        138
+      ]
+    },
+    {
+      "table": "faces2",
+      "index": 15,
+      "emotion": 6,
+      "intensity": 51,
+      "anchors": [
+        90,
+        125,
+        0,
+        -9,
+        103,
+        87
+      ],
+      "file": "faces2_015.png",
+      "size": [
+        163,
+        142
+      ]
+    },
+    {
+      "table": "faces2",
+      "index": 16,
+      "emotion": 9,
+      "intensity": 0,
+      "anchors": [
+        74,
+        119,
+        0,
+        -9,
+        77,
+        87
+      ],
+      "file": "faces2_016.png",
+      "size": [
+        144,
+        132
+      ]
+    },
+    {
+      "table": "faces2",
+      "index": 17,
+      "emotion": 1,
+      "intensity": 25,
+      "anchors": [
+        74,
+        119,
+        0,
+        -9,
+        77,
+        87
+      ],
+      "file": "faces2_017.png",
+      "size": [
+        144,
+        132
+      ]
+    },
+    {
+      "table": "faces2",
+      "index": 18,
+      "emotion": 9,
+      "intensity": 0,
+      "anchors": [
+        80,
+        130,
+        0,
+        -9,
+        88,
+        94
+      ],
+      "file": "faces2_018.png",
+      "size": [
+        153,
+        142
+      ]
+    },
+    {
+      "table": "faces2",
+      "index": 19,
+      "emotion": 1,
+      "intensity": 51,
+      "anchors": [
+        89,
+        127,
+        0,
+        -9,
+        101,
+        94
+      ],
+      "file": "faces2_019.png",
+      "size": [
+        169,
+        141
+      ]
+    },
+    {
+      "table": "torsos2",
+      "index": 0,
+      "emotion": 9,
+      "intensity": 0,
+      "anchors": [
+        129,
+        10
+      ],
+      "file": "torsos2_000.png",
+      "size": [
+        208,
+        313
+      ]
+    },
+    {
+      "table": "torsos2",
+      "index": 1,
+      "emotion": 12,
+      "intensity": 0,
+      "anchors": [
+        93,
+        11
+      ],
+      "file": "torsos2_001.png",
+      "size": [
+        210,
+        302
+      ]
+    },
+    {
+      "table": "torsos2",
+      "index": 2,
+      "emotion": 4,
+      "intensity": 204,
+      "anchors": [
+        99,
+        11
+      ],
+      "file": "torsos2_002.png",
+      "size": [
+        233,
+        301
+      ]
+    },
+    {
+      "table": "torsos2",
+      "index": 3,
+      "emotion": 11,
+      "intensity": 0,
+      "anchors": [
+        73,
+        11
+      ],
+      "file": "torsos2_003.png",
+      "size": [
+        190,
+        311
+      ]
+    },
+    {
+      "table": "torsos2",
+      "index": 4,
+      "emotion": 9,
+      "intensity": 0,
+      "anchors": [
+        103,
+        10
+      ],
+      "file": "torsos2_004.png",
+      "size": [
+        209,
+        313
+      ]
+    },
+    {
+      "table": "torsos2",
+      "index": 5,
+      "emotion": 9,
+      "intensity": 0,
+      "anchors": [
+        90,
+        12
+      ],
+      "file": "torsos2_005.png",
+      "size": [
+        180,
+        321
+      ]
+    },
+    {
+      "table": "torsos2",
+      "index": 6,
+      "emotion": 9,
+      "intensity": 0,
+      "anchors": [
+        78,
+        10
+      ],
+      "file": "torsos2_006.png",
+      "size": [
+        186,
+        313
+      ]
+    },
+    {
+      "table": "torsos2",
+      "index": 7,
+      "emotion": 9,
+      "intensity": 0,
+      "anchors": [
+        73,
+        10
+      ],
+      "file": "torsos2_007.png",
+      "size": [
+        178,
+        313
+      ]
+    },
+    {
+      "table": "torsos2",
+      "index": 8,
+      "emotion": 14,
+      "intensity": 0,
+      "anchors": [
+        145,
+        13
+      ],
+      "file": "torsos2_008.png",
+      "size": [
+        284,
+        302
+      ]
+    },
+    {
+      "table": "torsos2",
+      "index": 9,
+      "emotion": 10,
+      "intensity": 0,
+      "anchors": [
+        125,
+        101
+      ],
+      "file": "torsos2_009.png",
+      "size": [
+        241,
+        389
+      ]
+    },
+    {
+      "table": "torsos2",
+      "index": 10,
+      "emotion": 6,
+      "intensity": 204,
+      "anchors": [
+        91,
+        11
+      ],
+      "file": "torsos2_010.png",
+      "size": [
+        196,
+        311
+      ]
+    }
+  ]
+}

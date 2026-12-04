@@ -1,0 +1,37 @@
+// High-resolution toolbar resource IDs.
+#pragma once
+#define IDI_UI_ACTION               4900
+#define IDI_UI_BOLD                 4901
+#define IDI_UI_COFFEE               4902
+#define IDI_UI_COMIC                4903
+#define IDI_UI_EMAIL                4904
+#define IDI_UI_ENTER                4905
+#define IDI_UI_EXIT                 4906
+#define IDI_UI_FAVORITES            4907
+#define IDI_UI_FIXED                4908
+#define IDI_UI_FONT                 4909
+#define IDI_UI_IGNORED              4910
+#define IDI_UI_ITALIC               4911
+#define IDI_UI_MEETING              4912
+#define IDI_UI_NEWROOM              4913
+#define IDI_UI_PALETTE              4914
+#define IDI_UI_PRIVATE              4915
+#define IDI_UI_PRIVATE_ACTION       4916
+#define IDI_UI_PROFILE              4917
+#define IDI_UI_ROOMS                4918
+#define IDI_UI_SAY                  4919
+#define IDI_UI_SOUND                4920
+#define IDI_UI_SYMBOL               4921
+#define IDI_UI_TEXTMODE             4922
+#define IDI_UI_THINK                4923
+#define IDI_UI_UNDERLINE            4924
+#define IDI_UI_UNPLUG               4925
+#define IDI_UI_USERS                4926
+#define IDI_UI_WEB                  4927
+#define IDI_UI_WHISPER_SOUND        4928
+#define IDI_UI_MEMBER_SAY           4950
+#define IDI_UI_MEMBER_ALERT         4951
+#define IDI_UI_TEXT_ALERT           4952
+#define IDI_UI_CHECK                4953
+#define IDI_UI_GLASSES              4954
+#define IDB_UI_TIKI_DETAIL          4980

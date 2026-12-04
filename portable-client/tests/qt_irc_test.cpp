@@ -1,0 +1,842 @@
+#define COMIC_CHAT_NO_MAIN
+#include "../main.cpp"
+#include "tls_fixture.h"
+
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QSslSocket>
+#include <QTemporaryFile>
+#include <QTemporaryDir>
+#include <QSslConfiguration>
+#include <QSslKey>
+#include <QTimer>
+#include <QThread>
+
+#include <functional>
+#include <iostream>
+
+static bool waitFor(QApplication &app, const std::function<bool()> &condition) {
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 12000) {
+        app.processEvents(QEventLoop::AllEvents, 10);
+        if (condition()) return true;
+        QThread::msleep(2);
+    }
+    return condition();
+}
+
+class TestTlsServer final : public QTcpServer {
+public:
+    QSslSocket *peer = nullptr;
+    QByteArray received;
+
+protected:
+    void incomingConnection(qintptr descriptor) override {
+        peer = new QSslSocket(this);
+        peer->setLocalCertificate(QSslCertificate(tls_fixture::cert));
+        peer->setPrivateKey(QSslKey(tls_fixture::key, QSsl::Rsa));
+        peer->setPeerVerifyMode(QSslSocket::VerifyNone);
+        connect(peer, &QTcpSocket::readyRead, this, [this] { received += peer->readAll(); });
+        if (peer->setSocketDescriptor(descriptor)) peer->startServerEncryption();
+    }
+};
+
+static bool accountFlow(QApplication &app, const QString &mechanism, bool trusted, bool accept) {
+    TestTlsServer server;
+    if (!server.listen(QHostAddress::LocalHost, 0)) return false;
+    ChatWindow window;
+    window.show();
+    const QByteArray &received = server.received;
+    QSslSocket *const &peer = server.peer;
+    // 299 decoded bytes occupy exactly one 400-character chunk and require a final plus.
+    const QByteArray secret = mechanism == "PLAIN" ? QByteArray(292, 'x') : QByteArray("sst_0123456789abcdef0123456789abcdef");
+    QTimer::singleShot(0, &window, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        dialog->findChild<QLineEdit *>("ircServer")->setText("127.0.0.1");
+        dialog->findChild<QSpinBox *>("ircPort")->setValue(server.serverPort());
+        dialog->findChild<QLineEdit *>("ircNickname")->setText("Guest");
+        dialog->findChild<QLineEdit *>("ircChannel")->setText("#account");
+        dialog->findChild<QCheckBox *>("ircOnyx")->setChecked(true);
+        auto *auth = dialog->findChild<QComboBox *>("ircAuth");
+        auth->setCurrentIndex(auth->findData(mechanism));
+        dialog->findChild<QLineEdit *>("ircAccount")->setText("alice");
+        dialog->findChild<QLineEdit *>("ircSecret")->setText(QString::fromUtf8(secret));
+        dialog->accept();
+    });
+    for (auto *action : window.findChildren<QAction *>())
+        if (action->text() == "Connect") { action->trigger(); break; }
+    auto *client = window.findChild<QTcpSocket *>();
+    if (!client || qobject_cast<QSslSocket *>(client)) {
+        std::cerr << "Client did not start its ArmorTLS transport\n";
+        return false;
+    }
+    if (!trusted) {
+        const bool closed = waitFor(app, [&] { return peer && client->state() == QAbstractSocket::UnconnectedState; });
+        if (!closed || !received.isEmpty())
+            std::cerr << "Untrusted TLS state=" << client->state() << " accepted TCP=" << bool(peer)
+                      << " application bytes=" << received.size() << " backend=" << QSslSocket::activeBackend().toStdString() << '\n';
+        return closed && received.isEmpty();
+    }
+    if (!waitFor(app, [&] { return peer && received.contains("CAP LS 302\r\n"); })) {
+        std::cerr << "TLS loopback registration failed: " << window.statusBar()->currentMessage().toStdString() << '\n';
+        return false;
+    }
+    peer->write(":s CAP * LS :sasl=PLAIN,SESSION-TOKEN\r\n");
+    if (!waitFor(app, [&] { return received.contains("CAP REQ :sasl\r\n"); })) return false;
+    peer->write(":s CAP * ACK :sasl\r\n");
+    if (!waitFor(app, [&] { return received.contains("AUTHENTICATE " + mechanism.toUtf8() + "\r\n"); })) return false;
+    QByteArray raw;
+    if (mechanism == "PLAIN") raw.append('\0');
+    raw.append("alice").append('\0').append(secret);
+    const QByteArray payload = raw.toBase64();
+    if (received.contains(payload) || received.contains("CAP END")) return false;
+    peer->write("AUTHENTICATE +\r\n");
+    auto expected = "AUTHENTICATE " + payload + "\r\n";
+    if (payload.size() == 400) expected += "AUTHENTICATE +\r\n";
+    if (!waitFor(app, [&] { return received.contains(expected); }) || received.contains("CAP END")) return false;
+    if (!accept) {
+        peer->write(":s 904 Guest :invalid credentials\r\n:s 001 Guest :guest\r\n");
+        return waitFor(app, [&] { return client->state() == QAbstractSocket::UnconnectedState; }) &&
+               !received.contains("JOIN") && !received.contains("CAP END");
+    }
+    peer->write(":s 900 Guest Guest!id@host alice :Logged in\r\n:s 903 Guest :SASL succeeded\r\n");
+    if (!waitFor(app, [&] { return received.contains("CAP END\r\n"); })) return false;
+    peer->write(":s 001 Guest :welcome\r\n");
+    if (!waitFor(app, [&] { return received.contains("JOIN #account\r\n"); })) return false;
+    for (auto* action:window.findChildren<QAction*>()) if (action->text()=="Verify Onyx devices") action->trigger();
+    auto* dialog=window.findChild<QDialog*>("onyxDeviceReview");
+    if (!dialog || !dialog->isVisible()) return false;
+    auto* lookup=dialog->findChild<QPushButton*>("lookupDevices");
+    auto* verify=dialog->findChild<QPushButton*>("verifyDevice");
+    auto* fingerprint=dialog->findChild<QLineEdit*>("deviceFingerprint");
+    dialog->findChild<QLineEdit*>("deviceAccount")->setText("Bob");
+    lookup->click();
+    if (!waitFor(app,[&]{return received.contains("E2EEKEY LIST bob\r\n");}) || verify->isEnabled()) return false;
+    const QByteArray row="E2EEKEY DEVICE account=bob id=ogc1-mpeycfzdqv8bz2wubf_ukd alg=onyx-ogc1-v1 key=T0REMQENdVB1TggApdI37vWCYDV2a5s-WhWGipQKsomVh4jjsARrF9Hy4SxCR_i85uVjpEDydwN9gS3rM6D0oTlF2JjClk_jQuL-Gn-bjufrSnwPnhYrzjNXazFezsu2QGg3v1H1";
+    peer->write(":s NOTICE Guest :"+row+"\r\n:s NOTICE Guest :E2EEKEY END account=bob devices=1\r\n");
+    if (!waitFor(app,[&]{return verify->isEnabled();})) return false;
+    fingerprint->setText(QString(64,'0')); verify->click();
+    auto* notice=dialog->findChild<QLabel*>("deviceReviewStatus");
+    if (!notice->text().contains("mismatch")) return false;
+    fingerprint->setText("790901b82a89fe505b5f98e2b7bf28e3a74f9a40f1a561c9d353f85f61cc36a2");
+    verify->click();
+    if (!notice->text().contains("verified for this connection")) return false;
+    peer->write(":s 901 Guest :You are now logged out\r\n");
+    if (!waitFor(app,[&]{return !dialog->isVisible();})) return false;
+    window.close();
+    return waitFor(app, [&] { return !window.isVisible() && peer->state() == QAbstractSocket::UnconnectedState; });
+}
+
+static bool onyxRoomFlow(QApplication& app) {
+    TestTlsServer server;
+    if (!server.listen(QHostAddress::LocalHost)) return false;
+    ChatWindow window;
+    window.show();
+    QTimer::singleShot(0,&window,[&] {
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        dialog->findChild<QLineEdit*>("ircServer")->setText("127.0.0.1");
+        dialog->findChild<QSpinBox*>("ircPort")->setValue(server.serverPort());
+        dialog->findChild<QLineEdit*>("ircNickname")->setText("Guest");
+        dialog->findChild<QLineEdit*>("ircChannel")->setText("#room");
+        dialog->accept();
+    });
+    for (auto* action:window.findChildren<QAction*>()) if (action->text()=="Connect") { action->trigger(); break; }
+    auto& wire=server.received;
+    if (!waitFor(app,[&]{return wire.contains("CAP LS 302\r\n");})) return false;
+    auto send=[&](QByteArray data){server.peer->write(data+"\r\n");};
+    send(":srv CAP * LS :onyx/e2ee");
+    if (!waitFor(app,[&]{return wire.contains("CAP END\r\n");}) || wire.contains("CAP REQ")) return false;
+    send(":srv 001 Guest :welcome");
+    if (!waitFor(app,[&]{return wire.contains("JOIN #room\r\n");})) return false;
+    send(":Guest!id@host JOIN #room");
+    if (!waitFor(app,[&]{return wire.contains("IRCX\r\n");})) return false;
+    auto* composer=window.findChild<QTextEdit*>("ircComposer");
+    auto* canvas=dynamic_cast<ComicCanvas*>(window.findChild<QWidget*>("transcriptCanvas"));
+    if (!composer || !canvas || composer->isEnabled()) return false;
+    auto submit=[&](QString text) {
+        composer->setPlainText(text);
+        for (auto* button:window.findChildren<QPushButton*>()) if (button->text()=="Send") button->click();
+    };
+    auto synced=[&](int n) {
+        auto id=QByteArray::number(n);
+        send("PING :barrier"+id);
+        return waitFor(app,[&]{return wire.contains("PONG :barrier"+id+"\r\n");});
+    };
+    submit("unknown secret");
+    send(":srv 800 Guest 1 0 0 512 :OID=visible");
+    const QByteArray read="PROP #room SECURITY,encryption-policy\r\n";
+    if (!waitFor(app,[&]{return wire.contains(read);})) return false;
+    send(":srv 818 Guest #room SECURITY :e2ee=off hist=members");
+    send(":setter!i@h PROP #room encryption-policy :required");
+    send(":srv 819 Guest #room :End");
+    if (!waitFor(app,[&]{return wire.count(read)==2;})) return false;
+    submit("/me forbidden action");
+    send(":other 818 Guest #room SECURITY :e2ee=off");
+    send(":srv 818 Guest #room SECURITY :e2ee=required");
+    send(":srv 818 Guest #room encryption-policy :required");
+    send(":srv 819 Guest #room :End");
+    send("@+onyx/e2ee=mls :Ann!i@h PRIVMSG #room :ONYXROOM1 secret-cipher");
+    if (!synced(1) || !canvas->messageCount() || canvas->messageAt(0).text!="[Encrypted room message]") return false;
+    submit("required secret");
+    for (auto* action:window.findChildren<QAction*>()) if (action->text()=="Send pose") { action->trigger(); break; }
+    if (!synced(2) || wire.contains("PRIVMSG") || composer->toPlainText()!="required secret") return false;
+    send(":setter!i@h PROP #room encryption-policy :optional");
+    if (!waitFor(app,[&]{return wire.count(read)==3;})) return false;
+    submit("unchecked secret");
+    composer->selectAll();
+    composer->textCursor().removeSelectedText();
+    if(!composer->document()->isUndoAvailable())return false;
+    send(":srv 818 Guest #room SECURITY :e2ee=optional hist=members");
+    send(":srv 819 Guest #room :End");
+    if (!synced(3) || wire.contains("PRIVMSG")) return false;
+    composer->undo();
+    for(auto* button:window.findChildren<QPushButton*>())if(button->text()=="Send")button->click();
+    if(!synced(4)||wire.contains("unchecked secret")||!composer->toPlainText().isEmpty())return false;
+    if (!composer->isEnabled()) return false;
+    // Keep an ordinary draft through a refresh that confirms the same policy.
+    composer->setPlainText("draft across a verified policy refresh");
+    send(":setter!i@h PROP #room encryption-policy :off");
+    if (!synced(5) || composer->isEnabled()) return false;
+    send(":srv 818 Guest #room SECURITY :e2ee=off");
+    send(":srv 819 Guest #room :End");
+    if (!synced(6) || !composer->isEnabled() || composer->toPlainText()!="draft across a verified policy refresh") return false;
+    // A draft that enters a required room must never be sent by a later plaintext grant.
+    send(":setter!i@h PROP #room encryption-policy :required");
+    send(":srv 818 Guest #room SECURITY :e2ee=required");
+    send(":srv 819 Guest #room :End");
+    if (!synced(7)) return false;
+    send(":setter!i@h PROP #room encryption-policy :off");
+    send(":srv 818 Guest #room SECURITY :e2ee=off");
+    send(":srv 819 Guest #room :End");
+    if (!synced(8) || !composer->isEnabled()) return false;
+    for (auto* button:window.findChildren<QPushButton*>()) if (button->text()=="Send") button->click();
+    if (!synced(9) || wire.contains("PRIVMSG") || composer->toPlainText()!="draft across a verified policy refresh" ||
+        !window.statusBar()->currentMessage().contains("Clear it before sending")) return false;
+    composer->selectAll();
+    composer->textCursor().removeSelectedText();
+    composer->undo();
+    if (!composer->toPlainText().isEmpty()) return false;
+    submit("explicitly allowed");
+    return waitFor(app,[&]{return wire.contains("PRIVMSG #room :explicitly allowed\r\n");}) && wire.count("PRIVMSG")==1;
+}
+
+#include "moderation_fixture.h"
+
+static bool liveOnyxAttachment(QApplication& app, quint16 observerPort, quint16 tlsPort) {
+    QTcpSocket observer;
+    QByteArray traffic;
+    QObject::connect(&observer, &QTcpSocket::readyRead, [&] { traffic += observer.readAll(); });
+    observer.connectToHost(QHostAddress::LocalHost, observerPort);
+    if (!waitFor(app, [&] { return observer.state() == QAbstractSocket::ConnectedState; })) return false;
+    const auto exchange = [&](const QByteArray& line, const QByteArray& expected) {
+        traffic.clear();
+        observer.write(line + "\r\n");
+        return waitFor(app, [&] { return traffic.contains(expected); });
+    };
+    if (!exchange("CAP LS 302", " LS ") ||
+        !exchange("CAP REQ :draft/read-marker draft/message-redaction message-tags echo-message", " ACK ") ||
+        !exchange("CAP END\r\nNICK Witness\r\nUSER witness 0 * :Witness", " 001 Witness ") ||
+        !exchange("REGISTER fixture * local-attachment-password", "REGISTER SUCCESS fixture") ||
+        !exchange("JOIN #original", " 366 Witness #original ") ||
+        !exchange("MARKREAD #original timestamp=2020-01-01T00:00:00.000Z", "MARKREAD #original timestamp=") ||
+        !exchange("PRIVMSG #original :missed before joining\r\nPING :seeded", "seeded")) return false;
+
+    QTemporaryDir cacheDirectory;
+    if (!cacheDirectory.isValid()) return false;
+    ChatWindow window({},cacheDirectory.path());
+    window.show();
+    bool rewound = false;
+    QObject::connect(window.statusBar(), &QStatusBar::messageChanged, &window, [&](const QString& status) {
+        if (status == "Received missed messages for #original") rewound = true;
+    });
+    QAction* connectAction = nullptr;
+    for (auto* action : window.findChildren<QAction*>())
+        if (action->text() == "Connect") connectAction = action;
+    if (!connectAction) return false;
+    const auto open = [&](QString account, bool resume) {
+        QTimer::singleShot(0, &window, [&, account, resume] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            dialog->findChild<QLineEdit*>("ircServer")->setText("127.0.0.1");
+            dialog->findChild<QSpinBox*>("ircPort")->setValue(tlsPort);
+            dialog->findChild<QLineEdit*>("ircNickname")->setText(resume ? "Reconnecting" : "Reader");
+            dialog->findChild<QLineEdit*>("ircChannel")->setText(resume ? "#wrong" : "#original");
+            auto* auth = dialog->findChild<QComboBox*>("ircAuth");
+            auth->setCurrentIndex(auth->findData("PLAIN"));
+            dialog->findChild<QLineEdit*>("ircAccount")->setText(account);
+            dialog->findChild<QLineEdit*>("ircSecret")->setText("local-attachment-password");
+            dialog->findChild<QComboBox*>("ircAttachment")->setCurrentIndex(resume ? 2 : 1);
+            dialog->accept();
+        });
+        connectAction->trigger();
+    };
+    open("fixture", false);
+    auto* draft = window.findChild<QTextEdit*>("ircComposer");
+    if (!waitFor(app, [&] { return draft->isEnabled() && rewound; })) return false;
+    auto* canvas = dynamic_cast<ComicCanvas*>(window.findChild<QWidget*>("transcriptCanvas"));
+    if (!canvas || canvas->messageCount() != 1 || canvas->messageAt(0).text != "missed before joining") return false;
+    if (!exchange("PRIVMSG #original :operator redaction fixture","operator redaction fixture") ||
+        !waitFor(app,[&]{return canvas->messageCount()==2;})) return false;
+    const auto redactedId=canvas->messageAt(1).msgid.toLatin1();
+    if (redactedId.isEmpty()) return false;
+
+    auto* inbox = window.findChild<QTableWidget*>("ircPrivateMessages");
+    auto* recipient = window.findChild<QLineEdit*>("ircPrivateRecipient");
+    auto* privateDraft = window.findChild<QLineEdit*>("ircPrivateDraft");
+    auto* privateSend = window.findChild<QPushButton*>("ircPrivateSend");
+    auto* privateAction = window.findChild<QAction*>("ircPrivateAction");
+    auto rowFor = [&](const QString& body) {
+        const auto matches = inbox->findItems(body, Qt::MatchExactly);
+        return matches.size() == 1 ? matches.front()->row() : -1;
+    };
+    QTcpSocket visitor;
+    QByteArray visitorTraffic;
+    QObject::connect(&visitor, &QTcpSocket::readyRead, [&] { visitorTraffic += visitor.readAll(); });
+    visitor.connectToHost(QHostAddress::LocalHost, observerPort);
+    if (!waitFor(app, [&] { return visitor.state() == QAbstractSocket::ConnectedState; })) return false;
+    visitor.write("CAP LS 302\r\nCAP REQ :message-tags draft/message-redaction\r\nNICK Visitor\r\nUSER visitor 0 * :Visitor\r\nCAP END\r\n");
+    if (!waitFor(app, [&] { return visitorTraffic.contains(" 001 Visitor "); })) return false;
+    visitor.write("JOIN #original\r\nREDACT #original "+redactedId+" :unapproved\r\n");
+    const auto stillVisible=[&] {
+        for (qsizetype i=0;i<canvas->messageCount();++i)
+            if (canvas->messageAt(i).msgid.toLatin1()==redactedId) return true;
+        return false;
+    };
+    if (!waitFor(app,[&]{return visitorTraffic.contains(" 482 ");}) || !stillVisible()) return false;
+    if (!exchange("REDACT #original "+redactedId+" :removed"," REDACT #original ") ||
+        !waitFor(app,[&]{return !stillVisible();})) {
+        std::cerr<<"Onyx did not remove the approved message from the Qt conversation\n";
+        return false;
+    }
+    if (canvas->messageAt(0).text!="missed before joining") return false;
+    visitor.write("PRIVMSG Witness :incoming sibling copy\r\n");
+    observer.write("PRIVMSG Visitor :outgoing sibling copy\r\n");
+    if (!waitFor(app, [&] { return rowFor("incoming sibling copy") >= 0 && rowFor("outgoing sibling copy") >= 0; })) return false;
+    const int incoming = rowFor("incoming sibling copy");
+    const int outgoing = rowFor("outgoing sibling copy");
+    if (inbox->item(incoming, 0)->text() != "Visitor" || inbox->item(incoming, 1)->text() != "Witness" ||
+        inbox->item(outgoing, 0)->text() != "Witness" || inbox->item(outgoing, 1)->text() != "Visitor" ||
+        privateAction->text() != "Private messages (1)") return false;
+    inbox->setCurrentCell(outgoing, 2);
+    if (recipient->text() != "Visitor") return false;
+    inbox->setCurrentCell(incoming, 2);
+    if (recipient->text() != "Visitor" || privateAction->text() != "Private messages") return false;
+    QElapsedTimer pollMarker;
+    pollMarker.start();
+    qint64 nextPoll = 0;
+    if (!waitFor(app, [&] {
+        if (pollMarker.elapsed() >= nextPoll) {
+            observer.write("MARKREAD Visitor\r\n");
+            nextPoll = pollMarker.elapsed() + 250;
+        }
+        return traffic.contains("MARKREAD Visitor timestamp=");
+    })) return false;
+    privateDraft->setText("private reply");
+    recipient->setText("#original");
+    privateSend->click();
+    if (privateDraft->text() != "private reply" || traffic.contains("PRIVMSG #original :private reply")) return false;
+    recipient->setText("Visitor");
+    privateSend->click();
+    if (!privateDraft->text().isEmpty() || !waitFor(app, [&] {
+        return visitorTraffic.contains("PRIVMSG Visitor :private reply") && rowFor("private reply") >= 0;
+    })) return false;
+    if (inbox->item(rowFor("private reply"), 0)->text() != "Reader" ||
+        inbox->item(rowFor("private reply"), 1)->text() != "Visitor" ||
+        inbox->rowCount() != 3 || privateAction->text() != "Private messages") return false;
+    QAction* mark = nullptr;
+    for (auto* action : window.findChildren<QAction*>())
+        if (action->text() == "Mark channel read") mark = action;
+    if (!mark || !mark->isEnabled()) return false;
+    mark->trigger();
+    if (!waitFor(app, [&] { return window.statusBar()->currentMessage() == "Marked #original as read"; })) return false;
+    if (!exchange("MARKREAD #original", "MARKREAD #original timestamp=") ||
+        traffic.contains("timestamp=2020-01-01")) return false;
+    connectAction->trigger();
+    auto* socket = window.findChild<QTcpSocket*>();
+    if (!waitFor(app, [&] { return socket->state() == QAbstractSocket::UnconnectedState; })) return false;
+    if (inbox->rowCount() != 0 || !privateDraft->text().isEmpty() || !recipient->text().isEmpty()) return false;
+    open("other-account", true);
+    if (socket->state() != QAbstractSocket::UnconnectedState ||
+        !window.statusBar()->currentMessage().contains("same TLS host, port and account")) return false;
+    open("fixture", true);
+    if (!waitFor(app, [&] { return draft->isEnabled() &&
+        window.statusBar()->currentMessage().contains("attachment resumed in #original"); })) return false;
+    if (!exchange("WHOIS Reader", " 330 Witness Reader fixture ")) return false;
+    if (!ModerationFixture::replayRow(window,redactedId,false)) {
+        std::cerr<<"A confirmed redaction did not survive the real attachment reconnect\n";
+        return false;
+    }
+    QPushButton* send = nullptr;
+    for (auto* button : window.findChildren<QPushButton*>())
+        if (button->text() == "Send") send = button;
+    if (!send) return false;
+    traffic.clear();
+    draft->setPlainText("resumed text");
+    if (!waitFor(app, [&] {
+        send->click();
+        return draft->toPlainText().isEmpty();
+    })) return false;
+    if (!waitFor(app, [&] { return traffic.contains("PRIVMSG #original :resumed text"); })) return false;
+    visitor.write("REGISTER secondfixture * local-attachment-password\r\n");
+    if (!waitFor(app,[&]{return visitorTraffic.contains("REGISTER SUCCESS secondfixture");})) return false;
+    if (!ModerationFixture::freshAccount(app,cacheDirectory.path(),tlsPort,"fixture","#original",redactedId,false) ||
+        !ModerationFixture::freshAccount(app,cacheDirectory.path(),tlsPort,"fixture","#distinctroom",redactedId,true) ||
+        !ModerationFixture::freshAccount(app,cacheDirectory.path(),tlsPort,"secondfixture","#original",redactedId,true)) return false;
+    QFile broken(cacheDirectory.filePath("onyx-redactions-v1.bin"));
+    if (!broken.open(QIODevice::WriteOnly | QIODevice::Truncate) || broken.write("incomplete")!=10) return false;
+    broken.close();
+    return ModerationFixture::freshAccount(app,cacheDirectory.path(),tlsPort,"fixture","#original",redactedId,false,true);
+}
+
+static bool liveOnyxDevice(QApplication& app,quint16 port) {
+    const auto account=qgetenv("COMIC_CHAT_DEVICE_TEST_ACCOUNT");
+    const auto password=qgetenv("COMIC_CHAT_DEVICE_TEST_PASSWORD");
+    if(account.isEmpty() || password.isEmpty()) return false;
+    QString firstId, firstFingerprint;
+    for (int pass=0; pass<2; ++pass) {
+        ChatWindow window; window.show();
+        QTimer::singleShot(0,&window,[&]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if(!dialog)return;
+            dialog->findChild<QLineEdit*>("ircServer")->setText("127.0.0.1");
+            dialog->findChild<QSpinBox*>("ircPort")->setValue(port);
+            dialog->findChild<QLineEdit*>("ircNickname")->setText("ComicVault"+QString::number(pass));
+            dialog->findChild<QLineEdit*>("ircChannel")->setText("#device");
+            dialog->findChild<QCheckBox*>("ircOnyx")->setChecked(true);
+            auto* mechanisms=dialog->findChild<QComboBox*>("ircAuth");
+            mechanisms->setCurrentIndex(mechanisms->findData("PLAIN"));
+            dialog->findChild<QLineEdit*>("ircAccount")->setText(QString::fromUtf8(account));
+            dialog->findChild<QLineEdit*>("ircSecret")->setText(QString::fromUtf8(password));
+            dialog->accept();
+        });
+        auto action=[&](QString name){for(auto* a:window.findChildren<QAction*>())if(a->text()==name){a->trigger();return;}};
+        action("Connect");
+        auto* input=window.findChild<QTextEdit*>("ircComposer");
+        if(!waitFor(app,[&]{return input->isEnabled();}))return false;
+        action("Verify Onyx devices");
+        auto* dialog=window.findChild<QDialog*>("onyxDeviceReview");
+        if(!dialog || !dialog->isVisible())return false;
+        auto* status=dialog->findChild<QLabel*>("localDeviceStatus");
+        auto confirm=[&](const char* button){
+            QTimer::singleShot(0,dialog,[&]{auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());if(box)box->button(QMessageBox::Yes)->click();});
+            dialog->findChild<QPushButton*>(button)->click();
+        };
+        if(!pass)confirm("enrollLocalDevice");
+        else dialog->findChild<QPushButton*>("inspectLocalDevice")->click();
+        const auto prefix=pass?"Stored locally.":"Enrolled.";
+        if(!waitFor(app,[&]{return status->text().startsWith(prefix);})){
+            std::cerr<<"Device enrollment/inspect status "<<status->text().toStdString()<<'\n';return false;
+        }
+        const auto parts=status->text().split(' ');
+        const auto id=parts[pass?3:2].section('\n',0,0), fingerprint=parts.last();
+        if(!id.startsWith("ogc1-") || fingerprint.size()!=64)return false;
+        if(!pass){firstId=id;firstFingerprint=fingerprint;}
+        else {
+            if(id!=firstId || fingerprint!=firstFingerprint)return false;
+            dialog->findChild<QLineEdit*>("deviceAccount")->setText(QString::fromUtf8(account));
+            dialog->findChild<QPushButton*>("lookupDevices")->click();
+            auto* verify=dialog->findChild<QPushButton*>("verifyDevice");
+            if(!waitFor(app,[&]{return verify->isEnabled();}))return false;
+            dialog->findChild<QLineEdit*>("deviceFingerprint")->setText(firstFingerprint);verify->click();
+            if(!dialog->findChild<QLabel*>("deviceReviewStatus")->text().contains("verified for this connection"))return false;
+            confirm("retireLocalDevice");
+            if(!waitFor(app,[&]{return status->text().startsWith("Device removed");})){
+                std::cerr<<"Device retirement status "<<status->text().toStdString()<<'\n';return false;
+            }
+            dialog->findChild<QPushButton*>("inspectLocalDevice")->click();
+            if(!waitFor(app,[&]{return status->text().contains("no device in the local");}))return false;
+        }
+        window.close();
+        if(!waitFor(app,[&]{return !window.isVisible();}))return false;
+    }
+    puts("Qt Onyx device enrollment, reconnect, stable signing fingerprint, verification and confirmed retirement passed");
+    return true;
+}
+
+#include "live_group_window.h"
+
+static bool workAreaTransition(QApplication &app) {
+    ChatWindow window;
+    window.show();
+    app.processEvents();
+    window.resize(700, 650);
+    auto *screen = window.screen();
+    if (!screen) return false;
+    const QRect small(0, 0, 853, 533);
+    screen->availableGeometryChanged(small);
+    const QSize compact = window.size();
+    if (compact.width() != 700 || window.frameGeometry().height() > small.height()) return false;
+    window.resize(700, 569);
+    app.processEvents();
+    if (window.size() != compact) return false;
+    screen->availableGeometryChanged(QRect(0, 0, 1280, 800));
+    return window.size() == compact;
+}
+
+int main(int argc, char **argv) {
+#ifdef Q_OS_WIN
+    if (qEnvironmentVariable("QT_QPA_PLATFORM")=="offscreen" && qEnvironmentVariableIsEmpty("QT_QPA_FONTDIR"))
+        qputenv("QT_QPA_FONTDIR",qgetenv("WINDIR")+"/Fonts");
+#endif
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    QApplication app(argc, argv);
+    if (!ModerationFixture::cacheFiles()) {std::cerr<<"Moderation storage isolation or retention failed\n";return 78;}
+    const auto args = app.arguments();
+    if(args.size()==3 && args[1]=="--live-onyx-group")return liveOnyxGroup(app,args[2].toUShort())?0:72;
+    if (args.size()==3 && args[1]=="--live-onyx-device") return liveOnyxDevice(app,args[2].toUShort()) ? 0 : 71;
+    if (args.size() == 4 && args[1] == "--live-onyx-attachment")
+        return liveOnyxAttachment(app, args[2].toUShort(), args[3].toUShort()) ? 0 : 70;
+    if (!workAreaTransition(app)) {std::cerr << "Window exceeded its new work area or changed size on expansion\n"; return 79;}
+    QTcpServer server;
+    if (!server.listen(QHostAddress::LocalHost, 0)) return 1;
+    QByteArray received;
+    QTcpSocket *peer = nullptr;
+    QObject::connect(&server, &QTcpServer::newConnection, &app, [&] {
+        peer = server.nextPendingConnection();
+        QObject::connect(peer, &QTcpSocket::readyRead, &app, [&] { received += peer->readAll(); });
+    });
+
+    ChatWindow window;
+    window.show();
+    QAction *connectAction = nullptr;
+    for (auto *action : window.findChildren<QAction *>())
+        if (action->text() == "Connect") connectAction = action;
+    if (!connectAction) return 2;
+    bool dialogConfigured = false;
+    QTimer::singleShot(0, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        auto *host = dialog->findChild<QLineEdit *>("ircServer");
+        auto *port = dialog->findChild<QSpinBox *>("ircPort");
+        auto *nick = dialog->findChild<QLineEdit *>("ircNickname");
+        auto *channel = dialog->findChild<QLineEdit *>("ircChannel");
+        auto *tls = dialog->findChild<QCheckBox *>("ircTls");
+        if (!host || !port || !nick || !channel || !tls) { dialog->reject(); return; }
+        host->setText("127.0.0.1");
+        port->setValue(server.serverPort());
+        nick->setText("Guest");
+        channel->setText("#test");
+        tls->setChecked(false);
+        dialogConfigured = true;
+        dialog->accept();
+    });
+    connectAction->trigger();
+    if (!dialogConfigured || !waitFor(app, [&] {
+            return peer && received.contains("USER Guest 0 * :Comic Chat portable preview\r\n") &&
+                received.contains("NICK Guest\r\n") && received.contains("CAP LS 302\r\n");
+        })) {
+        std::cerr << "Connect/register did not send CAP, NICK, and USER\n";
+        return 3;
+    }
+
+    peer->write(":test CAP Guest LS :batch draft/chathistory echo-message labeled-response message-tags server-time\r\n");
+    if (!waitFor(app, [&] { return received.contains("CAP REQ :batch draft/chathistory echo-message labeled-response message-tags server-time\r\n"); })) {
+        std::cerr << "CAP LS did not trigger the expected request\n";
+        return 4;
+    }
+    peer->write(":test CAP Guest ACK :batch draft/chathistory echo-message labeled-response message-tags server-time\r\n");
+    if (!waitFor(app, [&] { return received.contains("CAP END\r\n"); })) {
+        std::cerr << "CAP ACK did not finish negotiation\n";
+        return 5;
+    }
+
+    peer->write(":test 001 Guest :welcome\r\n");
+    if (!waitFor(app, [&] { return received.contains("JOIN #test\r\n"); })) {
+        std::cerr << "Registration did not trigger JOIN\n";
+        return 6;
+    }
+    auto *canvas = dynamic_cast<ComicCanvas *>(window.findChild<QWidget *>("transcriptCanvas"));
+    auto *composer = window.findChild<QTextEdit *>("ircComposer");
+    if (!canvas || !composer) return 7;
+    peer->write(":Guest!u@localhost JOIN #test\r\n");
+    if (!waitFor(app, [&] { return received.contains("@label=cc1 CHATHISTORY LATEST #test * 50\r\n"); })) {
+        std::cerr << "Own JOIN did not request labeled channel history\n";
+        return 8;
+    }
+    peer->write("@label=cc1 :test BATCH +r labeled-response\r\n"
+                "@batch=r :test BATCH +h chathistory #test\r\n"
+                "@batch=h;time=2026-12-03T10:00:00.000Z;msgid=one :old!u@h PRIVMSG #test :\002older\002 :-)\r\n"
+                "@batch=h;time=2026-12-03T10:00:00.000Z;msgid=one :old!u@h PRIVMSG #test :duplicate\r\n"
+                "@batch=h :Guest!u@h JOIN #wrong\r\n"
+                "@batch=r :test BATCH -h\r\n"
+                ":test BATCH -r\r\n");
+    if (!waitFor(app, [&] { return canvas->messageCount() == 1; })) {
+        std::cerr << "History batch did not add exactly one deduplicated target-channel message\n";
+        return 9;
+    }
+    if (canvas->poseAt(0) != "happy" || canvas->messageAt(0).text!="older :-)" ||
+        canvas->messageAt(0).formats.size()!=1 || canvas->messageAt(0).formats.front().format.fontWeight()!=QFont::Bold) return 30;
+    peer->write(":test 353 Guest = #test :@Guest +Buck Zoe\r\n:Buck!u@h NICK :Bolo\r\n:Zoe!u@h QUIT :bye\r\n");
+    if (!waitFor(app,[&] {return canvas->castNames(5)==QStringList({"Guest","old","Bolo","Zoe"});})) return 43;
+    QTemporaryDir pdfDirectory;
+    const auto pdfPath=pdfDirectory.filePath("transcript.pdf");
+    QAction* pdfAction=nullptr;
+    for (auto* a:window.findChildren<QAction*>()) if (a->text()=="Save comic as PDF") pdfAction=a;
+    if (!pdfDirectory.isValid() || !pdfAction) return 44;
+    QTimer::singleShot(0,[&] {
+        auto* dialog=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        dialog->selectFile(pdfPath);
+        static_cast<QDialog*>(dialog)->accept();
+    });
+    pdfAction->trigger();
+    QFile saved(pdfPath);
+    if (!saved.open(QIODevice::ReadOnly) || saved.read(4)!="%PDF") return 45;
+    QAction* fontAction=nullptr;
+    for (auto* a:window.findChildren<QAction*>()) if (a->text()=="Comic font") fontAction=a;
+    if (!fontAction) return 46;
+    QTimer::singleShot(0,[&] {
+        auto* dialog=qobject_cast<QFontDialog*>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        auto selected=canvas->font();
+        selected.setPointSize(13);
+        dialog->setCurrentFont(selected);
+        dialog->accept();
+    });
+    fontAction->trigger();
+    if (canvas->font().pointSize()!=13) {
+        std::cerr<<"Comic font chooser applied "<<canvas->font().toString().toStdString()<<'\n';
+        return 47;
+    }
+#ifdef COMIC_CHAT_PRINT_DIALOG
+    QPrinter printer(QPrinter::HighResolution);
+    printer.setOutputFormat(QPrinter::PdfFormat);
+    printer.setOutputFileName(pdfDirectory.filePath("printer.pdf"));
+    if (canvas->printDocument(printer)<1) return 48;
+    QFile printJob(printer.outputFileName());
+    if (!printJob.open(QIODevice::ReadOnly) || printJob.read(4)!="%PDF") return 49;
+#endif
+    QAction *older = nullptr;
+    for (auto *action : window.findChildren<QAction *>())
+        if (action->text() == "Load older messages") older = action;
+    if (!older || !older->isEnabled()) return 19;
+    older->trigger();
+    if (!waitFor(app, [&] { return received.contains("@label=cc2 CHATHISTORY BEFORE #test msgid=one 50\r\n"); })) {
+        std::cerr << "Older history did not use the first message ID\n";
+        return 20;
+    }
+    // Onyx attaches the request label to the history batch opening directly.
+    peer->write("@label=cc2 :test BATCH +old chathistory #test\r\n:test BATCH -old\r\n");
+    peer->write("PING :nonce\r\n:friend!u@h PRIVMSG #test :hello from server\r\n");
+    if (!waitFor(app, [&] {
+            return received.contains("PONG :nonce\r\n") && canvas->messageCount() == 2 && composer->isEnabled();
+        })) {
+        std::cerr << "PING or live incoming PRIVMSG handling failed\n";
+        return 10;
+    }
+    if (older->isEnabled()) { std::cerr << "An empty history page did not disable pagination\n"; return 21; }
+
+    composer->setPlainText("hello server");
+    for (auto *button : window.findChildren<QPushButton *>())
+        if (button->text() == "Send") button->click();
+    if (!waitFor(app, [&] { return received.contains("PRIVMSG #test :hello server\r\n"); })) {
+        std::cerr << "Outgoing PRIVMSG was not sent\n";
+        return 11;
+    }
+    if (canvas->messageCount() != 2) {
+        std::cerr << "echo-message capability caused a duplicate optimistic message\n";
+        return 12;
+    }
+    peer->write("@time=2026-12-03T12:34:56.000Z :Guest!u@localhost PRIVMSG #test :hello server\r\n");
+    if (!waitFor(app, [&] { return canvas->messageCount() == 3; })) {
+        std::cerr << "Server echo was not displayed\n";
+        return 13;
+    }
+    if (canvas->poseAt(1) != "wave" || canvas->poseAt(2) != "wave") return 31;
+    peer->write(":artist!u@h PRIVMSG #test :# Appears as Bolo.https://example.invalid/unused.avb\r\n"
+                ":artist!u@h DATA #test CCUDI1 :#G20:E31:RM3Tfriend\r\n"
+                ":artist!u@h PRIVMSG #other :wrong target\r\n"
+                ":artist!u@h PRIVMSG #test :wondering\r\n"
+                ":artist!u@h PRIVMSG #test :\001ACTION opens the door\001\r\n"
+                ":artist!u@h PRIVMSG #test :(#G10:E21:RM1) <Chr>\r\n");
+    if (!waitFor(app,[&]{return canvas->messageCount()==6;})) return 35;
+    const auto& authored=canvas->messageAt(3);
+    const auto& action=canvas->messageAt(4);
+    const auto& reaction=canvas->messageAt(5);
+    if (!authored.display || authored.mode!=classic_wire::Mode::think || authored.actor.face!=3 ||
+        authored.actor.body!=2 || authored.display->addressees!="friend" || authored.text!="wondering" ||
+        action.display || action.mode!=classic_wire::Mode::action || action.text!="artist opens the door" ||
+        !reaction.reaction || reaction.actor.face!=2 || reaction.actor.body!=1) return 36;
+    composer->setPlainText("/me waves");
+    for (auto *button:window.findChildren<QPushButton*>()) if(button->text()=="Send") button->click();
+    if (!waitFor(app,[&]{return received.contains("PRIVMSG #test :\001ACTION waves\001\r\n");})) return 37;
+    auto* poseAction=static_cast<QAction*>(nullptr);
+    for (auto* action:window.findChildren<QAction*>()) if (action->text()=="Send pose") poseAction=action;
+    if (!poseAction)return 38;
+    auto choose=[&](int kind, QString selection="bolo") {
+        QTimer::singleShot(0,[kind,selection]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if(!dialog) return;
+            dialog->findChild<QComboBox*>("poseCharacter")->setCurrentText(selection);
+            dialog->findChild<QComboBox*>("poseExpression")->setCurrentIndex(3);
+            dialog->findChild<QComboBox*>("poseGesture")->setCurrentIndex(2);
+            dialog->findChild<QComboBox*>("poseMode")->setCurrentIndex(kind);
+            dialog->findChild<QLineEdit*>("poseWords")->setText(selection=="bolo" ? "pondering" : "alternate wording");
+            dialog->accept();
+        });
+        poseAction->trigger();
+    };
+    choose(0);
+    if (!waitFor(app,[&]{return received.contains("PRIVMSG #test :# Appears as bolo\r\n") && received.contains("RM1) <Chr>\r\n");}))return 39;
+    const auto reactionStart=received.indexOf("PRIVMSG #test :(#G");
+    const auto reactionEnd=received.indexOf(") <Chr>",reactionStart);
+    if(reactionStart<0 || reactionEnd<0)return 40;
+    const auto reactionWire=received.mid(reactionStart+16,reactionEnd-reactionStart-16);
+    const auto written=classic_wire::display(reactionWire.toStdString());
+    if(!written || !written->requested || written->gesture.index!=2 || written->expression.index!=3)return 41;
+    choose(2);
+    if(!waitFor(app,[&]{return received.contains("RM3) pondering\r\n");}) ||
+       received.count("PRIVMSG #test :# Appears as bolo\r\n")!=1)return 42;
+    composer->setPlainText("pondering");
+    auto poseDraft=composer->textCursor();
+    poseDraft.select(QTextCursor::Document);
+    QTextCharFormat italic;
+    italic.setFontItalic(true);
+    poseDraft.mergeCharFormat(italic);
+    choose(2);
+    if (!waitFor(app,[&]{return received.contains("RM3) \026pondering\r\n");})) return 55;
+    composer->setCurrentCharFormat(QTextCharFormat{});
+    const auto alternateStart=received.size();
+    choose(2,"bolo (Art Pack 1)");
+    if (!waitFor(app,[&]{return received.mid(alternateStart).contains(") alternate wording\r\n");})) return 57;
+    const auto alternate=received.mid(alternateStart).trimmed();
+    if (!alternate.startsWith("PRIVMSG #test :(#") || alternate.contains("artpack1") || alternate.contains("Appears as")) return 58;
+    const auto priorCount=canvas->messageCount();
+    peer->write(":Guest!id@host "+alternate+"\r\n:friend!u@h PRIVMSG #test :# Appears as bolo\r\n:friend!u@h "+alternate+"\r\n");
+    if (!waitFor(app,[&]{return canvas->messageCount()==priorCount+2;})) return 59;
+    if (canvas->messageAt(priorCount).actor.pack!=canvas->artwork().avatarPack("artpack1/bolo") ||
+        canvas->messageAt(priorCount+1).actor.pack!=canvas->artwork().avatarPack("bolo")) return 60;
+    const int beforeLink=int(canvas->messageCount());
+    peer->write(":friend!u@h PRIVMSG #test :Read \026https://example.org/ComicCase\026.\r\n");
+    if (!waitFor(app,[&]{return canvas->messageCount()==beforeLink+1;})) return 50;
+    const auto& link=canvas->messageAt(beforeLink).formats;
+    if (link.size()!=1 || link.front().format.anchorHref()!="https://example.org/ComicCase" ||
+        !link.front().format.fontItalic()) return 51;
+    composer->setPlainText("Styled chat");
+    auto cursor=composer->textCursor();
+    cursor.setPosition(0);
+    cursor.setPosition(6,QTextCursor::KeepAnchor);
+    composer->setTextCursor(cursor);
+    for (auto* a:window.findChildren<QAction*>())
+        if (a->text()=="Italic" || a->text()=="Red") a->trigger();
+    const int wireOffset=int(received.size());
+    for (auto *button:window.findChildren<QPushButton*>())
+        if (button->text()=="Send") button->click();
+    if (!waitFor(app,[&]{return received.mid(wireOffset).contains("chat\r\n");})) return 52;
+    auto sent=received.mid(wireOffset);
+    const auto marker=sent.indexOf("PRIVMSG #test :");
+    if (marker<0) return 53;
+    QString displayText=QString::fromUtf8(sent.mid(marker+15).split('\r').front());
+    const auto effects=comic_text::parse(displayText);
+    if (displayText!="Styled chat" || effects.isEmpty() || effects.front().length!=6 ||
+        !effects.front().format.fontItalic() || effects.front().format.foreground().color()!=Qt::red) return 54;
+    // Hold the event loop between filling the established socket's write
+    // buffer and submitting the next IRC message, simulating a stalled peer.
+    auto* dmRows = window.findChild<QTableWidget*>("ircPrivateMessages");
+    auto* dmTo = window.findChild<QLineEdit*>("ircPrivateRecipient");
+    auto* dmBody = window.findChild<QLineEdit*>("ircPrivateDraft");
+    auto* dmSend = window.findChild<QPushButton*>("ircPrivateSend");
+    dmTo->setText("Friend");
+    dmBody->setText("echo test");
+    dmSend->click();
+    if (!waitFor(app, [&] { return received.contains("PRIVMSG Friend :echo test\r\n"); }) || dmRows->rowCount()) return 71;
+    peer->write("@msgid=dm1 :Guest!u@h PRIVMSG Friend :echo test\r\n"
+                "@msgid=dm1 :Guest!u@h PRIVMSG Friend :echo test\r\n"
+                ":test CAP Guest DEL :echo-message\r\nPING :dm-cap-sync\r\n");
+    if (!waitFor(app, [&] { return received.contains("PONG :dm-cap-sync"); }) || dmRows->rowCount() != 1) return 72;
+    dmBody->setText("without echo");
+    dmSend->click();
+    if (!waitFor(app, [&] { return received.contains("PRIVMSG Friend :without echo\r\n"); }) ||
+        dmRows->rowCount() != 2 || dmRows->item(1, 2)->text() != "without echo") return 73;
+
+    auto *busyClient = window.findChild<QTcpSocket *>();
+    if (!busyClient || busyClient->write(QByteArray(256 * 1024, 'x')) != 256 * 1024) return 27;
+    composer->setPlainText("queue boundary");
+    for (auto *button : window.findChildren<QPushButton *>())
+        if (button->text() == "Send") button->click();
+    if (busyClient->state() != QAbstractSocket::UnconnectedState ||
+        !window.statusBar()->currentMessage().contains("queue limit")) return 28;
+
+    QTcpServer plaintextOnly;
+    if (!plaintextOnly.listen(QHostAddress::LocalHost, 0)) return 14;
+    QByteArray tlsAttempt;
+    QTcpSocket *plaintextPeer = nullptr;
+    QObject::connect(&plaintextOnly, &QTcpServer::newConnection, &app, [&] {
+        plaintextPeer = plaintextOnly.nextPendingConnection();
+        QObject::connect(plaintextPeer, &QTcpSocket::readyRead, &app, [&] {
+            tlsAttempt += plaintextPeer->readAll();
+            plaintextPeer->write(":server NOTICE * :plaintext only\r\n");
+        });
+    });
+    ChatWindow tlsWindow;
+    tlsWindow.show();
+    QAction *tlsConnectAction = nullptr;
+    for (auto *action : tlsWindow.findChildren<QAction *>())
+        if (action->text() == "Connect") tlsConnectAction = action;
+    if (!tlsConnectAction) return 15;
+    bool stall = false;
+    bool tlsDialogConfigured = false;
+    auto configureGuest = [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        auto *host = dialog->findChild<QLineEdit *>("ircServer");
+        auto *port = dialog->findChild<QSpinBox *>("ircPort");
+        auto *nick = dialog->findChild<QLineEdit *>("ircNickname");
+        auto *channel = dialog->findChild<QLineEdit *>("ircChannel");
+        auto *tls = dialog->findChild<QCheckBox *>("ircTls");
+        if (!host || !port || !nick || !channel || !tls) { dialog->reject(); return; }
+        host->setText("127.0.0.1");
+        port->setValue(plaintextOnly.serverPort());
+        nick->setText("TlsGuest");
+        channel->setText("#test");
+        tls->setChecked(true);
+        tlsDialogConfigured = true;
+        dialog->accept();
+    };
+    QTimer::singleShot(0, configureGuest);
+    tlsConnectAction->trigger();
+    if (!tlsDialogConfigured || !waitFor(app, [&] {
+            const QString status = tlsWindow.statusBar()->currentMessage();
+            return plaintextPeer && (status.contains("error", Qt::CaseInsensitive) ||
+                                     status.contains("failed", Qt::CaseInsensitive) ||
+                                     status.contains("disconnected", Qt::CaseInsensitive));
+        })) {
+        std::cerr << "TLS attempt against plaintext server did not fail cleanly; peer=" << (plaintextPeer != nullptr)
+                  << " status=" << tlsWindow.statusBar()->currentMessage().toStdString()
+                  << " bytes=" << tlsAttempt.size() << '\n';
+        return 16;
+    }
+    if (tlsAttempt.contains("NICK TlsGuest") || tlsAttempt.contains("USER TlsGuest")) {
+        std::cerr << "Client sent IRC registration before TLS completed\n";
+        return 17;
+    }
+    QObject::disconnect(&plaintextOnly, nullptr, &app, nullptr);
+    QObject::connect(&plaintextOnly, &QTcpServer::newConnection, &app, [&] {
+        plaintextPeer = plaintextOnly.nextPendingConnection();
+        stall = true;
+    });
+    QTimer::singleShot(0, configureGuest);
+    tlsConnectAction->trigger();
+    if (!waitFor(app, [&] { return stall && plaintextPeer->bytesAvailable() > 0; })) return 29;
+    auto *deadline = tlsWindow.findChild<QTimer *>("armorHandshakeDeadline");
+    if (!deadline || !deadline->isActive()) return 30;
+    deadline->start(1);
+    if (!waitFor(app, [&] { return tlsWindow.statusBar()->currentMessage().contains("handshake timed out"); })) return 31;
+
+    if (!accountFlow(app, "PLAIN", false, false)) { std::cerr << "Untrusted certificate test failed\n"; return 22; }
+    QTemporaryFile testCa;
+    if (!testCa.open() || testCa.write(tls_fixture::ca) <= 0 || !testCa.flush()) return 26;
+    testCa.close();
+    qputenv("COMIC_CHAT_CA_FILE", testCa.fileName().toUtf8());
+    if (!onyxRoomFlow(app)) { std::cerr << "Onyx room policy TLS test failed\n"; return 56; }
+    if (!accountFlow(app, "PLAIN", true, true)) { std::cerr << "TLS SASL password test failed\n"; return 23; }
+    if (!accountFlow(app, "SESSION-TOKEN", true, true)) { std::cerr << "TLS SASL session token test failed\n"; return 24; }
+    if (!accountFlow(app, "PLAIN", true, false)) { std::cerr << "Rejected SASL login test failed\n"; return 25; }
+    std::cout << "Qt IRC, TLS certificate verification and SASL account flows passed\n";
+    return 0;
+}
