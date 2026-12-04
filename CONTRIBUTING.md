@@ -1,14 +1,14 @@
 # Contributing
 
-This project welcomes contributions and suggestions. Most contributions require you to
-agree to a Contributor License Agreement (CLA) declaring that you have the right to,
-and actually do, grant us the rights to use your contribution. For details, visit
-https://cla.microsoft.com.
+Contributions to Comic Chat: Reinked are welcome. This is an unofficial
+community project; Microsoft's CLA process does not apply.
 
-When you submit a pull request, a CLA-bot will automatically determine whether you need
-to provide a CLA and decorate the PR appropriately (e.g., label, comment). Simply follow the
-instructions provided by the bot. You will only need to do this once across all repositories using our CLA.
+- Keep the historical snapshot folders unchanged. Modern work belongs in the
+  `*-modern` folders, `portable-client/`, `armortls/`, `scripts/` and `docs/`.
+- Microsoft's original code is MIT-licensed. Onyx-derived code is
+  AGPL-3.0-or-later. Contributions are accepted under the license of the
+  files they change.
+- Include tests with behavior changes, and run the relevant CTest or Meson
+  suites before opening a pull request.
 
-This project has adopted the [Microsoft Open Source Code of Conduct](https://opensource.microsoft.com/codeofconduct/).
-For more information see the [Code of Conduct FAQ](https://opensource.microsoft.com/codeofconduct/faq/)
-or contact [opencode@microsoft.com](mailto:opencode@microsoft.com) with any additional questions or comments.
+Participation is governed by the [Code of Conduct](CODE_OF_CONDUCT.md).

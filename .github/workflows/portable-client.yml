@@ -11,6 +11,16 @@ on:
       - 'v2.5-beta-1-modern/**'
       - 'scripts/extract-comic-art.py'
       - 'scripts/inventory-comic-art.py'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/portable-client.yml'
+      - '.github/scripts/test-secret-service.sh'
+      - 'portable-client/**'
+      - 'armortls/**'
+      - 'v2.5-beta-1-modern/**'
+      - 'scripts/extract-comic-art.py'
+      - 'scripts/inventory-comic-art.py'
 
 permissions:
   contents: read
@@ -62,7 +72,7 @@ jobs:
           cmake -G Ninja -S . -B ../build/portable-cmake -DCMAKE_CXX_COMPILER=g++-14
           cmake --build ../build/portable-cmake --parallel 2
           cmake --build ../build/portable-cmake --target comic-chat-portable qt_irc_test onyx_call_test --parallel 2
-          QT_QPA_PLATFORM=offscreen ctest --test-dir ../build/portable-cmake --output-on-failure
+          QT_QPA_PLATFORM=offscreen ctest --test-dir ../build/portable-cmake --output-on-failure -E '^onyx_vault$'
           sh ../.github/scripts/test-secret-service.sh ../build/portable-cmake/onyx_vault_test
 
       - name: Build and test with Meson
@@ -75,7 +85,7 @@ jobs:
           CXX=g++-14 "$RUNNER_TEMP/meson-venv/bin/meson" setup ../build/portable-meson . -Dqt6_app=enabled
           "$RUNNER_TEMP/meson-venv/bin/meson" compile -C ../build/portable-meson -j 2
           "$RUNNER_TEMP/meson-venv/bin/meson" compile -C ../build/portable-meson -j 2 qt_irc_test onyx_call_test
-          "$RUNNER_TEMP/meson-venv/bin/meson" test -C ../build/portable-meson --print-errorlogs
+          "$RUNNER_TEMP/meson-venv/bin/meson" test -C ../build/portable-meson --print-errorlogs --no-suite keyring
 
   freebsd:
     name: FreeBSD 15 CMake and Meson
@@ -101,11 +111,11 @@ jobs:
             cmake -G Ninja -S portable-client -B build/portable-freebsd -DCMAKE_CXX_COMPILER=clang++
             cmake --build build/portable-freebsd --parallel 2
             cmake --build build/portable-freebsd --target comic-chat-portable qt_irc_test onyx_call_test --parallel 2
-            ctest --test-dir build/portable-freebsd --output-on-failure
+            ctest --test-dir build/portable-freebsd --output-on-failure -E '^onyx_vault$'
             dbus-uuidgen --ensure
             sh .github/scripts/test-secret-service.sh build/portable-freebsd/onyx_vault_test
 
             meson setup build/portable-meson portable-client -Dqt6_app=enabled
             meson compile -C build/portable-meson -j 2
             meson compile -C build/portable-meson -j 2 qt_irc_test onyx_call_test
-            meson test -C build/portable-meson --print-errorlogs
+            meson test -C build/portable-meson --print-errorlogs --no-suite keyring

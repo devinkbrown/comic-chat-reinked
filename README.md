@@ -1,18 +1,28 @@
-# Microsoft Comic Chat
+# Comic Chat: Reinked
 
-Microsoft Comic Chat is a Microsoft-developed Internet Relay Chat (IRC) chat client released in 1996 that rendered conversations as automatically generated comic strips. Instead of plain text, users communicated through cartoon avatars with messages displayed in speech bubbles inside dynamically composed comic panels. The application used an expert system to determine character placement, gestures, facial expressions, balloon shape, and panel layout in real time. It shipped as part of Internet Explorer 3.0 and was later bundled with Windows 98 and MSN before being discontinued in the early 2000s.
+**Comic Chat: Reinked** is an unofficial, community-maintained continuation of
+Microsoft Comic Chat. It is not affiliated with, endorsed by or supported by
+Microsoft. Microsoft released the original Comic Chat source under the MIT
+license; this repository preserves those historical snapshots and modernizes
+the 2.5 client, its comic engine and its art for current systems.
+
+Microsoft Comic Chat is a Microsoft-developed Internet Relay Chat (IRC) client released in 1996 that rendered conversations as automatically generated comic strips. Instead of plain text, users communicated through cartoon avatars with messages displayed in speech bubbles inside dynamically composed comic panels. The application used an expert system to determine character placement, gestures, facial expressions, balloon shape, and panel layout in real time. It shipped as part of Internet Explorer 3.0 and was later bundled with Windows 98 and MSN before being discontinued in the early 2000s.
 
 ![Comic Chat](v1.0-pre/client/readme.gif)
 
 ## About This Repository
 
-Microsoft released the original Comic Chat source under the MIT license. This
-working tree preserves its historical snapshots and contains an ongoing,
-unofficial modernization of the 2.5 client and its comic engine.
+This repository contains three kinds of code:
+
+- **Historical snapshots** (`v1.0-pre/`, `v1.0/`, `v2.1b/`, `v2.5-beta-1/`, `artifacts/`) exactly as Microsoft published them.
+- **The original 2.5 Windows client under modernization** (`v2.5-beta-1-modern/`): Win32 and x64 builds, per-monitor DPI awareness, verified TLS through ArmorTLS, IRCv3 and Onyx account and protected-room support.
+- **A portable Qt 6 client** (`portable-client/`) for Windows, Linux and FreeBSD that reuses the original comic engine and original-format art, with Onyx accounts, protected rooms and room voice and video calls.
+
+All modern code is preview quality. See the release notes and verification reports for what has and has not been tested.
 
 ## Table of Contents
 
-- [Microsoft Comic Chat](#microsoft-comic-chat)
+- [Comic Chat: Reinked](#comic-chat-reinked)
   - [About This Repository](#about-this-repository)
   - [Table of Contents](#table-of-contents)
   - [How Comic Chat Works](#how-comic-chat-works)
@@ -23,6 +33,7 @@ unofficial modernization of the 2.5 client and its comic engine.
   - [Building](#building)
     - [Original build (Visual C++ 4.x)](#original-build-visual-c-4x)
     - [Modernized build (Visual Studio 2022)](#modernized-build-visual-studio-2022)
+    - [Portable Qt client](#portable-qt-client)
     - [Cloud builds](#cloud-builds)
     - [A note on the modernized folders](#a-note-on-the-modernized-folders)
     - [Original build requirements](#original-build-requirements)
@@ -46,10 +57,9 @@ The application connects to standard IRC servers and is fully interoperable with
 
 ## Download Comic Chat
 
-If you want to jump right in and try Comic Chat without cloning the source and building it yourself, you have two options.
-
-1. You can download Microsoft Comic Chat 2.5 from [Mermaid Elizabeth's Microsoft Chat Resources Link Page](https://mermeliz.com/). This is the version that shipped in the early 2000s.
-2. You can download an [unofficial modern build](https://github.com/microsoft/comic-chat/releases/tag/unofficial-modern-builds-2026-07) of version 1.0 and version 2.5b1. These versions have been modernized with support for high-resolution monitors.
+- **Reinked preview builds** of the portable Qt client for Windows x64, Ubuntu 24.04, Alpine Linux and FreeBSD 15 are on this repository's [Releases](https://github.com/devinkbrown/comic-chat-reinked/releases) page, each with its matching source archive and a verification report.
+- **The original Microsoft Comic Chat 2.5** is available from [Mermaid Elizabeth's Microsoft Chat Resources Link Page](https://mermeliz.com/). This is the version that shipped in the early 2000s.
+- **Microsoft's unofficial modern builds** of versions 1.0 and 2.5b1 are published in the [microsoft/comic-chat releases](https://github.com/microsoft/comic-chat/releases/tag/unofficial-modern-builds-2026-07).
 
 ## IRC servers
 
@@ -124,6 +134,18 @@ nmake /f chat.mak CFG="chat - Win32 Debug"      REM asserts + TRACE for DebugVie
 
 The 2.5 client declares **PerMonitorV2 DPI awareness** and scales its original comic view and controls, including the refreshed toolbar and expression wheel. It also supports mouse-wheel scrolling and automatic panel fitting. See [`v2.5-beta-1-modern/README.md`](v2.5-beta-1-modern/README.md) for build instructions and current limitations.
 
+### Portable Qt client
+
+The portable client needs a C++26 compiler, Qt 6 (Widgets, Network, PrintSupport, Multimedia), libsecret on Unix, Python 3, Ninja, Zig 0.17.0 and either CMake 3.25+ or Meson 1.8+.
+
+```sh
+cmake -S portable-client -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+See [`portable-client/README.md`](portable-client/README.md) for features, Onyx protocol details, call privacy and per-platform package names.
+
 ### Cloud builds
 
 The manually triggered **Build unofficial modern clients** GitHub Actions
@@ -164,22 +186,8 @@ used by the ArmorTLS adapter; see [`armortls/README.md`](armortls/README.md).
 
 ## Contributing
 
-This project welcomes contributions and suggestions. Most contributions require you to agree to a
-Contributor License Agreement (CLA) declaring that you have the right to, and actually do, grant us
-the rights to use your contribution. For details, visit https://cla.opensource.microsoft.com.
-
-When you submit a pull request, a CLA bot will automatically determine whether you need to provide
-a CLA and decorate the PR appropriately (e.g., status check, comment). Simply follow the instructions
-provided by the bot. You will only need to do this once across all repos using our CLA.
-
-This project has adopted the [Microsoft Open Source Code of Conduct](https://opensource.microsoft.com/codeofconduct/).
-For more information see the [Code of Conduct FAQ](https://opensource.microsoft.com/codeofconduct/faq/) or
-contact [opencode@microsoft.com](mailto:opencode@microsoft.com) with any additional questions or comments.
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately as described in [SECURITY.md](SECURITY.md).
 
 ## Trademarks
 
-This project may contain trademarks or logos for projects, products, or services. Authorized use of Microsoft
-trademarks or logos is subject to and must follow
-[Microsoft's Trademark & Brand Guidelines](https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks/usage/general).
-Use of Microsoft trademarks or logos in modified versions of this project must not cause confusion or imply Microsoft sponsorship.
-Any use of third-party trademarks or logos are subject to those third-party's policies.
+Microsoft and Microsoft product names and logos, which may include Comic Chat, may be trademarks of Microsoft Corporation. This project is an independent, unofficial continuation and is not sponsored or endorsed by Microsoft. Use of Microsoft trademarks or logos must follow [Microsoft's Trademark & Brand Guidelines](https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks/usage/general). Any use of third-party trademarks or logos is subject to those third parties' policies.

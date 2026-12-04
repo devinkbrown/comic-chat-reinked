@@ -112,7 +112,8 @@ if not qt_app.disabled()
     )
     vault_test = executable('onyx_vault_test', ['tests/onyx_vault_test.cpp', 'onyx_group.cpp', 'onyx_backup.cpp', 'onyx_vault.cpp'],
       dependencies: [qt6_widgets, armor_dep], install: false)
-    test('onyx_vault', vault_test)
+    # Needs a usable Secret Service; CI runs it through .github/scripts/test-secret-service.sh.
+    test('onyx_vault', vault_test, suite: 'keyring')
     group_test = executable('onyx_group_test', ['tests/onyx_group_test.cpp', 'onyx_group.cpp', 'onyx_backup.cpp', 'onyx_directory.cpp', 'onyx_vault.cpp', 'onyx_members.cpp'],
       dependencies: [qt6_widgets, ircv3_dep, armor_dep], install: false)
     test('onyx_group', group_test)

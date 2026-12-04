@@ -19,6 +19,24 @@ on:
       - "portable-client/tests/tls_fixture.h"
       - "artifacts/inc/**"
       - "artifacts/lib/i386/zlib.lib"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-modern.yml"
+      - "scripts/**"
+      - "LICENSE"
+      - "docs/MODERNIZATION.md"
+      - "v2.5-beta-1/res/**"
+      - "v2.5-beta-1/comicart/**"
+      - "v2.5-beta-1/artpack1/**"
+      - "v1.0-pre-modern/**"
+      - "v2.5-beta-1-modern/**"
+      - "armortls/**"
+      - "portable-client/ircv3.cpp"
+      - "portable-client/ircv3.h"
+      - "portable-client/tests/tls_fixture.h"
+      - "artifacts/inc/**"
+      - "artifacts/lib/i386/zlib.lib"
 
 permissions:
   contents: read
