@@ -4,6 +4,7 @@
 #include <QAudioDevice>
 #include <QAudioFormat>
 #include <QIODevice>
+#include <QList>
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -35,6 +36,19 @@ inline bool readCaptureBlock(QIODevice &input, qsizetype target, QByteArray &blo
         block += piece;
     }
     return true;
+}
+
+// An empty id selects the system default. A non-empty id that is no longer
+// present yields a null device, so the caller can refuse instead of silently
+// opening a different microphone, speaker or camera.
+template <class Device>
+Device chooseDevice(const QList<Device> &available, const QByteArray &id, const Device &fallback) {
+    if (id.isEmpty())
+        return fallback;
+    for (const auto &device : available)
+        if (device.id() == id)
+            return device;
+    return {};
 }
 
 inline QAudioFormat deviceFormat(const QAudioDevice &device) {

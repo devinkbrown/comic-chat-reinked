@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "../onyx_call_dialog.h"
 #include <QBuffer>
+#include <QComboBox>
 #include <iostream>
 
 #define CHECK(condition)                                                                                       \
@@ -64,6 +65,12 @@ int main(int argc, char **argv) {
     CHECK(readCaptureBlock(capture, 2, block) && block == "ef");
     block.clear();
     CHECK(!readCaptureBlock(capture, 2, block) && block.isEmpty());
+    const auto inputs = QMediaDevices::audioInputs();
+    const auto fallback = QMediaDevices::defaultAudioInput();
+    CHECK(chooseDevice(inputs, {}, fallback) == fallback);
+    CHECK(chooseDevice(inputs, "comic-chat-missing-device", fallback).isNull());
+    for (const auto &device : inputs)
+        CHECK(chooseDevice(inputs, device.id(), fallback) == device);
     AudioBlocks blocks;
     blocks.reset(11025);
     int samples = 0;
@@ -101,12 +108,23 @@ int main(int argc, char **argv) {
     auto *video = dialog.findChild<QPushButton *>("joinVideo");
     auto *leave = dialog.findChild<QPushButton *>("leaveCall");
     CHECK(video && leave);
+    auto *microphone = dialog.findChild<QComboBox *>("callMicrophone");
+    auto *speaker = dialog.findChild<QComboBox *>("callSpeaker");
+    auto *camera = dialog.findChild<QComboBox *>("callCamera");
+    CHECK(microphone && speaker && camera);
+    CHECK(microphone->count() == inputs.size() + 1 && microphone->itemData(0).toByteArray().isEmpty());
+    CHECK(speaker->count() == QMediaDevices::audioOutputs().size() + 1);
+    CHECK(camera->count() == QMediaDevices::videoInputs().size() + 1);
+    for (int i = 1; i < microphone->count(); ++i)
+        CHECK(microphone->itemData(i).toByteArray() == inputs[i - 1].id());
+    CHECK(microphone->isEnabled() && speaker->isEnabled() && camera->isEnabled());
     auto receive = [&](QString l) {
         const auto m = ircv3::parse(l.toStdString());
         if (m)
             dialog.receive(*m);
     };
     video->click();
+    CHECK(!microphone->isEnabled() && !speaker->isEnabled() && !camera->isEnabled());
     CHECK(sent.size() == 1 && sent.last().startsWith("PING :"));
     const auto token = sent.first().mid(6);
     receive(":other PONG server :" + token);
@@ -123,6 +141,7 @@ int main(int argc, char **argv) {
     CHECK(leave->isEnabled());
     receive(":server EVENT alice MEDIA NATIVE #room candidate=127.0.0.1:15 stream=4 mac=wrong");
     CHECK(!leave->isEnabled() && sent.last() == "MEDIA LEAVE #room");
+    CHECK(microphone->isEnabled() && speaker->isEnabled() && camera->isEnabled());
     video->click();
     const auto fresh = sent.last().mid(6);
     CHECK(token != fresh);

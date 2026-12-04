@@ -19,7 +19,9 @@
 #include <QRegularExpression>
 #include <QUrl>
 #include <QElapsedTimer>
+#include <QComboBox>
 #include <QDialog>
+#include <QFormLayout>
 #include <QPushButton>
 #include <QLabel>
 #include <QVBoxLayout>
@@ -61,6 +63,29 @@ class OnyxCallDialog final : public QDialog {
     std::unique_ptr<QVideoSink> frames;
     QLabel *status, *picture;
     QPushButton *voice, *video, *leave;
+    QComboBox *microphones, *speakers, *cameras;
+    QMediaDevices devices;
+
+    // Each list starts with the system default (an empty id) followed by the
+    // current devices. A refresh keeps the selected id when it still exists.
+    template <class Device>
+    static void fill(QComboBox *box, const QList<Device> &list, const QString &none) {
+        const auto keep = box->currentData().toByteArray();
+        box->clear();
+        box->addItem(none, QByteArray());
+        for (const auto &device : list)
+            box->addItem(device.description(), device.id());
+        box->setCurrentIndex(std::max(0, box->findData(keep)));
+    }
+    void refreshDevices() {
+        fill(microphones, QMediaDevices::audioInputs(), tr("System default microphone"));
+        fill(speakers, QMediaDevices::audioOutputs(), tr("System default speaker"));
+        fill(cameras, QMediaDevices::videoInputs(), tr("System default camera"));
+    }
+    void lockDevices(bool locked) {
+        for (auto *box : {microphones, speakers, cameras})
+            box->setEnabled(!locked);
+    }
 
     QString codecs() const { return withVideo ? "cadencevox,cadencevis" : "cadencevox"; }
     bool command(QString verb) { return signal("MEDIA " + verb + ' ' + room); }
@@ -75,6 +100,7 @@ class OnyxCallDialog final : public QDialog {
         withVideo = useCamera;
         voice->setEnabled(false);
         video->setEnabled(false);
+        lockDevices(true);
         leave->setEnabled(true);
         status->setText(tr("Connecting to the room call…"));
         phase = Phase::draining;
@@ -267,17 +293,30 @@ class OnyxCallDialog final : public QDialog {
             stop(tr("Call authorization changed."));
             return;
         }
-        const auto inputDevice = QMediaDevices::defaultAudioInput(),
-                   outputDevice = QMediaDevices::defaultAudioOutput();
+        const auto inputDevice = onyx_media::chooseDevice(QMediaDevices::audioInputs(),
+                                                          microphones->currentData().toByteArray(),
+                                                          QMediaDevices::defaultAudioInput());
+        const auto outputDevice = onyx_media::chooseDevice(QMediaDevices::audioOutputs(),
+                                                           speakers->currentData().toByteArray(),
+                                                           QMediaDevices::defaultAudioOutput());
+        if (inputDevice.isNull() || outputDevice.isNull()) {
+            stop(inputDevice.isNull() ? tr("The selected microphone is not available.")
+                                      : tr("The selected speaker is not available."));
+            return;
+        }
         inputFormat = onyx_media::deviceFormat(inputDevice);
         outputFormat = onyx_media::deviceFormat(outputDevice);
         if (!inputFormat.isValid() || !outputFormat.isValid()) {
             stop(tr("A microphone and a speaker with a supported PCM format are required."));
             return;
         }
-        const auto cameraDevice = withVideo ? QMediaDevices::defaultVideoInput() : QCameraDevice{};
+        const auto cameraDevice =
+            withVideo ? onyx_media::chooseDevice(QMediaDevices::videoInputs(), cameras->currentData().toByteArray(),
+                                                 QMediaDevices::defaultVideoInput())
+                      : QCameraDevice{};
         if (withVideo && cameraDevice.isNull()) {
-            stop(tr("No camera is available."));
+            stop(cameras->currentIndex() > 0 ? tr("The selected camera is not available.")
+                                             : tr("No camera is available."));
             return;
         }
         if (!udp.bind(endpoint.protocol() == QAbstractSocket::IPv6Protocol ? QHostAddress::AnyIPv6
@@ -369,6 +408,27 @@ public:
         layout->addWidget(privacy);
         picture = new QLabel(this);
         layout->addWidget(picture);
+        auto *choices = new QFormLayout;
+        microphones = new QComboBox(this);
+        speakers = new QComboBox(this);
+        cameras = new QComboBox(this);
+        microphones->setObjectName("callMicrophone");
+        speakers->setObjectName("callSpeaker");
+        cameras->setObjectName("callCamera");
+        microphones->setAccessibleName(tr("Microphone"));
+        microphones->setAccessibleDescription(tr("Microphone"));
+        speakers->setAccessibleName(tr("Speaker"));
+        speakers->setAccessibleDescription(tr("Speaker"));
+        cameras->setAccessibleName(tr("Camera"));
+        cameras->setAccessibleDescription(tr("Camera"));
+        choices->addRow(tr("Microphone"), microphones);
+        choices->addRow(tr("Speaker"), speakers);
+        choices->addRow(tr("Camera"), cameras);
+        layout->addLayout(choices);
+        refreshDevices();
+        connect(&devices, &QMediaDevices::audioInputsChanged, this, [this] { refreshDevices(); });
+        connect(&devices, &QMediaDevices::audioOutputsChanged, this, [this] { refreshDevices(); });
+        connect(&devices, &QMediaDevices::videoInputsChanged, this, [this] { refreshDevices(); });
         voice = new QPushButton(tr("Join with microphone"), this);
         video = new QPushButton(tr("Join with microphone and camera"), this);
         leave = new QPushButton(tr("Leave call"), this);
@@ -438,6 +498,7 @@ public:
         leave->setEnabled(false);
         voice->setEnabled(allowed());
         video->setEnabled(allowed());
+        lockDevices(false);
     }
     void receive(const ircv3::Message &m) {
         if (phase == Phase::idle || m.prefix != server.toStdString())

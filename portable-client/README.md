@@ -20,7 +20,7 @@ The first cell shows one of the 16 original titles and the registered AVB cast i
 
 ## Onyx voice and video calls
 
-With Qt Multimedia 6.4 or newer installed at build time, **Room call** joins the current Onyx room using the system microphone and speakers. Choose **Join with microphone and camera** to publish and view video. Closing the call window or choosing **Leave call** stops capture. The client also ends the call on disconnect, room change, removal, nickname or account change, or loss of the verified room policy. Operating-system device permissions apply.
+With Qt Multimedia 6.4 or newer installed at build time, **Room call** joins the current Onyx room. The call window lists the available microphones, speakers and cameras and starts on the system defaults. The lists update when devices are added or removed and lock while the call is live. If a chosen device disappears before joining, the call does not start. Choose **Join with microphone and camera** to publish and view video. Closing the call window or choosing **Leave call** stops capture. The client also ends the call on disconnect, room change, removal, nickname or account change, or loss of the verified room policy. Operating-system device permissions apply.
 
 The control connection uses verified ArmorTLS. The native UDP media stream uses directional HMAC-SHA256-128 authentication and **carries unencrypted audio and video**. The call dialog displays this before joining. Rooms requiring end-to-end encryption disable native calls. Onyx browser calls use a separate encrypted WebSocket media plane. Participants on that plane cannot hear or see native callers. Native peers need a reachable advertised media host and UDP port. See the upstream [native media contract](https://github.com/devinkbrown/onyx-server/blob/9ce547ed1acb21ea820f71a07171020b3342fd81/docs/reference/native-media-mac.md).
 
@@ -28,7 +28,7 @@ Comic Chat uses the pinned CadenceVox frame codec with 20 ms of 48 kHz mono audi
 
 Install the Qt Multimedia development module and a working platform multimedia backend to build with calls. Common package names are `qt6-multimedia-dev` on Ubuntu, `qt6-qtmultimedia-dev` and `qt6-qtmultimedia-ffmpeg` on Alpine, and `qt6-multimedia` on FreeBSD. The Windows Qt installer calls the component **Qt Multimedia**. Without this module the client builds with text chat only.
 
-`onyx_call_test` exercises signaling, device format conversion and device enumeration without opening a microphone or camera. `onyx_media_test` covers authentication, framing, codecs, ordering and malformed input. The live fixture runs both Qt call dialogs against the daemon, checks their endpoint negotiation, then transfers synthetic audio and video and verifies the decoded waveform and pixels. Provide a TLS server certificate for localhost and its issuing CA.
+`onyx_call_test` exercises signaling, device format conversion, device enumeration and device selection without opening a microphone or camera. `onyx_media_test` covers authentication, framing, codecs, ordering and malformed input. The live fixture runs both Qt call dialogs against the daemon, checks their endpoint negotiation, then transfers synthetic audio and video and verifies the decoded waveform and pixels. Provide a TLS server certificate for localhost and its issuing CA.
 
 ```sh
 python3 tests/live_onyx_media.py --daemon /path/to/onyx-server --native /path/to/onyx_media_test --dialog /path/to/onyx_call_test \
