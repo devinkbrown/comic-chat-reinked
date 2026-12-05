@@ -54,6 +54,11 @@ static void sessionFlow() {
     CHECK((names == std::vector<std::string>{"Bolo", "Lynnea", "Tester_"}));
     session.receive(":Bolo!u@h PRIVMSG #room :(#G1E2) Hello there\r\n:Bolo!u@h PRIVMSG #room :\001ACTION waves\001\r\n");
     CHECK(said.size() == 2 && said[0] == "Bolo: (#G1E2) Hello there" && said[1] == "Bolo * waves");
+    // /sysinfo client numbers.
+    const auto stats = session.stats();
+    CHECK(stats.network == "TestNet" && stats.security == "not encrypted" && stats.rooms == 1);
+    CHECK(stats.connectedSeconds >= 0 && stats.linesIn >= 9 && stats.linesOut >= 5);
+    CHECK(stats.bytesIn > 200 && stats.bytesOut > 40);
     sent.clear();
     session.say("Hi all", SpeechMode::say, "(#G0E1) ", "# Appears as Lynnea");
     CHECK(sent == "PRIVMSG #room :# Appears as Lynnea\r\nPRIVMSG #room :(#G0E1) Hi all\r\n");

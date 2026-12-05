@@ -28,6 +28,16 @@ The window follows the original client's layout. The menu bar has File, Edit, Vi
 
 On macOS the Qt app is a regular `Comic Chat Qt.app` bundle: the menu bar sits at the top of the screen, About and Quit are in the application menu, the toolbar merges with the title bar, and Cmd replaces Ctrl in shortcuts.
 
+## System information: /sysinfo
+
+Like mIRC's old moo.dll, **/sysinfo** says your system and client statistics in the room; it works the same in the Windows, Qt, GTK and Mac clients (`sysinfo.cpp`):
+
+- **/sysinfo** gives the full summary in two or three lines: operating system and architecture; processor, cores and threads, clock and how busy it is; memory used; free space on the system disk; graphics; screen resolution and refresh rate; network traffic since boot; uptime; and the client: network, encryption, time connected, people in the room, and lines and bytes sent and received.
+- **/sysinfo** followed by **os**, **cpu**, **mem**, **disk**, **gpu**, **screen**, **net**, **uptime** or **client** says just that part. **/uptime** is the same as **/sysinfo uptime**.
+- Add **-l** to show the lines only to you, in the status window, without sending them. Outside a room, and in encrypted rooms, the lines are only shown to you.
+
+Nothing is sent unless you type the command, and the lines never include the computer's name, your user name, IP or hardware addresses, serial numbers or file paths.
+
 ## Native interfaces: macOS (AppKit) and GTK 4
 
 Two more front ends use each platform's own toolkit for every window, menu and dialog, and share one core with the Qt client: the IRC session (`native/irc_session.cpp`, ArmorTLS with post-quantum key exchange) and the comic engine (`native/comic_engine.cpp`), which runs the same page, balloon and pose code off screen and hands each window a finished picture. Both follow the original layout: icon toolbar with the remastered glyphs, **Status** and room tabs, comic or plain-text transcript with the composer and **Send**, **Think**, **Whisper** and **Action** buttons, member list with character icons, your character and the emotion wheel. Both have the Connect dialog with saved servers, **New Connection** for another server in its own window, **Favorites**, **Chat Bubbles**, **Panels per Row**, **Theme**, character and backdrop choice, and the TLS status (*TLS verified · post-quantum*).

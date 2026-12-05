@@ -98,7 +98,7 @@ resources = import('windows').compile_resources('chat.rc', args: ['/l', '0x409']
   include_directories: includes,
   depend_files: files('resource.h', 'uiartids.h', 'uiart.rc2', 'res/chat.rc2', 'cchat.rcv') + files(rc_assets))
 foreach name : ['uuid', 'secur32', 'comctl32', 'ole32', 'oleaut32', 'oldnames',
-                'wsock32', 'shell32', 'winmm', 'imm32', 'winspool', 'comdlg32', 'oledlg', 'wininet']
+                'wsock32', 'shell32', 'winmm', 'imm32', 'winspool', 'comdlg32', 'oledlg', 'wininet', 'iphlpapi']
   libs += cpp.find_library(name)
 endforeach
 manifest = files('chat-dpi.manifest')

@@ -185,7 +185,7 @@ LINK32_FLAGS=/nologo /subsystem:windows $(APP_MANIFEST) /FORCE:MULTIPLE /increme
  /machine:$(LINK_MACHINE) /nodefaultlib:"libc" \
  /LIBPATH:"$(VCTOOLSINSTALLDIR)ATLMFC\lib\spectre\$(ATLMFC_ARCH)" /LIBPATH:"$(ARTLIB)" \
  uuid.lib secur32.lib comctl32.lib ole32.lib oleaut32.lib oldnames.lib wsock32.lib \
- shell32.lib winmm.lib imm32.lib winspool.lib comdlg32.lib oledlg.lib wininet.lib "$(ZLIB_LIB)" \
+ shell32.lib winmm.lib imm32.lib winspool.lib comdlg32.lib oledlg.lib wininet.lib iphlpapi.lib "$(ZLIB_LIB)" \
  $(ARMORTLS_SYSTEM_LIBS) \
  /out:"$(OUTDIR)\CChat.exe"
 
@@ -234,6 +234,7 @@ OBJS= $(VIEW_OBJ) $(NAV_OBJ) $(PAIR_OBJ) \
 	"$(INTDIR)\ircsock.obj" \
 	"$(INTDIR)\classic_irc_transport.obj" \
 	"$(INTDIR)\ircv3.obj" \
+	"$(INTDIR)\sysinfo.obj" \
 	"$(INTDIR)\MainFrm.obj" \
 	"$(INTDIR)\memblst.obj" \
 	"$(INTDIR)\mfcbind.obj" \
@@ -367,6 +368,9 @@ icchat_i.c icchat.h : base\icchat.idl
 
 "$(INTDIR)\ircv3.obj" : ..\portable-client\ircv3.cpp ..\portable-client\ircv3.h
 	$(CPP) $(CPP_PROJ) ..\portable-client\ircv3.cpp
+
+"$(INTDIR)\sysinfo.obj" : ..\portable-client\sysinfo.cpp ..\portable-client\sysinfo.h
+	$(CPP) $(CPP_PROJ) ..\portable-client\sysinfo.cpp
 
 "$(INTDIR)\ircsock.obj" : ..\portable-client\ircv3.h
 

@@ -14,6 +14,9 @@
 #include <vector>
 
 #include "../ircv3.h"
+#include "../sysinfo.h"
+
+#include <chrono>
 
 struct cc_armor_client;
 
@@ -84,6 +87,9 @@ public:
     const std::string& channel() const { return channel_; }
     const std::string& networkName() const { return network_; }
     bool registered() const { return registered_; }
+    // Traffic and connection numbers for /sysinfo client (client name,
+    // rooms and people are the interface's to fill in).
+    comic_sysinfo::ClientStats stats() const;
 
 private:
     Options options_;
@@ -94,6 +100,9 @@ private:
     ircv3::LineBuffer lines_;
     ircv3::Capabilities caps_;
     std::vector<std::string> pendingNames_;
+    std::string protection_;
+    std::uint64_t bytesIn_ = 0, bytesOut_ = 0, linesIn_ = 0, linesOut_ = 0;
+    std::chrono::steady_clock::time_point registeredAt_{};
 
     void writeLine(const std::string& line);
     void writeWire(const void* data, size_t size);

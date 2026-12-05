@@ -1,4 +1,5 @@
 #include <QApplication>
+#include "sysinfo.h"
 #include <QPointer>
 #include <QDateTime>
 #include <QStandardPaths>
@@ -1389,6 +1390,8 @@ private:
         }
         currentChannel.clear(); updateTabs();
         setComposerEnabled(false);
+        statBytesIn = statBytesOut = statLinesIn = statLinesOut = 0;
+        connectedClock.invalidate();
         if (!socket) {
             socket = new QTcpSocket(this);
             socket->setReadBufferSize(128 * 1024);
@@ -1810,6 +1813,7 @@ private:
         }
         if (!socket->bytesToWrite()) queuedRoom.clear();
         const bool sent=writeIrc(bytes + "\r\n");
+        if (sent) ++statLinesOut;
         if (sent && roomContent && socket->bytesToWrite()) queuedRoom=currentChannel;
         return sent;
     }
@@ -1823,7 +1827,10 @@ private:
         if (data.empty()) return true;
         constexpr qint64 maxPending = 256 * 1024;
         const bool full = data.size() > maxPending - socket->bytesToWrite();
-        if (!full && socket->write(data.data(), data.size()) == data.size()) return true;
+        if (!full && socket->write(data.data(), data.size()) == data.size()) {
+            statBytesOut += std::uint64_t(data.size());
+            return true;
+        }
         socket->abort();
         statusBar()->showMessage(full ? "IRC output queue limit exceeded" : "Could not queue IRC data: " + socket->errorString());
         return false;
@@ -2045,6 +2052,7 @@ private:
         while (!handshakePending && socket->bytesAvailable() > 0) {
             auto bytes = socket->read(8192);
             if (bytes.isEmpty()) return;
+            statBytesIn += std::uint64_t(bytes.size());
             if (useTls && !secureReady) {
                 if (armor && !closing) startHandshakeWork(std::move(bytes));
                 return;
@@ -2053,6 +2061,7 @@ private:
         }
     }
     void processLines(const std::vector<std::string> &lines) {
+        statLinesIn += lines.size();
         for (const auto &line : lines) {
             const auto parsed = ircv3::parse(line);
             if (!parsed) continue;
@@ -2199,6 +2208,7 @@ private:
                 if (!message.parameters.empty()) sendRaw("PONG :" + parameter(message.parameters.size() - 1));
             } else if (command == "001" && !registered) {
                 registered = true;
+                connectedClock.start();
                 if (change.kind == SessionKind::registered) nickName = QString::fromStdString(session.nick());
                 registrationServer = message.prefix;
                 welcomeMessage = message;
@@ -2698,10 +2708,11 @@ private:
         }
         if (name.isEmpty() || name == "help") {
             serverReply(tr("Commands: /msg, /notice, /join, /part, /nick, /topic, /away, /back, /whois, /invite, "
-                           "/kick, /mode, /memo, /quote. Other commands go to the server as typed."));
+                           "/kick, /mode, /memo, /quote, /sysinfo, /uptime. Other commands go to the server as typed."));
             input->clear();
             return true;
         }
+        if (comic_sysinfo::isCommand(name.toStdString())) return systemInfo(name, rest);
         if (!registered || closing || attachmentMode == AttachmentMode::resume) {
             statusBar()->showMessage(tr("Connect before using /%1").arg(name));
             return true;
@@ -2776,6 +2787,64 @@ private:
         }
         if (raw.toUtf8().size() > 510) { statusBar()->showMessage(tr("A command must fit on one IRC line")); return true; }
         return sent(line(raw));
+    }
+    // /sysinfo [section] [-l] and /uptime: system and client statistics, said
+    // in the room like mIRC's moo.dll, or shown only to you with -l.
+    std::uint64_t statBytesIn{}, statBytesOut{}, statLinesIn{}, statLinesOut{};
+    QElapsedTimer connectedClock;
+    bool systemInfo(const QString& name, const QString& rest) {
+        const auto request = comic_sysinfo::parse(name.toStdString(), rest.toStdString());
+        if (!request.valid) {
+            serverReply(QString::fromStdString(comic_sysinfo::usage()));
+            input->clear();
+            return true;
+        }
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        auto system = comic_sysinfo::collect();
+        QApplication::restoreOverrideCursor();
+        if (const QScreen* screen = QGuiApplication::primaryScreen(); screen && !system.screenWidth) {
+            const QSize pixels = screen->size() * screen->devicePixelRatio();
+            system.screenWidth = pixels.width();
+            system.screenHeight = pixels.height();
+            system.refreshHz = int(std::lround(screen->refreshRate()));
+            system.screens = int(QGuiApplication::screens().size());
+        }
+        comic_sysinfo::ClientStats client;
+        client.client = "Comic Chat (Qt " + std::string(qVersion()) + ")";
+        if (registered) {
+            client.network = (networkName.isEmpty() ? serverName : networkName).toStdString();
+            if (!useTls) client.security = "not encrypted";
+            else if (armor && !armor->protection().isEmpty())
+                client.security = armor->protection().toStdString() + (armor->postQuantum() ? ", post-quantum" : "");
+            else client.security = "TLS";
+            if (connectedClock.isValid()) client.connectedSeconds = connectedClock.elapsed() / 1000;
+            client.bytesIn = statBytesIn;
+            client.bytesOut = statBytesOut;
+            client.linesIn = statLinesIn;
+            client.linesOut = statLinesOut;
+            client.rooms = joined && !currentChannel.isEmpty() ? 1 : 0;
+            client.people = memberList && client.rooms ? memberList->count() : 0;
+        }
+        const bool inRoom = registered && joined && !currentChannel.isEmpty() && !closing;
+        const bool encryptedRoom = protectedRoom && groupRequired();
+        if (request.local || !inRoom || encryptedRoom) {
+            for (const auto& line : comic_sysinfo::format(system, &client, request.section, false))
+                serverReply(QString::fromStdString(line));
+            if (!request.local)
+                statusBar()->showMessage(encryptedRoom ? tr("System information is not sent into encrypted rooms; shown here only")
+                                                       : tr("Not in a room: system information shown here only"));
+            input->clear();
+            return true;
+        }
+        if (!maySendTo(currentChannel.toStdString())) return true;
+        const QByteArray head = "PRIVMSG " + currentChannel.toUtf8() + " :";
+        for (const auto& line : comic_sysinfo::format(system, &client, request.section, true)) {
+            if (!sendRawBytes(head + QByteArray::fromStdString(line))) return true;
+            if (!capabilities.enabled("echo-message")) canvas->addWireMessage(nickName, line);
+        }
+        input->clear();
+        typingActive = false;
+        return true;
     }
     // Shows server notices, standard replies and command results in the transcript.
     void serverReply(const QString& text) {

@@ -23,6 +23,18 @@ woodring = static_library('comic_chat_woodring', 'woodring.cpp',
 woodring_test = executable('woodring_test', 'tests/woodring_test.cpp', link_with: woodring)
 test('woodring', woodring_test)
 
+# /sysinfo: system and client statistics to share in a room.
+sysinfo_deps = []
+if host_machine.system() == 'windows'
+  foreach lib : ['iphlpapi', 'advapi32', 'user32']
+    sysinfo_deps += meson.get_compiler('cpp').find_library(lib)
+  endforeach
+endif
+sysinfo = static_library('comic_chat_sysinfo', 'sysinfo.cpp', dependencies: sysinfo_deps, install: false)
+sysinfo_dep = declare_dependency(link_with: sysinfo, dependencies: sysinfo_deps, include_directories: include_directories('.'))
+sysinfo_test = executable('sysinfo_test', 'tests/sysinfo_test.cpp', dependencies: sysinfo_dep)
+test('sysinfo', sysinfo_test)
+
 pose_resources = custom_target('classic_pose_resources',
   input: '../v2.5-beta-1-modern/chat.rc',
   output: 'classic_pose_resources.inc',
@@ -110,7 +122,7 @@ if not qt_app.disabled()
       'comic-chat-portable',
       ['main.cpp', 'protected_room.cpp', 'fast_connect.cpp', 'armor_session.cpp', 'onyx_group.cpp', 'onyx_backup.cpp', 'onyx_directory.cpp', 'onyx_vault.cpp', 'onyx_members.cpp'],
       app_resources,
-      dependencies: [qt6_widgets, qt_print, qt_media, ircv3_dep, armor_dep],
+      dependencies: [qt6_widgets, qt_print, qt_media, ircv3_dep, armor_dep, sysinfo_dep],
       cpp_args: print_args + media_args,
       link_with: [pose_engine, art_lib],
       link_depends: art_bundle,
@@ -129,7 +141,7 @@ if not qt_app.disabled()
     qt_irc_test = executable(
       'qt_irc_test',
       ['tests/qt_irc_test.cpp', 'protected_room.cpp', 'fast_connect.cpp', 'armor_session.cpp', 'onyx_group.cpp', 'onyx_backup.cpp', 'onyx_directory.cpp', 'onyx_vault.cpp', 'onyx_members.cpp'],
-      dependencies: [qt6_widgets, qt_print, qt_media, ircv3_dep, armor_dep],
+      dependencies: [qt6_widgets, qt_print, qt_media, ircv3_dep, armor_dep, sysinfo_dep],
       cpp_args: ['-DCOMIC_CHAT_GROUP_ACCEPTANCE'] + print_args + media_args,
       link_with: [pose_engine, art_lib],
       link_depends: art_bundle,

@@ -849,6 +849,15 @@ static NSString* const kToolItems[][3] = {
 - (void)send:(SpeechMode)how {
     const std::string text = STD(_input.stringValue);
     if (text.empty()) return;
+    if (text[0] == '/') {
+        const auto space = text.find(' ');
+        const std::string verb = text.substr(1, space == std::string::npos ? std::string::npos : space - 1);
+        if (comic_sysinfo::isCommand(verb)) {
+            [self systemInfo:verb arguments:space == std::string::npos ? std::string() : text.substr(space + 1)];
+            _input.stringValue = @"";
+            return;
+        }
+    }
     if (!_session || _session->channel().empty()) { [self appendStatus:@"Join a room first"]; return; }
     if (text[0] == '/') {
         [self command:text.substr(1)];
@@ -860,6 +869,37 @@ static NSString* const kToolItems[][3] = {
         _session->say(text, how, annotation, announcement);
     }
     _input.stringValue = @"";
+}
+// /sysinfo [section] [-l] and /uptime: system and client statistics, said in
+// the room (like mIRC's moo.dll) or shown only to you with -l.
+- (void)systemInfo:(const std::string&)verb arguments:(const std::string&)rest {
+    const auto request = comic_sysinfo::parse(verb, rest);
+    if (!request.valid) {
+        [self appendStatus:NS(comic_sysinfo::usage())];
+        [self showStatus];
+        return;
+    }
+    auto system = comic_sysinfo::collect();
+    if (NSScreen* screen = NSScreen.mainScreen; screen && !system.screenWidth) {
+        const NSRect pixels = [screen convertRectToBacking:screen.frame];
+        system.screenWidth = int(pixels.size.width);
+        system.screenHeight = int(pixels.size.height);
+        system.refreshHz = int(screen.maximumFramesPerSecond);
+        system.screens = int(NSScreen.screens.count);
+    }
+    const bool online = _session && _session->registered();
+    comic_sysinfo::ClientStats client = online ? _session->stats() : comic_sysinfo::ClientStats{};
+    client.client = "Comic Chat (macOS)";
+    const bool inRoom = online && !_session->channel().empty();
+    if (inRoom) client.people = int(_memberNames.size());
+    if (request.local || !inRoom) {
+        for (const auto& line : comic_sysinfo::format(system, &client, request.section, false)) [self appendStatus:NS(line)];
+        if (!request.local) [self appendStatus:@"Not in a room: system information shown here only"];
+        [self showStatus];
+        return;
+    }
+    for (const auto& line : comic_sysinfo::format(system, &client, request.section, true))
+        _session->say(line, SpeechMode::say);
 }
 - (void)command:(const std::string&)line {
     const auto space = line.find(' ');
@@ -1382,7 +1422,12 @@ static NSMenuItem* Chosen(id sender) {
         [hint.leadingAnchor constraintEqualToAnchor:view.leadingAnchor constant:40],
         [hint.trailingAnchor constraintEqualToAnchor:view.trailingAnchor constant:-40],
         [hint.bottomAnchor constraintEqualToAnchor:view.bottomAnchor constant:-22]]];
-    return Pane(view);
+    // Size each pane to its contents; the window follows the selected pane.
+    [grid setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationVertical];
+    [view layoutSubtreeIfNeeded];
+    NSViewController* controller = Pane(view);
+    controller.preferredContentSize = view.fittingSize;
+    return controller;
 }
 - (IBAction)showSettings:(id)sender {
     // Rebuilt when it opens, so the choices match changes made from the menus.
@@ -1407,6 +1452,7 @@ static NSMenuItem* Chosen(id sender) {
         tabs.tabStyle = NSTabViewControllerTabStyleToolbar;
         NSArray* specs = @[@[look, @"General", @"gearshape"], @[comics, @"Comics", @"square.grid.3x2"]];
         for (NSArray* spec in specs) {
+            ((NSViewController*)spec[0]).title = spec[1];  // the window shows the pane's name
             NSTabViewItem* item = [NSTabViewItem tabViewItemWithViewController:spec[0]];
             item.label = spec[1];
             item.image = [NSImage imageWithSystemSymbolName:spec[2] accessibilityDescription:spec[1]];

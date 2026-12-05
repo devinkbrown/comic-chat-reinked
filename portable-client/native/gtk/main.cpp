@@ -525,6 +525,15 @@ private:
     void send(SpeechMode how) {
         const std::string text = gtk_editable_get_text(GTK_EDITABLE(input));
         if (text.empty()) return;
+        if (text[0] == '/') {
+            const auto space = text.find(' ');
+            const std::string verb = text.substr(1, space == std::string::npos ? std::string::npos : space - 1);
+            if (comic_sysinfo::isCommand(verb)) {
+                systemInfo(verb, space == std::string::npos ? std::string() : text.substr(space + 1));
+                gtk_editable_set_text(GTK_EDITABLE(input), "");
+                return;
+            }
+        }
         if (!session || session->channel().empty()) {
             appendStatus("Join a room first");
             return;
@@ -540,6 +549,43 @@ private:
             session->say(text, how, annotation, announcement);
         }
         gtk_editable_set_text(GTK_EDITABLE(input), "");
+    }
+    // /sysinfo [section] [-l] and /uptime: system and client statistics,
+    // said in the room (like mIRC's moo.dll) or shown only to you with -l.
+    void systemInfo(const std::string& verb, const std::string& rest) {
+        const auto request = comic_sysinfo::parse(verb, rest);
+        if (!request.valid) {
+            appendStatus(comic_sysinfo::usage());
+            return;
+        }
+        auto system = comic_sysinfo::collect();
+        if (GdkDisplay* display = gdk_display_get_default(); display && !system.screenWidth) {
+            GListModel* monitors = gdk_display_get_monitors(display);
+            system.screens = int(g_list_model_get_n_items(monitors));
+            if (system.screens > 0) {
+                auto* monitor = static_cast<GdkMonitor*>(g_list_model_get_item(monitors, 0));
+                GdkRectangle area{};
+                gdk_monitor_get_geometry(monitor, &area);
+                const int scale = std::max(1, gdk_monitor_get_scale_factor(monitor));
+                system.screenWidth = area.width * scale;
+                system.screenHeight = area.height * scale;
+                system.refreshHz = (gdk_monitor_get_refresh_rate(monitor) + 500) / 1000;
+                g_object_unref(monitor);
+            }
+        }
+        const bool online = session && session->registered();
+        comic_sysinfo::ClientStats client = online ? session->stats() : comic_sysinfo::ClientStats{};
+        client.client = "Comic Chat (GTK " + std::to_string(gtk_get_major_version()) + "." +
+                        std::to_string(gtk_get_minor_version()) + ")";
+        const bool inRoom = online && !session->channel().empty();
+        if (inRoom) client.people = int(engine.members().size());
+        if (request.local || !inRoom) {
+            for (const auto& line : comic_sysinfo::format(system, &client, request.section, false)) appendStatus(line);
+            if (!request.local) appendStatus("Not in a room: system information shown here only");
+            return;
+        }
+        for (const auto& line : comic_sysinfo::format(system, &client, request.section, true))
+            session->say(line, SpeechMode::say);
     }
     void command(const std::string& line) {
         const auto space = line.find(' ');

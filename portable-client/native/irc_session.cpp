@@ -78,13 +78,29 @@ void IrcSession::fail(const std::string& reason) {
     if (events_.closed) events_.closed(reason);
 }
 
+comic_sysinfo::ClientStats IrcSession::stats() const {
+    comic_sysinfo::ClientStats s;
+    s.network = network_.empty() ? options_.host : network_;
+    s.security = options_.tls ? (protection_.empty() ? std::string("TLS") : protection_) : std::string("not encrypted");
+    if (registered_)
+        s.connectedSeconds = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - registeredAt_).count();
+    s.bytesIn = bytesIn_;
+    s.bytesOut = bytesOut_;
+    s.linesIn = linesIn_;
+    s.linesOut = linesOut_;
+    s.rooms = channel_.empty() ? 0 : 1;
+    return s;
+}
+
 void IrcSession::writeWire(const void* data, size_t size) {
+    bytesOut_ += size;
     if (size && events_.send) events_.send(std::string_view(static_cast<const char*>(data), size));
 }
 
 void IrcSession::writeLine(const std::string& line) {
     if (closing_ || line.empty()) return;
     const std::string wire = line + "\r\n";
+    ++linesOut_;
     if (!tls_) { writeWire(wire.data(), wire.size()); return; }
     if (!secure_) return;
     cc_armor_output out{};
@@ -129,6 +145,7 @@ void IrcSession::handleTls(const char* error, const void* output) {
         const bool known = cc_armor_session_info(tls_, &group, &suite) == 1;
         const char* text = known ? cc_armor_describe(group, suite) : nullptr;
         const std::string protection = text ? text : "TLS 1.3";
+        protection_ = protection + (known && group == 0x11EC ? ", post-quantum" : "");
         if (events_.secured) events_.secured(protection, !options_.insecure, known && group == 0x11EC);
         if (events_.status)
             events_.status((options_.insecure ? "Encrypted, certificate not checked: " : "Encrypted: ") + protection);
@@ -142,6 +159,7 @@ void IrcSession::handleTls(const char* error, const void* output) {
 
 void IrcSession::receive(std::string_view bytes) {
     if (closing_) return;
+    bytesIn_ += bytes.size();
     if (!tls_) { plain(bytes); return; }
     cc_armor_output out{};
     handleTls(cc_armor_receive(tls_, bytesOf(bytes), &out), &out);
@@ -161,6 +179,7 @@ void IrcSession::plain(std::string_view bytes) {
     if (!lines_.append(bytes, received)) { fail("The server sent a line that is too long"); return; }
     for (const auto& line : received) {
         if (closing_) return;
+        ++linesIn_;
         if (auto message = ircv3::parse(line)) handle(*message);
     }
 }
@@ -176,6 +195,7 @@ void IrcSession::handle(const ircv3::Message& m) {
     if (cmd == "ERROR") { fail(param(0).empty() ? "The server ended the connection" : param(0)); return; }
     if (cmd == "001") {
         registered_ = true;
+        registeredAt_ = std::chrono::steady_clock::now();
         if (!param(0).empty()) nick_ = param(0);
         if (events_.status) events_.status("Registered on " + options_.host + " as " + nick_);
         if (!options_.channel.empty()) join(options_.channel);

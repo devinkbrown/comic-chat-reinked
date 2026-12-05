@@ -32,6 +32,7 @@
 #include "mainfrm.h"
 #include "chatview.h"
 #include "status.h"
+#include "../portable-client/sysinfo.h"
 #include "actions.h"
 #include <mbstring.h>
 
@@ -3100,8 +3101,54 @@ BOOL CRoomInfo::ProcessSlashCommand(char *szMesg, CDWordArray* prgdwFormatting, 
 }
 	
 
+// /sysinfo [section] [-l] and /uptime: system and client statistics in the
+// spirit of mIRC's moo.dll, said in the room, or shown only in the status
+// window with -l (or when not in a room). Never the computer's or user's name.
+static BOOL SlashSysInfo(CIrcProto* proto, const char* szMesg)
+{
+	const std::string text(szMesg + 1);
+	const size_t space = text.find(' ');
+	const std::string verb = text.substr(0, space);
+	if (!comic_sysinfo::isCommand(verb))
+		return FALSE;
+	const std::string rest = space == std::string::npos ? std::string() : text.substr(space + 1);
+	const comic_sysinfo::Request request = comic_sysinfo::parse(verb, rest);
+	CIrcPrint ircPrint;
+	ircPrint.SetFormat(PT_NOTINIT, NULL, ui::Tone::Text, 0, TRUE);
+	if (!request.valid)
+	{
+		AddToStatus(ircPrint, comic_sysinfo::usage().c_str());
+		theApp.ShowStatusWindow();
+		return TRUE;
+	}
+	CWaitCursor wait;
+	const comic_sysinfo::Snapshot system = comic_sysinfo::collect();
+	comic_sysinfo::ClientStats client;
+	client.client = "Microsoft Comic Chat 2.5 (reinked)";
+	const BOOL inRoom = proto->GetConnectionStatus() == CX_INCHANNEL;
+	client.rooms = inRoom ? 1 : 0;
+	const std::vector<std::string> lines = comic_sysinfo::format(system, &client, request.section, false);
+	if (request.local || !inRoom)
+	{
+		for (size_t local = 0; local < lines.size(); ++local)
+			AddToStatus(ircPrint, lines[local].c_str());
+		theApp.ShowStatusWindow();
+		return TRUE;
+	}
+	for (size_t said = 0; said < lines.size(); ++said)
+	{
+		CString line(lines[said].c_str());
+		if (!bChatSendText(line, BM_SAY, TRUE /*bEcho*/))
+			break;
+	}
+	return TRUE;
+}
+
 BOOL CIrcProto::ProcessSlashCommand(char *szMesg, CDWordArray* prgdwFormatting, USHORT uModes, BOOL bInvokedByWhisperBox)
 {
+	if (SlashSysInfo(this, szMesg))
+		return TRUE;
+
 	BOOL		bForceShowStatusWindow = FALSE;
 	SHORT		nCmd;
 	IRCPARSE	parse;
