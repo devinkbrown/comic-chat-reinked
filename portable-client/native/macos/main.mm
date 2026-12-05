@@ -726,7 +726,7 @@ static NSString* const kToolItems[][3] = {
         CCChatWindow* strong = weakSelf;
         if (!strong || strong->_connection != connection) return;
         if (content) {
-            std::string bytes;
+            __block std::string bytes;
             dispatch_data_apply(content, ^bool(dispatch_data_t, size_t, const void* buffer, size_t size) {
                 bytes.append(static_cast<const char*>(buffer), size);
                 return true;
