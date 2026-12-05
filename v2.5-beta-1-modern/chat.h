@@ -304,6 +304,10 @@ public:
 
 extern CChatApp theApp;
 
+// The main menu lives in the title bar (mainfrm.cpp).
+CMenu* FrameMenu();
+void RedrawFrameMenu();
+
 BOOL ChatInitialize(SHORT *pnCXKeepServer, BOOL *pbCXPrompt);
 void ChatPreSendText(CString & str, int avID = 0);
 void SetMyAvatar(UINT avatarID, BOOL bBroadcast = TRUE);

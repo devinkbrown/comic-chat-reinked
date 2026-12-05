@@ -1282,7 +1282,7 @@ CMenu *CChatDoc::GetMenu(int index) {
 		pMenu->Detach();
 		delete pMenu;
 	} else {
-		pMenu = pWnd->GetMenu();
+		pMenu = FrameMenu();
 		if (!pMenu) return NULL; //possibility on exit
 		if (pMenu->GetSubMenu (0) == NULL || pMenu->GetSubMenu(0)->GetMenuItemID(0) == SC_RESTORE) index++;  // account for system menu when maximized (HACK!!!)
 		pSub = pMenu->GetSubMenu(index);
@@ -1312,7 +1312,7 @@ void CChatDoc::InsertAdminMenu()
 	BOOL bResult = pSub->InsertMenu(nItems+1,MF_BYPOSITION | MF_POPUP,reinterpret_cast<UINT_PTR>(pAdminSub->m_hMenu), label);
 	
 	// make sure to redraw the menubar
-	pWnd->DrawMenuBar();
+	RedrawFrameMenu();
 }
 
 void CChatDoc::RemoveAdminMenu()
@@ -1329,7 +1329,7 @@ void CChatDoc::RemoveAdminMenu()
 		int nItems = pSub->GetMenuItemCount();
 		pSub->RemoveMenu(nItems-1,MF_BYPOSITION);
 		pSub->RemoveMenu(nItems-2,MF_BYPOSITION);
-		pWnd->DrawMenuBar();
+		RedrawFrameMenu();
 		//clean up
 		theApp.m_pmenuAdmin->DestroyMenu();
 		delete theApp.m_pmenuAdmin;
@@ -1374,7 +1374,7 @@ void CChatDoc::InsertMacroMenu() {
 	BOOL bResult = pSub->InsertMenu(nItems-2,MF_BYPOSITION | MF_POPUP,(UINT)theApp.m_pmenuMacro->m_hMenu, label);
 	
 	// make sure to redraw the menubar
-	pWnd->DrawMenuBar();
+	RedrawFrameMenu();
 }
 */
 
@@ -1502,7 +1502,7 @@ CMenu* pMenu)
 		ID_MEMBER_GETCHAR, IDS_GET_CHARACTER, bNeedMenuSetting);
 
 	if (bNeedToDrawMenuBar) {
-		::AfxGetMainWnd ()->DrawMenuBar ();
+		RedrawFrameMenu();
 	}
 }
 
@@ -2141,7 +2141,7 @@ void CChatDoc::OnCloseDocument()
 	CWnd	*pWnd = AfxGetMainWnd();
 	CMenu	*pMenu, *pSub;
 
-	if (!(pMenu = pWnd->GetMenu()))
+	if (!(pMenu = FrameMenu()))
 		return;
 	if (!(pSub = pMenu->GetSubMenu(2)))						// REGISB: 2 for View top menu
 		return;

@@ -4,9 +4,21 @@
 
 
 #include "chatbars.h"
+#include "titlebar.h"
 
 // Posted to the main frame when a room window is maximized or activated.
 constexpr UINT WM_HIDE_CHILD_MENU = WM_APP + 0x374;
+
+class CMainFrame;
+
+// Watches the MDI client set the frame menu, so the title bar can show it.
+class CMdiMenuWatch : public CWnd
+{
+public:
+	CMainFrame* m_pFrame = nullptr;
+protected:
+	virtual LRESULT WindowProc(UINT message, WPARAM wParam, LPARAM lParam);
+};
 
 class CMainFrame : public CMDIFrameWnd
 {
@@ -28,7 +40,8 @@ public:
 public:
 	virtual void GetMessageString( UINT nID, CString& rMessage ) const;
 	void AutoArrangeWindows();
-	void HideChildMenuControls();
+	void AdoptMenu();					// move the frame menu into the title bar
+	HMENU MainMenu();					// the menu, wherever it is shown
 	virtual void OnUpdateFrameMenu(HMENU hMenuAlt);
 	void RefreshStatusBar();
 
@@ -51,6 +64,11 @@ public:  // control bar embedded members
 	CStatusBar  m_wndStatusBar;
 	CChatToolBar m_wndToolBar;
 	CTabBar	m_wndTabBar;
+	CTitleBar	m_titleBar;
+	CMdiMenuWatch	m_mdiWatch;
+	bool	m_bCustomFrame = false;		// our own title bar instead of the caption and menu bar
+	bool	m_bAltAlone = false;
+	bool	m_bNcTracking = false;
 
 	static BOOL CALLBACK SendBroadcastProc(HWND hwnd, LPARAM lParam);
 	void SendMessageToAllChildWindows(UINT nMsg, WPARAM wParam = 0, LPARAM lParam = 0);
@@ -80,6 +98,7 @@ protected:
 	//}}AFX_MSG
 	afx_msg void OnClose();
 	afx_msg LRESULT OnHideChildMenu(WPARAM, LPARAM);
+	LRESULT CustomFrameMessage(UINT message, WPARAM wParam, LPARAM lParam, bool& handled);
 //	afx_msg LRESULT OnSetMessageString(WPARAM wParam, LPARAM lParam);
 	DECLARE_MESSAGE_MAP()
 

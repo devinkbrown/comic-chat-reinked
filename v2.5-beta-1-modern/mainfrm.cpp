@@ -19,6 +19,11 @@
 #include "bodycam.h"
 #include "ui.h"
 #include <afxpriv.h>
+#include <afxstat_.h>
+#ifndef GET_X_LPARAM
+#define GET_X_LPARAM(lp) ((int)(short)LOWORD(lp))
+#define GET_Y_LPARAM(lp) ((int)(short)HIWORD(lp))
+#endif
 #include <uxtheme.h>
 #pragma comment(lib, "uxtheme.lib")
 #include "memblst.h"
@@ -66,49 +71,69 @@ BEGIN_MESSAGE_MAP(CMainFrame, CMDIFrameWnd)
 //	ON_MESSAGE(WM_SETMESSAGESTRING, OnSetMessageString)
 END_MESSAGE_MAP()
 
-// A maximized room window puts its own icon at the left of the menu bar and
-// its own minimize, restore and close buttons at the right. The rooms are
-// already tabs, so those only look like a second window: take them out.
-// (Windows checks for them before it removes them itself, and Ctrl+F4 still
-// closes a room.)
-void CMainFrame::HideChildMenuControls()
+// The menus live in the title bar. Whenever MFC or the MDI client gives the
+// frame a menu (a room opening or becoming active), the bar takes it and the
+// frame keeps none, so Windows draws no menu bar. A maximized room window
+// would add its own icon and buttons to that menu; the bar leaves them out.
+void CMainFrame::AdoptMenu()
 {
-	BOOL bMaximized = FALSE;
-	CMDIChildWnd* pChild = MDIGetActive(&bMaximized);
-	HMENU hMenu = ::GetMenu(m_hWnd);
-	if (!pChild || !bMaximized || !hMenu)
+	if (!m_bCustomFrame || !m_titleBar.GetSafeHwnd())
 		return;
+	HMENU hMenu = ::GetMenu(m_hWnd);
+	if (hMenu)
+	{
+		m_titleBar.SetBarMenu(hMenu);
+		::SetMenu(m_hWnd, NULL);
+	}
+	else
+		m_titleBar.SetBarMenu(m_titleBar.BarMenu());
+}
 
-	bool bChanged = false;
-	HMENU hSysMenu = ::GetSystemMenu(pChild->m_hWnd, FALSE);
-	if (hSysMenu && ::GetMenuItemCount(hMenu) > 0 && ::GetSubMenu(hMenu, 0) == hSysMenu)
-	{
-		::RemoveMenu(hMenu, 0, MF_BYPOSITION);		// not DeleteMenu: the system menu stays the room's
-		bChanged = true;
-	}
-	for (int i = ::GetMenuItemCount(hMenu) - 1; i >= 0; i--)
-	{
-		const UINT id = ::GetMenuItemID(hMenu, i);
-		if (id == SC_MINIMIZE || id == SC_RESTORE || id == SC_CLOSE)
-		{
-			::RemoveMenu(hMenu, i, MF_BYPOSITION);
-			bChanged = true;
-		}
-	}
-	if (bChanged)
-		DrawMenuBar();
+HMENU CMainFrame::MainMenu()
+{
+	HMENU hMenu = ::GetMenu(m_hWnd);
+	if (!hMenu && m_titleBar.GetSafeHwnd())
+		hMenu = m_titleBar.BarMenu();
+	return hMenu;
 }
 
 void CMainFrame::OnUpdateFrameMenu(HMENU hMenuAlt)
 {
 	CMDIFrameWnd::OnUpdateFrameMenu(hMenuAlt);
-	HideChildMenuControls();
+	AdoptMenu();
 }
 
 LRESULT CMainFrame::OnHideChildMenu(WPARAM, LPARAM)
 {
-	HideChildMenuControls();
+	AdoptMenu();
 	return 0;
+}
+
+LRESULT CMdiMenuWatch::WindowProc(UINT message, WPARAM wParam, LPARAM lParam)
+{
+	const LRESULT result = CWnd::WindowProc(message, wParam, lParam);
+	if ((message == WM_MDISETMENU || message == WM_MDIREFRESHMENU) && m_pFrame)
+		m_pFrame->AdoptMenu();
+	return result;
+}
+
+// For code that changes the menus (the Member and View menus, macros).
+CMenu* FrameMenu()
+{
+	CMainFrame* pFrame = DYNAMIC_DOWNCAST(CMainFrame, AfxGetMainWnd());
+	if (!pFrame)
+		return AfxGetMainWnd() ? AfxGetMainWnd()->GetMenu() : NULL;
+	HMENU hMenu = pFrame->MainMenu();
+	return hMenu ? CMenu::FromHandle(hMenu) : NULL;
+}
+
+void RedrawFrameMenu()
+{
+	CMainFrame* pFrame = DYNAMIC_DOWNCAST(CMainFrame, AfxGetMainWnd());
+	if (pFrame && pFrame->m_bCustomFrame)
+		pFrame->m_titleBar.Refresh();
+	else if (AfxGetMainWnd())
+		AfxGetMainWnd()->DrawMenuBar();
 }
 
 static UINT indicators[] =
@@ -202,6 +227,17 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpCreateStruct)
 	DockControlBar(&m_wndTabBar, AFX_IDW_DOCKBAR_TOP);
 	cui.m_pvTabBar = &m_wndTabBar;
 	if (theApp.m_bDoCB32 || !(theApp.m_flags1 & F1_SHOWTABBAR)) m_wndTabBar.ShowWindow(SW_HIDE);
+
+	// Our own title bar, with the menus in it.
+	if (!theApp.m_bEmbedded && m_titleBar.Create(this, AFX_IDW_CONTROLBAR_FIRST + 40))
+	{
+		m_titleBar.SetWindowPos(&wndTop, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+		m_mdiWatch.m_pFrame = this;
+		m_mdiWatch.SubclassWindow(m_hWndMDIClient);
+		m_bCustomFrame = true;
+		SetWindowPos(NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+		PostMessage(WM_HIDE_CHILD_MENU);	// after LoadFrame has noted the default menu
+	}
 
 	return 0;
 }
@@ -305,6 +341,13 @@ LRESULT CMainFrame::WindowProc( UINT message, WPARAM wParam, LPARAM lParam )
     if (message == WM_SYSCOLORCHANGE || message == WM_SETTINGCHANGE)
         RefreshStatusBar();
 
+    if (m_bCustomFrame) {
+        bool handled = false;
+        const LRESULT result = CustomFrameMessage(message, wParam, lParam, handled);
+        if (handled)
+            return result;
+    }
+
     // are we shuting down an embedded server?
 	if( g_bOleShuttingDown )
 	{
@@ -355,8 +398,174 @@ BOOL  CMainFrame::PreTranslateMessage( MSG* pMsg )
 		}
 	}
 
+	if (m_bCustomFrame)
+	{
+		switch (pMsg->message)
+		{
+		case WM_SYSKEYDOWN:
+			if (pMsg->wParam == VK_MENU)
+			{
+				if (!(pMsg->lParam & 0x40000000))	// not a repeat
+					m_bAltAlone = true;
+			}
+			else
+				m_bAltAlone = false;
+			break;
+		case WM_KEYDOWN:
+		case WM_LBUTTONDOWN:
+		case WM_RBUTTONDOWN:
+		case WM_MBUTTONDOWN:
+		case WM_NCLBUTTONDOWN:
+			m_bAltAlone = false;
+			break;
+		}
+	}
+
 	// pass message on to MFC
-	return( CMDIFrameWnd::PreTranslateMessage( pMsg ) );
+	if (CMDIFrameWnd::PreTranslateMessage(pMsg))
+		return TRUE;
+
+	if (m_bCustomFrame && m_titleBar.GetSafeHwnd())
+	{
+		switch (pMsg->message)
+		{
+		case WM_SYSKEYUP:
+			// Alt on its own, as on a menu bar.
+			if (pMsg->wParam == VK_MENU && m_bAltAlone)
+			{
+				m_bAltAlone = false;
+				m_titleBar.KeyMenu(0);
+				return TRUE;
+			}
+			break;
+		case WM_SYSKEYDOWN:
+			if (pMsg->wParam == VK_F10 && GetKeyState(VK_SHIFT) >= 0)
+			{
+				m_titleBar.KeyMenu(0);
+				return TRUE;
+			}
+			break;
+		case WM_SYSCHAR:
+			// Alt and a menu's letter; Alt+Space and Alt+- are the window menus.
+			m_bAltAlone = false;
+			if (pMsg->wParam != ' ' && pMsg->wParam != '-' && m_titleBar.KeyMenu((UINT) pMsg->wParam))
+				return TRUE;
+			break;
+		}
+	}
+	return FALSE;
+}
+
+// The window without its caption and menu bar: the title bar is the top of
+// the client area, and the frame keeps its other edges.
+LRESULT CMainFrame::CustomFrameMessage(UINT message, WPARAM wParam, LPARAM lParam, bool& handled)
+{
+	auto isButton = [](WPARAM hit) { return hit == HTMINBUTTON || hit == HTMAXBUTTON || hit == HTCLOSE; };
+	switch (message)
+	{
+	case WM_NCCALCSIZE:
+	{
+		RECT* rect = wParam ? &reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam)->rgrc[0] : reinterpret_cast<RECT*>(lParam);
+		const RECT before = *rect;
+		const LRESULT result = CMDIFrameWnd::WindowProc(message, wParam, lParam);
+		// Keep the side and bottom edges; a maximized window hangs over the screen by its edge.
+		rect->top = before.top + (IsZoomed() ? rect->left - before.left : 0);
+		handled = true;
+		return result;
+	}
+	case WM_NCHITTEST:
+	{
+		LRESULT hit = CMDIFrameWnd::WindowProc(message, wParam, lParam);
+		if (hit == HTCLIENT)
+		{
+			const CPoint point(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+			CRect window;
+			GetWindowRect(&window);
+			const int edge = CTitleBar::ResizeBorder();
+			if (!IsZoomed() && point.y < window.top + edge)
+				hit = point.x < window.left + 2 * edge ? HTTOPLEFT : point.x >= window.right - 2 * edge ? HTTOPRIGHT : HTTOP;
+			else
+			{
+				const int bar = m_titleBar.FrameHit(point);
+				if (bar != HTNOWHERE && bar != HTCLIENT)
+					hit = bar;
+			}
+		}
+		handled = true;
+		return hit;
+	}
+	case WM_NCMOUSEMOVE:
+		m_titleBar.SetHotButton(isButton(wParam) ? (int) wParam : 0);
+		if (!m_bNcTracking)
+		{
+			TRACKMOUSEEVENT track = { sizeof(track), TME_LEAVE | TME_NONCLIENT, m_hWnd, 0 };
+			m_bNcTracking = ::TrackMouseEvent(&track) != FALSE;
+		}
+		break;
+	case WM_NCMOUSELEAVE:
+		m_bNcTracking = false;
+		m_titleBar.SetHotButton(0);
+		m_titleBar.SetPressedButton(0);
+		break;
+	case WM_NCLBUTTONDOWN:
+	case WM_NCLBUTTONDBLCLK:
+		if (isButton(wParam))
+		{
+			// Drawn and handled here: the default would draw the old buttons.
+			m_titleBar.SetPressedButton((int) wParam);
+			handled = true;
+			return 0;
+		}
+		break;
+	case WM_NCLBUTTONUP:
+		if (isButton(wParam))
+		{
+			const bool clicked = m_titleBar.PressedButton() == (int) wParam;
+			m_titleBar.SetPressedButton(0);
+			if (clicked)
+				PostMessage(WM_SYSCOMMAND, wParam == HTMINBUTTON ? SC_MINIMIZE : wParam == HTCLOSE ? SC_CLOSE
+				                           : IsZoomed() ? SC_RESTORE : SC_MAXIMIZE, 0);
+			handled = true;
+			return 0;
+		}
+		break;
+	case WM_NCACTIVATE:
+	{
+		// Repaint the bar, not a caption that is no longer there.
+		m_titleBar.SetActive(wParam != FALSE);
+		AfxGetThreadState()->m_lastSentMsg.lParam = -1;
+		const LRESULT result = CMDIFrameWnd::WindowProc(message, wParam, -1);
+		handled = true;
+		return result;
+	}
+	case WM_SETTEXT:
+	case WM_SETICON:
+	{
+		// Windows paints the caption when these change; there is none to paint.
+		const DWORD style = GetStyle();
+		if (style & WS_VISIBLE)
+			::SetWindowLong(m_hWnd, GWL_STYLE, style & ~WS_VISIBLE);
+		const LRESULT result = CMDIFrameWnd::WindowProc(message, wParam, lParam);
+		if (style & WS_VISIBLE)
+			::SetWindowLong(m_hWnd, GWL_STYLE, style);
+		m_titleBar.Refresh();
+		handled = true;
+		return result;
+	}
+	case WM_SIZE:
+		m_titleBar.Refresh();		// maximize and restore swap a glyph
+		break;
+	case WM_SYSCOMMAND:
+		if ((wParam & 0xFFF0) == SC_KEYMENU && lParam != ' ' && lParam != '-')
+		{
+			if (!m_titleBar.KeyMenu((UINT) lParam))
+				::MessageBeep(0);
+			handled = true;
+			return 0;
+		}
+		break;
+	}
+	return 0;
 }
 
 
@@ -401,6 +610,8 @@ void CMainFrame::OnUpdateFilePrintPreview(CCmdUI* pCmdUI)
 
 void CMainFrame::OnMenuSelect(UINT nItemID, UINT nFlags, HMENU hSysMenu)
 {
+	if (m_bCustomFrame)
+		m_titleBar.NoteMenuSelect(nFlags, hSysMenu);
 	if (ID_MACRO_A1 <= nItemID && ID_MACRO_A9 >= nItemID)
 		SetMessageText(ID_MACRO_A0);
 	else

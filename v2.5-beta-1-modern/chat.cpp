@@ -2261,7 +2261,7 @@ void CChatApp::ShowStatusWindow()
 	// Refresh the window menu.
 	CMDIFrameWnd *wnd = (CMDIFrameWnd*)AfxGetMainWnd();
 	::SendMessage(wnd->m_hWndMDIClient, WM_MDIREFRESHMENU, 0, 0);
-	wnd->DrawMenuBar ();
+	RedrawFrameMenu();
 }
 
 
