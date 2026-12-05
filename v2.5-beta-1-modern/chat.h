@@ -94,7 +94,6 @@ public:
 	RECT			m_rectWhisper;
 	RECT			m_rectNotifs;
 	CChatServiceList m_listChatServices;
-	CChatServiceConnector m_SrvConnector;
 	CString			m_strConnectedService;
 	CString			m_strConnectedServer;
 	BOOL			m_bSaveViewMode;

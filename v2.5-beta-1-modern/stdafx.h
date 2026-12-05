@@ -47,3 +47,4 @@ extern LOGPALETTE      *gpLogPal;
 
 #include "chicdial.h"
 #include "coolbar.h"
+#include "conn.h"

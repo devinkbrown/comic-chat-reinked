@@ -55,7 +55,6 @@ extern "C" void *GetMime();
 extern "C" int	iBytesofChar(BYTE ch);
 
 extern CChatApp theApp;
-extern CPtrList g_docs;
 
 // Function and helper callback to remove all duplicate elements from a path.
 
@@ -363,10 +362,11 @@ void CSettingsPage::OnOK()
 	// commit the save boolean
 	theApp.m_bPrompt = m_bSave;
 
-	extern CPtrList g_docs;
-	POSITION pos = g_docs.GetHeadPosition();
+	CPtrList allDocs;	// every server's windows
+	GetAllDocs(allDocs);
+	POSITION pos = allDocs.GetHeadPosition();
 	while (pos) {
-		CChatDoc *doc = (CChatDoc *)g_docs.GetNext(pos);
+		CChatDoc *doc = (CChatDoc *)allDocs.GetNext(pos);
 		doc->SetModifiedFlag(m_bSave);
 	}
 
@@ -663,11 +663,12 @@ void CPersonalPage::OnOK()
 		if (theApp.m_bPrompt != m_bSave)
 		{
 			theApp.m_bPrompt = m_bSave;
-			extern CPtrList g_docs;
-			POSITION pos = g_docs.GetHeadPosition();
+			CPtrList allDocs;	// every server's windows
+			GetAllDocs(allDocs);
+			POSITION pos = allDocs.GetHeadPosition();
 			while (pos)
 			{
-				CChatDoc *doc = (CChatDoc*) g_docs.GetNext(pos);
+				CChatDoc *doc = (CChatDoc*) allDocs.GetNext(pos);
 				doc->SetModifiedFlag(m_bSave);
 			}
 		}
@@ -1617,24 +1618,26 @@ void CComicsPropPage::OnOK()
 	// verify the panel selection and commit
 	if (m_bPanelClicked)
 	{
-		POSITION	pos = g_docs.GetHeadPosition();
+		CPtrList allDocs;	// every server's windows
+		GetAllDocs(allDocs);
+		POSITION	pos = allDocs.GetHeadPosition();
 		int			nPanelWidth, nSmallestPanelWidth = 9999;
 		CChatDoc*	doc;
 
 		while (pos)
 		{
-			doc = (CChatDoc*) g_docs.GetNext(pos);
+			doc = (CChatDoc*) allDocs.GetNext(pos);
 			if (doc->m_bComicView && !doc->m_bObscured)
 			{
 				if ((nPanelWidth = ((CPageView*) doc->m_view)->GetProspectivePanelWidth(m_nPanelsSel+1)) < nSmallestPanelWidth)
 					nSmallestPanelWidth = nPanelWidth;
 			}
 		}
-		pos = g_docs.GetHeadPosition();
+		pos = allDocs.GetHeadPosition();
 
 		while (pos)
 		{
-			doc = (CChatDoc*) g_docs.GetNext(pos);
+			doc = (CChatDoc*) allDocs.GetNext(pos);
 			if (doc->m_bComicView)
 			{
 				((CPageView*) doc->m_view)->SetPanelsWide(m_nPanelsSel+1, nSmallestPanelWidth);

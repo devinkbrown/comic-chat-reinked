@@ -872,11 +872,12 @@ void CTextEdit::OnChar(UINT nChar, UINT nRepCnt, UINT nFlags)
 void InitializeTextCores(BOOL bResetOld, BOOL bResetSay)
 {
 	void InitializeTextCore(CTextCore *, BOOL = FALSE, BOOL = FALSE);
-	extern CPtrList g_docs;
 
-	POSITION pos = g_docs.GetHeadPosition();
+	CPtrList allDocs;	// every server's windows
+	GetAllDocs(allDocs);
+	POSITION pos = allDocs.GetHeadPosition();
 	while (pos) {
-		CChatDoc *doc = (CChatDoc *) g_docs.GetNext(pos);
+		CChatDoc *doc = (CChatDoc *) allDocs.GetNext(pos);
 		if (!doc->m_bComicView && !doc->m_bStatusView) {  // skip status views for now
 			CTextView *tv = (CTextView *) doc->m_view;
 			if (tv) {

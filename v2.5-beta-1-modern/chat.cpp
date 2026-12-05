@@ -268,7 +268,6 @@ CChatApp::CChatApp()
 	m_pWndHiddenInThread = NULL;
 	m_pbCoolBarState = NULL;
 
-	m_SrvConnector.SetServiceList (&m_listChatServices);
 
 	m_hNotificationThread = NULL;
 	m_hShutdownEvent = NULL;
@@ -1420,13 +1419,23 @@ BOOL CChatApp::ProcessShellCommand(CCommandLineInfo &cmdLine) {
 
 void CChatApp::OnUpdateSessionConnect(CCmdUI* pCmdUI) 
 {
-	int status = GetIrcProto()->GetConnectionStatus();
-	pCmdUI->Enable(status == CX_DISCONNECTED);
+	// Connected or not, New Connection can always open a server.
+	pCmdUI->Enable(GetIrcProto()->GetConnectionStatus() != CX_CONNECTING);
 }
 
 void CChatApp::OnSessionConnect() 
 {
-	extern CPtrList g_docs;
+	if (GetIrcProto()->GetConnectionStatus() != CX_DISCONNECTED)
+	{
+		// Stay on this server and open another, with its own status window.
+		if (!NewConnection())
+			return;
+		POSITION pos = GetFirstDocTemplatePosition();
+		if (CMultiDocTemplate* pTemplate = pos ? (CMultiDocTemplate*) GetNextDocTemplate(pos) : NULL)
+			CreateStatusWnd(pTemplate);
+		AfxGetMainWnd()->SendMessage(WM_COMMAND, ID_FILE_NEW, 0);
+		return;
+	}
 	if (g_docs.GetCount() < 2)
 		AfxGetMainWnd()->PostMessage(WM_COMMAND, ID_FILE_NEW, 0);
 	else
@@ -2627,10 +2636,11 @@ CChatApp::HandleDownloadedFiles()
 		// chat document that the file is available. 
 
 		if (bProceed) {
-			extern CPtrList g_docs;
-			POSITION pos = g_docs.GetHeadPosition();
+			CPtrList allDocs;	// every server's windows
+			GetAllDocs(allDocs);
+			POSITION pos = allDocs.GetHeadPosition();
 			while (pos) {
-				CChatDoc *pDoc = (CChatDoc *)g_docs.GetNext (pos);
+				CChatDoc *pDoc = (CChatDoc *)allDocs.GetNext (pos);
 				if (pRequest->GetType () == chatfileAvatar) {
 					pDoc->OnNotifyNewAvatar (pRequest->GetName ());
 				}
@@ -2723,7 +2733,7 @@ BOOL bIsPropSheet)
 void
 CChatApp::OnConnectError()
 {
-	::AfxGetMainWnd ()->KillTimer (ID_CONNECT_TRY);
+	ConnectionTimerWindow()->KillTimer (ID_CONNECT_TRY);
 	GetIrcProto()->SetConnectionStatus(CX_DISCONNECTED);
 	CString strMesg;
 	strMesg.LoadString(ID_ERR_CONNECT);
@@ -2736,18 +2746,18 @@ CChatApp::OnConnectError()
 void 
 CChatApp::OnConnectConnected()
 {
-	::AfxGetMainWnd ()->KillTimer (ID_CONNECT_TRY);
-	::AfxGetMainWnd ()->KillTimer (ID_ISIRCXTIMEOUT);
+	ConnectionTimerWindow()->KillTimer (ID_CONNECT_TRY);
+	ConnectionTimerWindow()->KillTimer (ID_ISIRCXTIMEOUT);
 }
 
 void
 CChatApp::ContinueConnection()
 {
-	int nNumSockets = m_SrvConnector.GetNumSockets ();
+	int nNumSockets = CurrentConnector().GetNumSockets ();
 	int nRet = 1;
 	for (int i = 0; nRet == 1 && i < nNumSockets; i++)
 	{
-		nRet = m_SrvConnector.AssignSocket (i);
+		nRet = CurrentConnector().AssignSocket (i);
 		// A return code of 0 means error, which breaks out of the loop
 		// and does the Connect Error stuff below. A code of 1 means
 		// success and continues the loop. A code of -1 means that 
@@ -2763,8 +2773,8 @@ CChatApp::ContinueConnection()
 void
 CChatApp::ResumeConnection()
 {
-	if (m_SrvConnector.BeginConnectToService (NULL))
-		::AfxGetMainWnd ()->SetTimer (ID_CONNECT_TRY, 50, NULL);
+	if (CurrentConnector().BeginConnectToService (NULL))
+		ConnectionTimerWindow()->SetTimer (ID_CONNECT_TRY, 50, NULL);
 	else
 		::AfxGetMainWnd ()->PostMessage (WM_COMMAND, ID_CONNECT_ERROR);
 }
@@ -2772,10 +2782,10 @@ CChatApp::ResumeConnection()
 void
 CChatApp::CompleteConnection()
 {
-	m_SrvConnector.Cleanup ();
-	m_strConnectedService = m_SrvConnector.m_strSvc;
-	m_strConnectedServer = m_SrvConnector.GetConnectingServer ()->m_pszName;
-	m_SrvConnector.GetConnectingServerGroup ()->SetLastAccessedServer (m_SrvConnector.GetConnectingServer ());
+	CurrentConnector().Cleanup ();
+	m_strConnectedService = CurrentConnector().m_strSvc;
+	m_strConnectedServer = CurrentConnector().GetConnectingServer ()->m_pszName;
+	CurrentConnector().GetConnectingServerGroup ()->SetLastAccessedServer (CurrentConnector().GetConnectingServer ());
 }
 
 void

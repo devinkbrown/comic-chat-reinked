@@ -66,7 +66,6 @@ extern void SetMyCharacter(char *);
 BOOL RequestedChannelList(BOOL);
 //extern DWORD WINAPI ConvertINetString(DWORD dwSrcEncoding, DWORD dwDstEncoding, LPCSTR lpSrcStr, LPINT lpnSrcSize, LPSTR lpDstStr, LPINT lpnDstSize);
 BOOL bNMInstalled();
-extern CPtrList	g_docs;
 extern BOOL bFindAndPlaySound(const char *, BOOL, BOOL);
 extern void GetMyServerPrettyName(CString& str);
 
@@ -243,6 +242,11 @@ void CIrcProto::SetConnectionStatus(int iStat) {
 		break;
 	}
 	UpdateStatus();
+	// Once connected, the server's status window carries its name.
+	if (iStat != CX_DISCONNECTED && iStat != CX_CONNECTING)
+		NetworkNamed(ConnectionOfSocket(m_pSock));
+	if (CFrameWnd* main = DYNAMIC_DOWNCAST(CFrameWnd, AfxGetMainWnd()))
+		main->DelayUpdateFrameTitle();
 }
 
 
@@ -820,9 +824,11 @@ void RefreshMemberImages()
     oldStatuses.Attach(theApp.m_StatusIcons.Detach());
     theApp.m_ImageList.Attach(portraits.Detach());
     theApp.m_StatusIcons.Attach(statuses.Detach());
-    POSITION pos = g_docs.GetHeadPosition();
+    CPtrList allDocs;	// every server's windows
+    GetAllDocs(allDocs);
+    POSITION pos = allDocs.GetHeadPosition();
     while (pos) {
-        CChatDoc* doc = static_cast<CChatDoc*>(g_docs.GetNext(pos));
+        CChatDoc* doc = static_cast<CChatDoc*>(allDocs.GetNext(pos));
         auto* members = static_cast<CMemberList*>(doc->m_memberList);
         if (!members || !members->m_MemberListBox.GetSafeHwnd()) continue;
         auto& list = members->m_MemberListBox;
@@ -4945,8 +4951,8 @@ void ChatServerDisconnect(BOOL bCheckRules, BOOL bResumeConnection)
 	if (!bResumeConnection)
 	{
 		if (::AfxGetMainWnd ())
-			::AfxGetMainWnd ()->KillTimer (ID_CONNECT_TRY);
-		theApp.m_SrvConnector.Cleanup ();
+			ConnectionTimerWindow()->KillTimer (ID_CONNECT_TRY);
+		CurrentConnector().Cleanup ();
 	
 		StopIdentD();
 	}
@@ -5007,12 +5013,12 @@ BOOL bChatServerConnect(const char *szServer)
 	((CFrameWnd*)AfxGetMainWnd())->UpdateWindow();
 	void StartIdentD();
 	StartIdentD();
-	if (!theApp.m_SrvConnector.BeginConnectToService (szServer))
+	if (!CurrentConnector().BeginConnectToService (szServer))
 	{
 		::AfxGetMainWnd ()->SendMessage (WM_COMMAND, ID_CONNECT_ERROR);
 		return FALSE;
 	}
-	::AfxGetMainWnd ()->SetTimer (ID_CONNECT_TRY, 50, NULL);
+	ConnectionTimerWindow()->SetTimer (ID_CONNECT_TRY, 50, NULL);
 	return TRUE;
 
 

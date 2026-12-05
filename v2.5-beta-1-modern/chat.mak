@@ -266,6 +266,7 @@ OBJS= $(VIEW_OBJ) $(NAV_OBJ) $(PAIR_OBJ) \
 	"$(INTDIR)\ircmodern.obj" \
 	"$(INTDIR)\saycolor.obj" \
 	"$(INTDIR)\titlebar.obj" \
+	"$(INTDIR)\conn.obj" \
 	"$(INTDIR)\uitheme.obj" \
 	"$(INTDIR)\traj.obj" \
 	"$(INTDIR)\txtfntdg.obj" \

@@ -223,7 +223,7 @@ bool CClassicIrcTransport::ApplyTlsIdentity() {
 
 void CClassicIrcTransport::ResetTls() {
     if (m_tls) {
-        if (CWnd* wnd = AfxGetMainWnd()) wnd->KillTimer(ID_ARMOR_HANDSHAKE);
+        if (CWnd* wnd = TimerWindow()) wnd->KillTimer(ID_ARMOR_HANDSHAKE);
 #ifdef COMIC_CHAT_HAS_ARMORTLS
         cc_armor_destroy(m_tls);
 #endif
@@ -296,7 +296,7 @@ void CClassicIrcTransport::ReceiveTransport() {
             return;
         }
         m_tlsReady = true;
-        if (CWnd* wnd = AfxGetMainWnd()) wnd->KillTimer(ID_ARMOR_HANDSHAKE);
+        if (CWnd* wnd = TimerWindow()) wnd->KillTimer(ID_ARMOR_HANDSHAKE);
         OnTransportReady();
     }
     if (generation != m_transportGeneration) return;
@@ -329,7 +329,7 @@ void CClassicIrcTransport::BeginTransport() {
         cc_armor_output out{};
         if (cc_armor_start(m_tls, &out)) { FailTls(); return; }
         if (!QueueWire(out.wire.data, out.wire.size)) return;
-        if (CWnd* wnd = AfxGetMainWnd()) {
+        if (CWnd* wnd = TimerWindow()) {
             if (!wnd->SetTimer(ID_ARMOR_HANDSHAKE, 30000, nullptr)) FailTls();
         }
 #else

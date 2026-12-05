@@ -31,6 +31,8 @@ public:
 
 protected:
     virtual const char* CreateTlsClient(cc_armor_client** client, LPCSTR host);
+    // The window that owns this connection's timers.
+    virtual CWnd* TimerWindow() { return AfxGetMainWnd(); }
     virtual void OnTransportReady() = 0;
     virtual void ReceivePlain(const unsigned char* bytes, size_t length) = 0;
     void BeginTransport();

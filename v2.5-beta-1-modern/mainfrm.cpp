@@ -272,8 +272,26 @@ BOOL CMainFrame::PreCreateWindow(CREATESTRUCT& cs)
 // assertions that prevent CChatApp::ExitInstance (the original save point) from
 // running; saving here guarantees the settings persist either way. Harmless and
 // idempotent in Release, where ExitInstance also runs normally.
+// The title names the network and the room of the active window, so with
+// several servers open it says which one you are looking at.
+void CMainFrame::OnUpdateFrameTitle(BOOL bAddToTitle)
+{
+	if ((GetStyle() & FWS_ADDTOTITLE) == 0)
+		return;
+	CMDIChildWnd* child = MDIGetActive();
+	CString title = FrameTitleFor(child ? child->GetActiveDocument() : NULL);
+	CString now;
+	GetWindowText(now);
+	if (now != title)
+		SetWindowText(title);
+	if (m_titleBar.GetSafeHwnd())
+		m_titleBar.Refresh();
+}
+
 void CMainFrame::OnClose()
 {
+	// Settings are saved from the first connection (its nickname and so on).
+	SetCurrentConnection(ConnectionAt(0));
 	theApp.SaveToReg(FALSE /*bShort*/);
 	CMDIFrameWnd::OnClose();
 }
@@ -545,7 +563,11 @@ LRESULT CMainFrame::CustomFrameMessage(UINT message, WPARAM wParam, LPARAM lPara
 		const DWORD style = GetStyle();
 		if (style & WS_VISIBLE)
 			::SetWindowLong(m_hWnd, GWL_STYLE, style & ~WS_VISIBLE);
-		const LRESULT result = CMDIFrameWnd::WindowProc(message, wParam, lParam);
+		// The MDI frame would add " - [room]" for a maximized window; the
+		// title already names the room.
+		const LRESULT result = message == WM_SETTEXT
+			? ::DefWindowProc(m_hWnd, message, wParam, lParam)
+			: CMDIFrameWnd::WindowProc(message, wParam, lParam);
 		if (style & WS_VISIBLE)
 			::SetWindowLong(m_hWnd, GWL_STYLE, style);
 		m_titleBar.Refresh();
@@ -669,7 +691,7 @@ void CMainFrame::OnTimer(UINT_PTR nIDEvent)
         serverConn.AccountTimeout();
         break;
     case ID_SECOND_FACTOR:
-        KillTimer(ID_SECOND_FACTOR);
+        ConnectionTimerWindow()->KillTimer(ID_SECOND_FACTOR);
         serverConn.PromptSecondFactor();
         break;
     case ID_ARMOR_HANDSHAKE:

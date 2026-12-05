@@ -43,6 +43,7 @@ public:
 	void AdoptMenu();					// move the frame menu into the title bar
 	HMENU MainMenu();					// the menu, wherever it is shown
 	virtual void OnUpdateFrameMenu(HMENU hMenuAlt);
+	virtual void OnUpdateFrameTitle(BOOL bAddToTitle);	// "Network - room"
 	void RefreshStatusBar();
 
 // Overrides

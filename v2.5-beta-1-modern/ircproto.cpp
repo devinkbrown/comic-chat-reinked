@@ -25,9 +25,7 @@
 
 extern CChatApp theApp;
 
-CIrcSocket serverConn;
 
-extern CPtrList g_docs;
 extern BOOL		g_bCanViewUnrated;			// cached during room list
 
 BOOL bRatingsEnabled();
@@ -50,7 +48,7 @@ BOOL CommunicationInits() {
 	if (theApp.m_bDoCB32 && !CNmProto::Initialize()) return FALSE;
 #endif CB32SUPPORT
 
-	cui.m_pvIrcProto = NewDefaultProto(NULL);
+	CurrentConnection();	// the first connection, with its server-level protocol
 
 	if (!AfxSocketInit()) {
 		AfxMessageBox(IDP_SOCKETS_INIT_FAILED);
@@ -67,7 +65,12 @@ void CommunicationCleanup() {
 	else
 #endif CB32SUPPORT
 
-	if (GetIrcProto()) delete (GetIrcProto());
+	for (int i = 0; i < ConnectionCount(); i++)
+	{
+		CServerConnection* conn = ConnectionAt(i);
+		delete conn->m_proto;
+		conn->m_proto = NULL;
+	}
 	cui.m_pvIrcProto = NULL;
 }
 

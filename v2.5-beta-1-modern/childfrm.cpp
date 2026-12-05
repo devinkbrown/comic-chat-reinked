@@ -96,6 +96,7 @@ void CChildFrame::OnMDIActivate(BOOL bActivate, CWnd* pActivateWnd, CWnd* pDeact
 		if (!view)
 			return;	// on Doc obj close up (in binder), view can be NULL
 		CChatDoc *pDoc = view->GetDocument();
+		SetCurrentConnection(pDoc->m_pConn);
 		cui.m_pvFocusedDoc = pDoc;
 		pDoc->LoadDocData();
 		pDoc->UpdateAdminMenu();
@@ -121,14 +122,15 @@ void CChildFrame::OnMDIActivate(BOOL bActivate, CWnd* pActivateWnd, CWnd* pDeact
 
 
 void UpdateVisibilityInfo() {
-	extern CPtrList g_docs;
 
-	POSITION pos = g_docs.GetHeadPosition();
+	CPtrList allDocs;	// every server's windows
+	GetAllDocs(allDocs);
+	POSITION pos = allDocs.GetHeadPosition();
 	while (pos) {
 		int area1, area2 = 0;
 		RECT r1, r2, inCommon;
 
-		CChatDoc *doc = (CChatDoc *) g_docs.GetNext(pos);
+		CChatDoc *doc = (CChatDoc *) allDocs.GetNext(pos);
 		CView *client = doc->m_client;
 		if (client) {
 			CFrameWnd *frame = client->GetParentFrame();

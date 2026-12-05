@@ -158,7 +158,6 @@ END_MESSAGE_MAP()
 /////////////////////////////////////////////////////////////////////////////
 // CChatDoc construction/destruction
 
-CPtrList g_docs;
 
 CChatDoc::CChatDoc()
 {
@@ -182,15 +181,16 @@ CChatDoc::CChatDoc()
 	m_client = NULL;
 	m_bObscured = FALSE;
 	m_bStatusView = FALSE;
-	g_docs.AddHead(this);
+	m_pConn = CurrentConnection();
+	m_pConn->m_docs.AddHead(this);
 	m_bArchived = FALSE;
 }
 
 CChatDoc::~CChatDoc()
 {
-	POSITION pos = g_docs.Find(this);
+	POSITION pos = m_pConn->m_docs.Find(this);
 	if (pos)
-		g_docs.RemoveAt(pos);
+		m_pConn->m_docs.RemoveAt(pos);
 
 	if (g_docs.IsEmpty())
 		cui.m_pvChatView = NULL;	// No current chat view
@@ -2102,8 +2102,11 @@ void CChatDoc::SetTitle(LPCTSTR lpszTitle)
 	int i = tb->FindTabNum(this);
 	if (i >= 0)
 	{
+		// Keep the selection where it was: a server's status window is
+		// renamed while you may be reading another.
+		const BOOL selected = tb->m_tabCtrl.GetCurSel() == i;
 		tb->DelMDITab(i);
-		tb->AddMDITab(strNewName, this);
+		tb->AddMDITab(strNewName, this, selected);
 	}
 	else
 		if (!m_bStatusView || (theApp.m_flags0 & F0_SHOWSTATUSWINDOW)) // only add status tab if we'll be showing it

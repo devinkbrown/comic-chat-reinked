@@ -10,6 +10,8 @@
 
 class CChatItem;
 
+class CServerConnection;
+
 class CChatDoc : public CDocObjectServerDoc
 {
 protected: // create from serialization only
@@ -21,6 +23,7 @@ public:
 	CPtrList			m_pages;
 	CPtrList			m_history;
 	CRoomInfo*			m_proto;
+	CServerConnection*	m_pConn;			// the server this window belongs to
 	CWnd*				m_memberList;
 	CWnd*				m_bodyCam;
 	CWnd*				m_sayWnd;

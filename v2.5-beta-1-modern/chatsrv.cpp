@@ -1812,6 +1812,7 @@ void
 CChatServiceConnector::Socket::OnConnect(
 int nErrorCode)
 {
+	CConnectionScope scope(ConnectionOfConnector(m_pParent));
 	if (m_nID == -1)
 	{
 		// This socket should be closed.

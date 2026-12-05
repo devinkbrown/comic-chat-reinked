@@ -214,16 +214,27 @@ void CTabBar::AddMDITab(const char *szChanName, CChatDoc *pDoc, BOOL bSelectIt /
 	if (nTabs == 0)
 		m_tabCtrl.ShowWindow(SW_SHOWNOACTIVATE); // keep invisible until tabs added due to refresh bug
 
-	if (!pDoc->m_bStatusView)
-		for (int i = 0; i < nTabs; i++)
+	// Tabs are grouped by server, in the order the servers were opened: each
+	// server's status window, then its rooms in alphabetical order.
+	const int number = pDoc->m_pConn ? pDoc->m_pConn->m_number : 0;
+	for (int i = 0; i < nTabs; i++)
+	{
+		CChatDoc *doc2 = GetTabDoc(i);
+		const int number2 = doc2->m_pConn ? doc2->m_pConn->m_number : 0;
+		bool before;
+		if (number != number2)
+			before = number < number2;
+		else if (pDoc->m_bStatusView || doc2->m_bStatusView)
+			before = pDoc->m_bStatusView && !doc2->m_bStatusView;
+		else
 		{
-			CChatDoc *doc2 = GetTabDoc(i);
 			GetTabString(i, strTabName);
-			if (stricmp(szChanName, strTabName) < 0 && !doc2->m_bStatusView)
-				break;
-			else
-				iPlace++;
+			before = stricmp(szChanName, strTabName) < 0;
 		}
+		if (before)
+			break;
+		iPlace++;
+	}
 
 	tcItem.mask    = TCIF_TEXT | TCIF_IMAGE | TCIF_PARAM;
 	tcItem.pszText = (char*) szChanName;

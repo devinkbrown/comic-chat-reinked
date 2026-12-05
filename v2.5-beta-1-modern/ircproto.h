@@ -78,7 +78,6 @@ public:
 	virtual BOOL 	ChangeProperty(CUserInfo *puiSelf, LPCSTR pszProperty, LPCSTR pszValue);
 };
 
-extern CIrcSocket serverConn;
 
 
 #define APPEARSPREFIX		" Appears as "

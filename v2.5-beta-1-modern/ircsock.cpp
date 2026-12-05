@@ -29,7 +29,6 @@ extern "C" BOOLEAN NTAPI SystemFunction036(PVOID buffer, ULONG length);
 
 
 extern CChatApp theApp;
-extern CPtrList g_docs;
 extern BOOL		g_bCanViewUnrated;			// cached during room list
 
 static CString		g_strBan;
@@ -502,6 +501,7 @@ void CIrcSocket::CloseSSPI(void)
 
 void CIrcSocket::Reset(void)
 {
+    m_network.Empty();
     m_extendedRoomFrame.clear();
     ResetDeviceReview();
     EndAccountTimer();
@@ -570,8 +570,8 @@ CIrcSocket::PromptForPassword(
 LPCSTR pszUserName,
 BOOL bSaveInSettings)
 {
-	CChatServerGroup* pGroup = theApp.m_SrvConnector.GetConnectingServerGroup ();
-	CChatServer* pServer = theApp.m_SrvConnector.GetConnectingServer ();
+	CChatServerGroup* pGroup = CurrentConnector().GetConnectingServerGroup ();
+	CChatServer* pServer = CurrentConnector().GetConnectingServer ();
 	BOOL bRememberPassword = pServer != NULL ? pServer->m_bRememberPassword : FALSE;
 	CChatPasswordDialog dlg (GetMyPhysicalServer (), pszUserName, bRememberPassword);
 	if (theApp.DoModalDlg (&dlg) == IDOK)
@@ -621,7 +621,7 @@ HRESULT CIrcSocket::HrModeIsIrcXFailure()
 		hr = HrIrcLogin(FALSE, (CHAR*) GetMyName(), m_pszUserName, (CHAR*) GetMyRealName(), m_pszPassword);
 		ASSERT(SUCCEEDED(hr) || hr==E_INVALIDARG || hr==E_FAIL);
 		m_bJustSentModeIsIrcX = FALSE;
-		::AfxGetMainWnd()->KillTimer(ID_ISIRCXTIMEOUT);
+		ConnectionTimerWindow()->KillTimer(ID_ISIRCXTIMEOUT);
 	}
 	return hr;
 }
@@ -1099,6 +1099,7 @@ void CIrcSocket::ReceivePlain(const unsigned char* bytes, size_t length) {
 }
 
 void CIrcSocket::OnConnect(int nErrorCode) {
+	CConnectionScope scope(ConnectionOfSocket(this));
 	TRACE("Connecting (code = %d)...\n", nErrorCode);
 	if (nErrorCode) {  // couldn't connect
 		GetIrcProto()->SetConnectionStatus(CX_DISCONNECTED);
@@ -1342,7 +1343,7 @@ void CIrcSocket::Close() {
 
 void CIrcSocket::EndAccountTimer() {
     if (m_accountDeadline) {
-        if (auto* wnd = AfxGetMainWnd()) wnd->KillTimer(ID_SASL_TIMEOUT);
+        if (auto* wnd = TimerWindow()) wnd->KillTimer(ID_SASL_TIMEOUT);
         m_accountDeadline = 0;
     }
 }
@@ -1385,7 +1386,7 @@ void CIrcSocket::BeginAccountLogin(const char* nick, const char* realName) {
     if (nickLine.size() > 512 || userLine.size() > 512) { FailAccount(); return; }
     if (!external && (!m_pszPassword || !*m_pszPassword)) {
         const auto generation = TransportGeneration();
-        auto* connecting = theApp.m_SrvConnector.GetConnectingServer();
+        auto* connecting = CurrentConnector().GetConnectingServer();
         CChatPasswordDialog dlg(connecting ? connecting->m_pszName : GetMyPhysicalServer(), m_pszUserName, FALSE);
         dlg.m_accountAuth = m_nAuthenticationType;
         const bool accepted = theApp.DoModalDlg(&dlg) == IDOK;
@@ -1416,7 +1417,7 @@ void CIrcSocket::BeginAccountLogin(const char* nick, const char* realName) {
     const auto start = m_capabilities->begin({"multi-prefix","server-time","message-tags","batch",
                                               "draft/chathistory","draft/react","draft/reply"}, mechanism);
 #endif
-    auto* wnd = AfxGetMainWnd();
+    auto* wnd = TimerWindow();
     m_accountDeadline = GetTickCount64() + 30000;
     if (!wnd ||
         !wnd->SetTimer(ID_SASL_TIMEOUT, 1000, nullptr) ||
@@ -1531,8 +1532,40 @@ const ircv3::ServerSyntax& CIrcSocket::Syntax() const { return *m_syntax; }
 // ISUPPORT tokens sit between the nickname and the trailing text.
 void CIrcSocket::NoteIsupport(const char *szLine) {
     const auto message = szLine ? ircv3::parse(szLine) : std::nullopt;
-    if (message && message->command == "005" && message->parameters.size() > 2)
+    if (message && message->command == "005" && message->parameters.size() > 2) {
         m_syntax->apply_isupport(std::vector<std::string>(message->parameters.begin() + 1, message->parameters.end() - 1));
+        for (size_t i = 1; i + 1 < message->parameters.size(); ++i) {
+            const std::string& token = message->parameters[i];
+            if (_strnicmp(token.c_str(), "NETWORK=", 8) || token.size() <= 8) continue;
+            // ISUPPORT escapes spaces and the like as \xHH.
+            std::string name;
+            for (size_t k = 8; k < token.size(); ++k) {
+                if (token[k] == '\\' && k + 3 < token.size() && token[k + 1] == 'x') {
+                    name += static_cast<char>(strtol(token.substr(k + 2, 2).c_str(), nullptr, 16));
+                    k += 3;
+                } else name += token[k];
+            }
+            if (name.empty() || name.size() > 64) continue;
+            m_network = name.c_str();
+            NetworkNamed(ConnectionOfSocket(this));
+        }
+    }
+}
+
+// Network events run for this socket's own connection.
+void CIrcSocket::OnReceive(int error) {
+    CConnectionScope scope(ConnectionOfSocket(this));
+    CClassicIrcTransport::OnReceive(error);
+}
+
+void CIrcSocket::OnSend(int error) {
+    CConnectionScope scope(ConnectionOfSocket(this));
+    CClassicIrcTransport::OnSend(error);
+}
+
+CWnd* CIrcSocket::TimerWindow() {
+    CServerConnection* conn = ConnectionOfSocket(this);
+    return conn ? conn->TimerWindow() : AfxGetMainWnd();
 }
 
 const ircv3::ServerSyntax& IrcServerSyntax() { return serverConn.Syntax(); }
@@ -1546,7 +1579,7 @@ void CIrcSocket::PromptSecondFactor() {
     }
     const auto generation = TransportGeneration();
     EndAccountTimer();
-    auto* connecting = theApp.m_SrvConnector.GetConnectingServer();
+    auto* connecting = CurrentConnector().GetConnectingServer();
     CChatPasswordDialog dlg(connecting ? connecting->m_pszName : GetMyPhysicalServer(), m_pszUserName, FALSE);
     dlg.m_accountAuth = m_nAuthenticationType;
     dlg.m_secondFactor = true;
@@ -1569,7 +1602,7 @@ void CIrcSocket::PromptSecondFactor() {
     SecureZeroMemory(line.data(), line.size());
     if (!sent) { FailAccount(); return; }
     m_identifyPending = true;
-    auto* wnd = AfxGetMainWnd();
+    auto* wnd = TimerWindow();
     m_accountDeadline = GetTickCount64() + 30000;
     if (!wnd || !wnd->SetTimer(ID_SASL_TIMEOUT, 1000, nullptr)) FailAccount();
 }
@@ -1709,7 +1742,7 @@ bool CIrcSocket::HandleAccountMessage(const ircv3::Message& m) {
             m_heldWelcome = m_lastWelcome;
             m_secondFactorPending = true;
             EndAccountTimer();
-            auto* wnd = AfxGetMainWnd();
+            auto* wnd = TimerWindow();
             if (m_heldWelcome.empty() || !wnd || !wnd->SetTimer(ID_SECOND_FACTOR, 10, nullptr)) FailAccount();
             return true;
         }
@@ -1739,12 +1772,13 @@ void CIrcSocket::OnTransportReady() {
 	VERIFY(GetIrcProto()->bExecuteQuery(qpIsIrcX, ctModeIsIrcX, dtMax, NULL, "", ""));
 	m_bJustSentModeIsIrcX = TRUE;
     QueueLine("CAP LS 302\r\n");
-	::AfxGetMainWnd()->SetTimer(ID_ISIRCXTIMEOUT, ISIRCXTIMEOUT, NULL);
+	ConnectionTimerWindow()->SetTimer(ID_ISIRCXTIMEOUT, ISIRCXTIMEOUT, NULL);
 }
 
 
 void CIrcSocket::OnClose(int nErrorCode)
 {
+	CConnectionScope scope(ConnectionOfSocket(this));
 	TRACE("Closing socket on error %d.\n", nErrorCode);
 	
     ResetDeviceReview();
@@ -1766,7 +1800,7 @@ void CIrcSocket::OnClose(int nErrorCode)
     }
 
 	// Closing during connection? Then resume trying to connect to other servers.
-	if (theApp.m_SrvConnector.IsConnecting () && theApp.m_SrvConnector.GetNumServers () > 1)
+	if (CurrentConnector().IsConnecting () && CurrentConnector().GetNumServers () > 1)
 	{
 		ChatServerDisconnect (FALSE, TRUE);
 		theApp.ResumeConnection ();
@@ -2149,7 +2183,7 @@ void CIrcSocket::HandleCommand(CString& strLine, char *szLine, PIRCPARSE pParse,
 			if (pParse->lastString) {
 				CSInString(&pParse->lastString);
 				// Only show this if we are not in a multi-server connect.
-				if (!theApp.m_SrvConnector.IsConnecting () || !theApp.m_SrvConnector.GetNumServers () == 1)
+				if (!CurrentConnector().IsConnecting () || !CurrentConnector().GetNumServers () == 1)
 				{
 					if (strstr(pParse->lastString, "No IRC clients"))
 						AfxMessageBox(IDS_MICONLY);

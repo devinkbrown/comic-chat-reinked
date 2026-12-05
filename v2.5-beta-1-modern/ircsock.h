@@ -466,6 +466,11 @@ public:
     void ShowDeviceReview(CWnd* owner);
     void PollDeviceReview();
     void Close() override;
+    void OnReceive(int error) override;
+    void OnSend(int error) override;
+    CWnd* TimerWindow() override;
+    // ISUPPORT NETWORK=, empty until the server says.
+    const CString& NetworkName() const { return m_network; }
 	~CIrcSocket(void) override;
 
 	HRESULT			HrInitAlloc(SHORT nMaxIOBuff);
@@ -532,6 +537,7 @@ protected:
     std::unique_ptr<ircv3::Capabilities> m_capabilities;
     std::unique_ptr<ircv3::ServerSyntax> m_syntax;
     std::string m_extendedRoomFrame;
+    CString m_network;
     int GroupOperation(UINT generation, int operation, const char* room, const char* wire, size_t length);
     bool m_groupQueued = false;
     cc_native_review* m_nativeReview = nullptr;
