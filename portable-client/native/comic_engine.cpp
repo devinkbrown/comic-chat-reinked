@@ -63,6 +63,7 @@ struct ComicEngine::State {
     ComicCanvas* canvas = nullptr;
     double scale = 1;
     QString announced;
+    QSize laidOut;
 };
 
 ComicEngine::ComicEngine(const char* argv0) : d(nullptr) {
@@ -94,7 +95,12 @@ void ComicEngine::setViewport(int width, int height, double scale) {
     width = std::max(200, width);
     height = std::max(154, height);
     if (d->viewport.size() != QSize(width, height)) d->viewport.resize(width, height);
-    if (d->canvas->width() != width) d->canvas->resize(width, std::max(height, d->canvas->minimumHeight()));
+    if (d->laidOut != QSize(width, height)) {
+        // Hidden widgets get no resize events: lay out explicitly.
+        d->laidOut = QSize(width, height);
+        d->canvas->resize(width, height);
+        d->canvas->relayout();
+    }
     pump();
     d->canvas->resize(width, std::max(height, d->canvas->minimumHeight()));
 }
@@ -125,8 +131,8 @@ void ComicEngine::setDark(bool dark) {
 
 void ComicEngine::setBubbleStyle(int style) { d->canvas->setBubbleStyle(style); }
 int ComicEngine::bubbleStyle() const { return d->canvas->bubbleStyle(); }
-void ComicEngine::setPanelColumns(int columns) { d->canvas->setPanelColumns(columns); }
-void ComicEngine::setPanelSize(int size) { d->canvas->setPanelSize(size); }
+void ComicEngine::setPanelColumns(int columns) { d->canvas->setPanelColumns(columns); d->laidOut = {}; }
+void ComicEngine::setPanelSize(int size) { d->canvas->setPanelSize(size); d->laidOut = {}; }
 void ComicEngine::setBackdrop(const std::string& name) { d->canvas->setBackdrop(q(name)); }
 std::vector<std::string> ComicEngine::backdrops() const {
     std::vector<std::string> out;
@@ -170,8 +176,10 @@ Image ComicEngine::memberIcon(const std::string& nick, int size, double scale) {
     return toImage(image, scale);
 }
 
-Image ComicEngine::character(const std::string& avatar, int emotion, int width, int height, double scale) {
+Image ComicEngine::character(const std::string& avatar, int emotion, int width, int height, double scale,
+                             std::uint32_t background) {
     QImage image = blank(width, height, scale);
+    image.fill(QColor::fromRgba(background));
     QPainter painter(&image);
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
     d->canvas->drawCharacter(painter, QRect(0, 0, width, height), q(avatar.empty() ? localAvatar() : avatar), emotion);

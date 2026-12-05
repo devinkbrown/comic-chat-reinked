@@ -454,7 +454,9 @@ private:
     }
     void refreshPreview() {
         const int width = std::max(120, gtk_widget_get_width(previewBox) ? gtk_widget_get_width(previewBox) : 220);
-        if (GdkTexture* texture = textureOf(engine.character({}, emotion, width, 210, 2))) {
+        // Adwaita's window colours; the art needs an opaque backdrop.
+        const std::uint32_t background = darkTheme() ? 0xff242424u : 0xfff6f5f4u;
+        if (GdkTexture* texture = textureOf(engine.character({}, emotion, width, 210, 2, background))) {
             gtk_picture_set_paintable(GTK_PICTURE(preview), GDK_PAINTABLE(texture));
             g_object_unref(texture);
         }

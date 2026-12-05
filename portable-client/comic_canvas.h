@@ -268,6 +268,9 @@ public:
     // Smallest automatic panel: 0 small, 1 classic, 2 large.
     int panelSize() const { return autoPanelSize; }
     void setPanelSize(int size) { autoPanelSize=std::clamp(size,0,2); reflow(); }
+    // Lay the page out again for the current size; a hidden canvas (the
+    // native interfaces' off-screen engine) gets no resize events.
+    void relayout() { reflow(); }
     // Columns the current width gives.
     int columnsInUse() const { return columnsNow; }
     const QStringList& backdrops() const { return art.backdrops; }

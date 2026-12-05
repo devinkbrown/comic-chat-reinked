@@ -67,7 +67,10 @@ public:
     void selectLocalAvatar(const std::string& avatar);
 
     Image memberIcon(const std::string& nick, int size, double scale);
-    Image character(const std::string& avatar, int emotion, int width, int height, double scale);
+    // background is 0xAARRGGBB; the original art's mask operations need an
+    // opaque backdrop, so pass the colour the picture will sit on.
+    Image character(const std::string& avatar, int emotion, int width, int height, double scale,
+                    std::uint32_t background = 0xffffffff);
     // Toolbar and wheel glyphs from the remastered art, such as "glyphs/happy".
     Image icon(const std::string& name, int size, double scale);
     // The application icon.

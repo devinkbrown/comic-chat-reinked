@@ -571,7 +571,15 @@ static NSString* const kToolItems[][3] = {
 }
 - (void)refreshPreview {
     const int width = std::max(160, int(_preview.bounds.size.width));
-    _preview.image = ImageOf(_engine->character({}, _emotion, width, 210, self.window.backingScaleFactor ?: 2));
+    // The art's mask operations need an opaque backdrop: the window colour.
+    __block std::uint32_t background = 0xffffffffu;
+    [self.window.effectiveAppearance performAsCurrentDrawingAppearance:^{
+        NSColor* color = [NSColor.windowBackgroundColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        if (color)
+            background = 0xff000000u | (std::uint32_t(color.redComponent * 255 + 0.5) << 16) |
+                         (std::uint32_t(color.greenComponent * 255 + 0.5) << 8) | std::uint32_t(color.blueComponent * 255 + 0.5);
+    }];
+    _preview.image = ImageOf(_engine->character({}, _emotion, width, 210, self.window.backingScaleFactor ?: 2, background));
 }
 
 // --- wheel
