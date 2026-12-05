@@ -1079,7 +1079,7 @@ int main(int argc, char **argv) {
     italic.setFontItalic(true);
     poseDraft.mergeCharFormat(italic);
     choose(2);
-    if (!waitFor(app,[&]{return received.contains("RM3) \026pondering\r\n");})) return 55;
+    if (!waitFor(app,[&]{return received.contains("RM3) \035pondering\r\n");})) return 55;
     composer->setCurrentCharFormat(QTextCharFormat{});
     const auto alternateStart=received.size();
     choose(2,"bolo (Art Pack 1)");
