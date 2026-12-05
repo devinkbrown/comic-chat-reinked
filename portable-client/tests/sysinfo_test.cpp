@@ -68,7 +68,10 @@ int main() {
 #else
     gethostname(host, sizeof host - 1);
 #endif
-    if (std::string(host).size() >= 3) CHECK(lower(joined).find(lower(host)) == std::string::npos);
+    // (A build machine may simply be called "freebsd" or "ubuntu"; that is the OS, not a leak.)
+    const std::string named = lower(s.os + " " + s.kernel + " " + s.cpu + " " + s.gpu);
+    if (std::string(host).size() >= 3 && named.find(lower(host)) == std::string::npos)
+        CHECK(lower(joined).find(lower(host)) == std::string::npos);
 
     for (const char* section : {"os", "cpu", "mem", "disk", "uptime", "client"}) {
         CHECK(knownSection(section));
