@@ -889,7 +889,7 @@ static NSString* const kToolItems[][3] = {
     }
     const bool online = _session && _session->registered();
     comic_sysinfo::ClientStats client = online ? _session->stats() : comic_sysinfo::ClientStats{};
-    client.client = "Comic Chat (macOS)";
+    client.client = COMIC_CHAT_PRODUCT_VERSION " (macOS)";
     const bool inRoom = online && !_session->channel().empty();
     if (inRoom) client.people = int(_memberNames.size());
     if (request.local || !inRoom) {
@@ -1477,8 +1477,8 @@ static NSMenuItem* Chosen(id sender) {
 }
 - (IBAction)about:(id)sender {
     [NSApp orderFrontStandardAboutPanelWithOptions:@{
-        NSAboutPanelOptionApplicationName: @"Comic Chat",
-        NSAboutPanelOptionApplicationVersion: @"0.1.0",
+        NSAboutPanelOptionApplicationName: @COMIC_CHAT_PRODUCT,
+        NSAboutPanelOptionApplicationVersion: @COMIC_CHAT_VERSION,
         NSAboutPanelOptionCredits: [[NSAttributedString alloc] initWithString:
             @"The comic-strip chat client, native on macOS.\nTLS 1.3 with post-quantum key exchange when the server offers it."],
     }];

@@ -575,7 +575,7 @@ private:
         }
         const bool online = session && session->registered();
         comic_sysinfo::ClientStats client = online ? session->stats() : comic_sysinfo::ClientStats{};
-        client.client = "Comic Chat (GTK " + std::to_string(gtk_get_major_version()) + "." +
+        client.client = COMIC_CHAT_PRODUCT_VERSION " (GTK " + std::to_string(gtk_get_major_version()) + "." +
                         std::to_string(gtk_get_minor_version()) + ")";
         const bool inRoom = online && !session->channel().empty();
         if (inRoom) client.people = int(engine.members().size());
@@ -1236,7 +1236,7 @@ void activate(GtkApplication* app, gpointer) {
                 ComicEngine art(g_argv0);
                 GdkTexture* logo = textureOf(art.appIcon(128));
                 gtk_show_about_dialog(gtk_application_get_active_window(GTK_APPLICATION(app)),
-                    "program-name", "Comic Chat", "version", "0.1.0", "logo", logo,
+                    "program-name", COMIC_CHAT_PRODUCT, "version", COMIC_CHAT_VERSION, "logo", logo,
                     "comments", "The comic-strip chat client, with GTK 4.\nTLS 1.3 with post-quantum key exchange when the server offers it.",
                     "license-type", GTK_LICENSE_MIT_X11, nullptr);
                 if (logo) g_object_unref(logo);

@@ -2639,7 +2639,7 @@ BEGIN
     ID_ERR_BANNEDFROMSERVER "Either you or your internet address has been banned from this server."
     ID_ERR_SECURITY         "You do not have sufficient privileges to enter room: %1."
     ID_ERR_BADUSERINFO      "This login information is incorrect."
-    ID_SIMPLE_VERSION       "Microsoft Chat 2.5 (%1)"
+    ID_SIMPLE_VERSION       "Comic Chat: Reinked %1"
     IDS_SOUND_DIR           "media"
     IDS_VERSION_PREFIX      "%1's version: %2"
     IDS_PING_MESSAGE        "%1's roundtrip delay: %2 seconds"

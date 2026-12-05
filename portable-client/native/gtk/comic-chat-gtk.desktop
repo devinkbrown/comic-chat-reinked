@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Comic Chat (GTK)
+Name=Comic Chat: Reinked (GTK)
 GenericName=IRC Chat
 Comment=Chat as comic-strip characters
 Exec=comic-chat-gtk

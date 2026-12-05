@@ -907,7 +907,7 @@ int main(int argc, char **argv) {
     });
     connectAction->trigger();
     if (!dialogConfigured || !waitFor(app, [&] {
-            return peer && received.contains("USER Guest 0 * :Comic Chat portable preview\r\n") &&
+            return peer && received.contains("USER Guest 0 * :Comic Chat: Reinked\r\n") &&
                 received.contains("NICK Guest\r\n") && received.contains("CAP LS 302\r\n");
         })) {
         std::cerr << "Connect/register did not send CAP, NICK, and USER\n";

@@ -33,6 +33,7 @@
 #include "chatview.h"
 #include "status.h"
 #include "../portable-client/sysinfo.h"
+#include "../portable-client/version.h"
 #include "actions.h"
 #include <mbstring.h>
 
@@ -3124,7 +3125,7 @@ static BOOL SlashSysInfo(CIrcProto* proto, const char* szMesg)
 	CWaitCursor wait;
 	const comic_sysinfo::Snapshot system = comic_sysinfo::collect();
 	comic_sysinfo::ClientStats client;
-	client.client = "Microsoft Comic Chat 2.5 (reinked)";
+	client.client = COMIC_CHAT_PRODUCT_VERSION " (Windows)";
 	const BOOL inRoom = proto->GetConnectionStatus() == CX_INCHANNEL;
 	client.rooms = inRoom ? 1 : 0;
 	const std::vector<std::string> lines = comic_sysinfo::format(system, &client, request.section, false);

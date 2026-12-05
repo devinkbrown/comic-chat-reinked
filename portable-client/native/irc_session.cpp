@@ -113,7 +113,7 @@ void IrcSession::connected() {
         if (events_.status) events_.status("Connected to " + options_.host + " (not encrypted); registering " + nick_ + "…");
         writeLine(caps_.begin({"multi-prefix", "server-time", "message-tags"}));
         writeLine("NICK " + nick_);
-        writeLine("USER " + nick_ + " 0 * :Comic Chat");
+        writeLine("USER " + nick_ + " 0 * :" COMIC_CHAT_PRODUCT);
         return;
     }
     std::vector<cc_armor_bytes> roots;
@@ -151,7 +151,7 @@ void IrcSession::handleTls(const char* error, const void* output) {
             events_.status((options_.insecure ? "Encrypted, certificate not checked: " : "Encrypted: ") + protection);
         writeLine(caps_.begin({"multi-prefix", "server-time", "message-tags"}));
         writeLine("NICK " + nick_);
-        writeLine("USER " + nick_ + " 0 * :Comic Chat");
+        writeLine("USER " + nick_ + " 0 * :" COMIC_CHAT_PRODUCT);
     }
     if (out.plain.size) plain(std::string_view(reinterpret_cast<const char*>(out.plain.data), out.plain.size));
     if (out.peer_closed) fail("The server closed the connection");
@@ -315,7 +315,7 @@ void IrcSession::part() {
 
 void IrcSession::quit() {
     if (closing_) return;
-    writeLine("QUIT :Comic Chat");
+    writeLine("QUIT :" COMIC_CHAT_PRODUCT);
     if (tls_ && secure_) {
         cc_armor_output out{};
         if (!cc_armor_close(tls_, &out)) writeWire(out.wire.data, out.wire.size);

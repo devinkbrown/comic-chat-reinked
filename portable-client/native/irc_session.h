@@ -15,6 +15,7 @@
 
 #include "../ircv3.h"
 #include "../sysinfo.h"
+#include "../version.h"
 
 #include <chrono>
 

@@ -38,7 +38,7 @@ static void sessionFlow() {
     session.connected();
     CHECK(sent.find("CAP LS 302\r\n") != std::string::npos);
     CHECK(sent.find("NICK Tester\r\n") != std::string::npos);
-    CHECK(sent.find("USER Tester 0 * :Comic Chat\r\n") != std::string::npos);
+    CHECK(sent.find("USER Tester 0 * :Comic Chat: Reinked\r\n") != std::string::npos);
     sent.clear();
     // Split across reads on purpose.
     session.receive(":srv CAP * LS :multi-prefix server-time\r\n:srv 433 * Tester :Nickname in use\r\n:srv 00");
@@ -66,7 +66,7 @@ static void sessionFlow() {
     CHECK(left);
     sent.clear();
     session.quit();
-    CHECK(sent == "QUIT :Comic Chat\r\n");
+    CHECK(sent == "QUIT :Comic Chat: Reinked\r\n");
     CHECK(defaultServers().size() == 2 && defaultServers()[1].host == "irc.koach.com" && defaultServers()[1].insecure);
 }
 

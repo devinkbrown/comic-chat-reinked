@@ -151,8 +151,8 @@ if(COMIC_CHAT_BUILD_QT_APP)
                 MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/macos/Info.plist.in"
                 MACOSX_BUNDLE_GUI_IDENTIFIER io.github.comic-chat.portable
                 MACOSX_BUNDLE_ICON_FILE comic-chat.icns
-                MACOSX_BUNDLE_SHORT_VERSION_STRING 0.1.0
-                MACOSX_BUNDLE_BUNDLE_VERSION 0.1.0)
+                MACOSX_BUNDLE_SHORT_VERSION_STRING 3.0.0
+                MACOSX_BUNDLE_BUNDLE_VERSION 3.0.0)
             install(TARGETS comic-chat-portable BUNDLE DESTINATION .)
         endif()
 
@@ -198,8 +198,8 @@ if(COMIC_CHAT_BUILD_QT_APP)
                 MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/macos/Info.plist.in"
                 MACOSX_BUNDLE_GUI_IDENTIFIER io.github.comic-chat.mac
                 MACOSX_BUNDLE_ICON_FILE comic-chat.icns
-                MACOSX_BUNDLE_SHORT_VERSION_STRING 0.1.0
-                MACOSX_BUNDLE_BUNDLE_VERSION 0.1.0)
+                MACOSX_BUNDLE_SHORT_VERSION_STRING 3.0.0
+                MACOSX_BUNDLE_BUNDLE_VERSION 3.0.0)
             install(TARGETS comic-chat-mac BUNDLE DESTINATION .)
         endif()
 

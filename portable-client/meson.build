@@ -1,7 +1,7 @@
 project(
   'comic-chat-portable-client',
   'cpp',
-  version: '0.1.0',
+  version: '3.0.0',
   meson_version: '>=1.8.0',
   default_options: ['cpp_std=c++26'],
 )

@@ -1,5 +1,6 @@
 #include <QApplication>
 #include "sysinfo.h"
+#include "version.h"
 #include <QPointer>
 #include <QDateTime>
 #include <QStandardPaths>
@@ -1087,10 +1088,11 @@ private:
         add(window, tr("Mi&nimize"), [this] { showMinimized(); }, QKeySequence(tr("Ctrl+M")));
 
         auto* help = bar->addMenu(tr("&Help"));
-        auto* about = add(help, tr("&About Comic Chat"), [this] {
-            QMessageBox::about(this, tr("About Comic Chat"),
-                tr("<b>Comic Chat</b><p>A portable Comic Chat client for IRC and Onyx servers, "
-                   "with the original comic art.</p><p>Built with Qt %1.</p>").arg(QString::fromLatin1(qVersion())));
+        auto* about = add(help, tr("&About %1").arg(COMIC_CHAT_PRODUCT), [this] {
+            QMessageBox::about(this, tr("About %1").arg(COMIC_CHAT_PRODUCT),
+                tr("<b>%1</b><br>Version %2<p>A portable Comic Chat client for IRC and Onyx servers, "
+                   "with the original comic art.</p><p>Built with Qt %3.</p>")
+                    .arg(COMIC_CHAT_PRODUCT, COMIC_CHAT_VERSION, QString::fromLatin1(qVersion())));
         });
         about->setMenuRole(QAction::AboutRole);
     }
@@ -1505,7 +1507,7 @@ private:
         scramFinalAck = identifyPending = false;
         sendRaw(QString::fromStdString(capabilities.begin(std::move(wanted), mechanisms)));
         sendRaw("NICK " + nickName);
-        sendRaw("USER " + nickName + " 0 * :Comic Chat portable preview");
+        sendRaw("USER " + nickName + " 0 * :" COMIC_CHAT_PRODUCT);
     }
     void failAuthentication(const QString &reason) {
         attachmentTimer.stop();
@@ -2810,7 +2812,7 @@ private:
             system.screens = int(QGuiApplication::screens().size());
         }
         comic_sysinfo::ClientStats client;
-        client.client = "Comic Chat (Qt " + std::string(qVersion()) + ")";
+        client.client = COMIC_CHAT_PRODUCT_VERSION " (Qt " + std::string(qVersion()) + ")";
         if (registered) {
             client.network = (networkName.isEmpty() ? serverName : networkName).toStdString();
             if (!useTls) client.security = "not encrypted";
@@ -3038,7 +3040,9 @@ private:
 #ifndef COMIC_CHAT_NO_MAIN
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
+    // The application name also names the settings store, so it stays.
     QApplication::setApplicationName("Comic Chat Portable Preview");
+    QApplication::setApplicationVersion(COMIC_CHAT_VERSION);
     QApplication::setOrganizationName("Microsoft Comic Chat contributors");
     ChatWindow window;
     window.show();
