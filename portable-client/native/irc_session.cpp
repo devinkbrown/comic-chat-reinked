@@ -108,6 +108,37 @@ void IrcSession::writeLine(const std::string& line) {
     writeWire(out.wire.data, out.wire.size);
 }
 
+void IrcSession::queue(const std::string& line) {
+    if (closing_ || line.empty()) return;
+    outbox_.push_back(line);
+    tick();
+}
+
+void IrcSession::tick() {
+    while (!outbox_.empty() && !closing_) {
+        const std::size_t bytes = outbox_.front().size() + 2;
+        if (options_.flood && options_.flood->sendDelay(bytes).count() > 0) return;
+        if (options_.flood) options_.flood->sent(bytes);
+        const std::string line = std::move(outbox_.front());
+        outbox_.pop_front();
+        writeLine(line);
+    }
+}
+
+bool IrcSession::flooded(comic_flood::Event event, const std::string& prefix, const std::string& text) {
+    if (!options_.flood || prefix.empty()) return false;
+    const std::string who = nickOf(prefix);
+    if (lower(who) == lower(nick_)) return false;
+    const auto bang = prefix.find('!');
+    const std::string userhost = bang == std::string::npos ? std::string() : prefix.substr(bang + 1);
+    const auto verdict = options_.flood->incoming(event, who, userhost, text);
+    if (verdict.ignoredNow && events_.status)
+        events_.status("Flood protection: ignoring " + verdict.mask + " (" + who + ") for " +
+                       std::to_string(options_.flood->settings().ignoreMinutes) + " minutes for flooding with " +
+                       verdict.reason + ". /unignore " + who + " lets them back.");
+    return verdict.drop;
+}
+
 void IrcSession::connected() {
     if (!options_.tls) {
         if (events_.status) events_.status("Connected to " + options_.host + " (not encrypted); registering " + nick_ + "…");
@@ -169,6 +200,8 @@ void IrcSession::disconnected(const std::string& reason) {
     const bool was = closing_;
     closing_ = true;
     registered_ = false;
+    outbox_.clear();
+    if (options_.flood) options_.flood->reset();
     if (!channel_.empty() && events_.left) events_.left(channel_);
     channel_.clear();
     if (!was && events_.status) events_.status(reason.empty() ? "Disconnected" : reason);
@@ -230,10 +263,12 @@ void IrcSession::handle(const ircv3::Message& m) {
         if (lower(who) == lower(nick_)) {
             channel_ = room;
             pendingNames_.clear();
+            if (options_.flood) options_.flood->reset();
             if (events_.joined) events_.joined(room);
             if (events_.status) events_.status("Joined " + room);
-        } else if (lower(room) == lower(channel_) && events_.userJoined) {
-            events_.userJoined(who);
+        } else if (lower(room) == lower(channel_)) {
+            flooded(comic_flood::Event::join, m.prefix);
+            if (events_.userJoined) events_.userJoined(who);
         }
         return;
     }
@@ -245,17 +280,20 @@ void IrcSession::handle(const ircv3::Message& m) {
             if (events_.left) events_.left(channel_);
             if (events_.status) events_.status("Left " + channel_);
             channel_.clear();
-        } else if (events_.userLeft) {
-            events_.userLeft(gone, cmd == "KICK" ? param(2) : param(1));
+        } else {
+            if (cmd == "PART") flooded(comic_flood::Event::part, m.prefix);
+            if (events_.userLeft) events_.userLeft(gone, cmd == "KICK" ? param(2) : param(1));
         }
         return;
     }
     if (cmd == "QUIT") {
+        flooded(comic_flood::Event::part, m.prefix);
         if (events_.userLeft) events_.userLeft(who, param(0));
         return;
     }
     if (cmd == "NICK") {
         if (lower(who) == lower(nick_)) nick_ = param(0);
+        else flooded(comic_flood::Event::nick, m.prefix, param(0));
         if (events_.renamed) events_.renamed(who, param(0));
         return;
     }
@@ -268,8 +306,11 @@ void IrcSession::handle(const ircv3::Message& m) {
             text = text.substr(8);
             if (!text.empty() && text.back() == '\001') text.pop_back();
         } else if (!text.empty() && text.front() == '\001') {
+            flooded(comic_flood::Event::ctcp, m.prefix, text);
             return; // other CTCP requests are not answered
         }
+        // Lines from servers and services (no user@host) are never held back.
+        if (m.prefix.find('!') != std::string::npos && flooded(comic_flood::Event::message, m.prefix, text)) return;
         if (cmd == "PRIVMSG" && !channel_.empty() && lower(target) == lower(channel_)) {
             if (events_.message) events_.message(who, text, action, false);
         } else if (events_.status) {
@@ -290,15 +331,15 @@ void IrcSession::say(const std::string& text, SpeechMode mode, const std::string
                      const std::string& announcement) {
     if (channel_.empty() || text.empty()) return;
     if (mode == SpeechMode::action) {
-        writeLine("PRIVMSG " + channel_ + " :\001ACTION " + text + "\001");
+        queue("PRIVMSG " + channel_ + " :\001ACTION " + text + "\001");
         if (events_.message) events_.message(nick_, text, true, true);
         return;
     }
     if (!announcement.empty()) {
-        writeLine("PRIVMSG " + channel_ + " :" + announcement);
+        queue("PRIVMSG " + channel_ + " :" + announcement);
         if (events_.message) events_.message(nick_, announcement, false, true);
     }
-    writeLine("PRIVMSG " + channel_ + " :" + annotation + text);
+    queue("PRIVMSG " + channel_ + " :" + annotation + text);
     if (events_.message) events_.message(nick_, annotation + text, false, true);
 }
 
@@ -315,6 +356,7 @@ void IrcSession::part() {
 
 void IrcSession::quit() {
     if (closing_) return;
+    outbox_.clear();
     writeLine("QUIT :" COMIC_CHAT_PRODUCT);
     if (tls_ && secure_) {
         cc_armor_output out{};
@@ -322,6 +364,6 @@ void IrcSession::quit() {
     }
 }
 
-void IrcSession::raw(const std::string& line) { writeLine(line); }
+void IrcSession::raw(const std::string& line) { queue(line); }
 
 } // namespace comic_native

@@ -235,6 +235,7 @@ OBJS= $(VIEW_OBJ) $(NAV_OBJ) $(PAIR_OBJ) \
 	"$(INTDIR)\classic_irc_transport.obj" \
 	"$(INTDIR)\ircv3.obj" \
 	"$(INTDIR)\sysinfo.obj" \
+	"$(INTDIR)\floodguard.obj" \
 	"$(INTDIR)\MainFrm.obj" \
 	"$(INTDIR)\memblst.obj" \
 	"$(INTDIR)\mfcbind.obj" \
@@ -371,6 +372,9 @@ icchat_i.c icchat.h : base\icchat.idl
 
 "$(INTDIR)\sysinfo.obj" : ..\portable-client\sysinfo.cpp ..\portable-client\sysinfo.h
 	$(CPP) $(CPP_PROJ) ..\portable-client\sysinfo.cpp
+
+"$(INTDIR)\floodguard.obj" : ..\portable-client\floodguard.cpp ..\portable-client\floodguard.h
+	$(CPP) $(CPP_PROJ) ..\portable-client\floodguard.cpp
 
 "$(INTDIR)\ircsock.obj" : ..\portable-client\ircv3.h
 

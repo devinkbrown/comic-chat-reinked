@@ -6,6 +6,8 @@
 
 // Created by RegisB on 02/19/98
 
+#include "../portable-client/floodguard.h"
+#include <deque>
 #include "stdafx.h"
 #include "../portable-client/ircv3.h"
 #include <atlenc.h>
@@ -435,7 +437,14 @@ static void FreePassword(char*& password) {
     }
 }
 
-CIrcSocket::CIrcSocket(void) : m_roomPolicies(std::make_unique<ircv3::ClassicRoomPolicies>()),
+struct CIrcSocket::FloodState {
+    comic_flood::Guard guard;
+    std::deque<std::string> waiting;
+};
+comic_flood::Guard& CIrcSocket::Flood() { return m_floodState->guard; }
+
+CIrcSocket::CIrcSocket(void) : m_floodState(std::make_unique<FloodState>()),
+    m_roomPolicies(std::make_unique<ircv3::ClassicRoomPolicies>()),
     m_capabilities(std::make_unique<ircv3::Capabilities>()), m_syntax(std::make_unique<ircv3::ServerSyntax>())
 {
     // Initialize SSPI related attributes
@@ -502,6 +511,9 @@ void CIrcSocket::CloseSSPI(void)
 void CIrcSocket::Reset(void)
 {
     m_network.Empty();
+    m_floodState->waiting.clear();
+    m_floodState->guard.reset();
+    if (CWnd* wnd = TimerWindow()) wnd->KillTimer(ID_FLOOD_PACE);
     m_extendedRoomFrame.clear();
     ResetDeviceReview();
     EndAccountTimer();
@@ -1127,6 +1139,78 @@ static void ShowRoomPolicyStatus() {
     }
 }
 
+static bool PacedLine(const char* line) {
+    std::string verb(line ? line : "");
+    if (!verb.empty() && verb[0] == '@') verb.erase(0, verb.find(' ') == std::string::npos ? verb.size() : verb.find(' ') + 1);
+    verb = verb.substr(0, verb.find_first_of(" \r\n"));
+    for (auto& c : verb) c = char(toupper(static_cast<unsigned char>(c)));
+    static const char* const immediate[] = {"PONG", "PING", "CAP", "AUTHENTICATE", "PASS", "USER", "QUIT",
+        "CHATHISTORY", "MARKREAD", "TAGMSG", "BATCH", "SESSION", "E2EEKEY", "E2EE", "E2EEGROUP", "MLS",
+        "ISIRCX", "IRCX", "AUTH"};
+    for (const char* name : immediate)
+        if (verb == name) return false;
+    return !verb.empty();
+}
+
+void CIrcSocket::SendPacedLines() {
+    CWnd* wnd = TimerWindow();
+    if (wnd) wnd->KillTimer(ID_FLOOD_PACE);
+    while (!m_floodState->waiting.empty()) {
+        if (m_hSocket == INVALID_SOCKET) { m_floodState->waiting.clear(); return; }
+        const size_t bytes = m_floodState->waiting.front().size();
+        const auto wait = m_floodState->guard.sendDelay(bytes);
+        if (wait.count() > 0) {
+            if (!wnd || !wnd->SetTimer(ID_FLOOD_PACE, UINT(wait.count()) + 5, nullptr)) m_floodState->waiting.clear();
+            return;
+        }
+        const std::string next = m_floodState->waiting.front();
+        m_floodState->waiting.pop_front();
+        m_floodState->guard.sent(bytes);
+        if (CClassicIrcTransport::QueueLine(next.c_str())) NoteSentLine(next.c_str());
+    }
+    if (auto* frame = DYNAMIC_DOWNCAST(CFrameWnd, AfxGetMainWnd())) frame->SetMessageText(AFX_IDS_IDLEMESSAGE);
+}
+
+// Incoming flood protection, ahead of the classic parser. Joins, leaves and
+// nick changes are only counted (the room must still track them); flooded
+// messages and CTCP requests are dropped, so a CTCP flood is never answered.
+// The Automation options page sets on/off and how many lines in how long.
+bool CIrcSocket::FloodBlocked(const char* szLine) {
+    auto& settings = m_floodState->guard.settings();
+    settings.enabled = (theApp.m_uFloodFlags & FLOOD_IGNORE) != 0;
+    if (theApp.m_uFloodCount > 1) settings.lines = theApp.m_uFloodCount;
+    if (theApp.m_uFloodInterval > 0) settings.lineSeconds = theApp.m_uFloodInterval;
+    const auto message = ircv3::parse(szLine);
+    if (!message || message->tags.count("batch") || ircv3::encrypted_room_message(*message)) return false;
+    const auto bang = message->prefix.find('!');
+    if (bang == std::string::npos) return false;  // servers and services
+    const std::string who = message->prefix.substr(0, bang);
+    if (!_stricmp(who.c_str(), GetMyNickName())) return false;
+    const auto& p = message->parameters;
+    const auto is = [&](const char* name) { return !_stricmp(message->command.c_str(), name); };
+    comic_flood::Event event;
+    std::string text;
+    if ((is("PRIVMSG") || is("NOTICE")) && p.size() >= 2) {
+        text = p.back();
+        event = !text.empty() && text[0] == '\001' && text.compare(0, 8, "\001ACTION ") != 0
+            ? comic_flood::Event::ctcp : comic_flood::Event::message;
+    } else if (is("JOIN")) event = comic_flood::Event::join;
+    else if (is("PART") || is("QUIT")) event = comic_flood::Event::part;
+    else if (is("NICK") && !p.empty()) { event = comic_flood::Event::nick; text = p[0]; }
+    else return false;
+    const auto verdict = m_floodState->guard.incoming(event, who, message->prefix.substr(bang + 1), text);
+    if (verdict.ignoredNow) {
+        CString notice;
+        notice.Format("Flood protection: ignoring %s (%s) for %d minutes for flooding with %s. /unignore %s lets them back.",
+                      verdict.mask.c_str(), who.c_str(), settings.ignoreMinutes, verdict.reason.c_str(), who.c_str());
+        CIrcPrint ircPrint;
+        ircPrint.SetFormat(PT_NOTINIT, NULL, ui::Tone::Text, 0, TRUE);
+        AddToStatus(ircPrint, notice);
+        if (auto* frame = DYNAMIC_DOWNCAST(CFrameWnd, AfxGetMainWnd())) frame->SetMessageText(notice);
+    }
+    return verdict.drop && (event == comic_flood::Event::message || event == comic_flood::Event::ctcp);
+}
+
 bool CIrcSocket::MaySendTo(const char* target) {
     if (target && m_roomPolicies->allows(target)) {
         // The lock is gone: take its notice off the status bar.
@@ -1202,6 +1286,20 @@ BOOL CIrcSocket::QueueLine(const char* line) {
         return FALSE;
     }
     if (HasQueuedOutput() && !m_roomPolicies->queued_allowed()) {FailWrite(WSAEACCES); return FALSE;}
+    // What you type is paced like the server's own flood limit: a short
+    // burst, then about a line every two seconds. Replies the client makes
+    // itself, and encrypted rooms, go at once.
+    const size_t lineBytes = strlen(line);
+    if (m_floodState->guard.settings().pace && PacedLine(line) && !m_roomPolicies->active() &&
+        (!m_floodState->waiting.empty() || m_floodState->guard.sendDelay(lineBytes).count() > 0)) {
+        if (m_floodState->waiting.size() >= 200) return FALSE;
+        m_floodState->waiting.push_back(line);
+        if (auto* frame = DYNAMIC_DOWNCAST(CFrameWnd, AfxGetMainWnd()))
+            frame->SetMessageText("Sending at a safe pace so the server does not disconnect you for flooding.");
+        if (m_floodState->waiting.size() == 1) SendPacedLines();
+        return TRUE;
+    }
+    m_floodState->guard.sent(lineBytes);
     const BOOL accepted=CClassicIrcTransport::QueueLine(line);
     if (accepted) NoteSentLine(line);
     if (!HasQueuedOutput()) m_roomPolicies->output_drained();
@@ -1971,6 +2069,7 @@ void CIrcSocket::ProcessMessage(char *szLine) {
     struct LineScope { ~LineScope() { EndCurrentLine(); } } lineScope;
     std::string locked;
     if (FilterRoomTraffic(szLine,locked)) return;
+    if (FloodBlocked(szLine)) return;
 
 	IRCPARSE	parse;
 	CIrcPrint	ircPrint;

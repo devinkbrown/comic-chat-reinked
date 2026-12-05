@@ -70,6 +70,44 @@ static void sessionFlow() {
     CHECK(defaultServers().size() == 2 && defaultServers()[1].host == "irc.koach.com" && defaultServers()[1].insecure);
 }
 
+// Flood protection in the session: a flooder is ignored and announced once,
+// others still get through, and a long paste is paced.
+static void floodFlow() {
+    std::string sent;
+    std::vector<std::string> statuses, said;
+    IrcSession::Events events;
+    events.send = [&](std::string_view bytes) { sent.append(bytes); };
+    events.status = [&](const std::string& text) { statuses.push_back(text); };
+    events.message = [&](const std::string& nick, const std::string& text, bool, bool self) {
+        if (!self) said.push_back(nick + ": " + text);
+    };
+    comic_flood::Guard guard;
+    IrcSession::Options options{"irc.example", "Tester", "#room", false, false, {}};
+    options.flood = &guard;
+    IrcSession session(options, events);
+    session.connected();
+    session.receive(":srv 001 Tester :Welcome\r\n:Tester!u@h JOIN #room\r\n");
+    std::string burst;
+    for (int i = 0; i < 12; ++i) burst += ":Spam!s@bad.example PRIVMSG #room :flood " + std::to_string(i) + "\r\n";
+    session.receive(burst + ":Bolo!b@good.example PRIVMSG #room :still here\r\n");
+    int fromSpam = 0;
+    for (const auto& line : said) fromSpam += line.rfind("Spam:", 0) == 0;
+    CHECK(fromSpam == guard.settings().lines);
+    CHECK(said.back() == "Bolo: still here");
+    int notices = 0;
+    for (const auto& line : statuses) notices += line.find("ignoring *!*@bad.example") != std::string::npos;
+    CHECK(notices == 1);
+    // A CTCP flood is never answered and gets the sender ignored.
+    session.receive(":Ctcp!c@ctcp.example PRIVMSG Tester :\001VERSION\001\r\n:Ctcp!c@ctcp.example PRIVMSG Tester :\001VERSION\001\r\n"
+                    ":Ctcp!c@ctcp.example PRIVMSG Tester :\001PING 1\001\r\n:Ctcp!c@ctcp.example PRIVMSG Tester :\001TIME\001\r\n");
+    CHECK(guard.ignored("Ctcp", "c@ctcp.example"));
+    // Pasting ten lines sends the first few at once and holds the rest.
+    sent.clear();
+    for (int i = 0; i < 10; ++i) session.say("line " + std::to_string(i), SpeechMode::say);
+    CHECK(session.queued() >= 4);
+    CHECK(sent.find("line 0") != std::string::npos && sent.find("line 9") == std::string::npos);
+}
+
 static void engineFlow(const char* argv0) {
     ComicEngine engine(argv0);
     CHECK(engine.artReady());
@@ -127,6 +165,7 @@ static void engineFlow(const char* argv0) {
 
 int main(int argc, char** argv) {
     sessionFlow();
+    floodFlow();
     engineFlow(argc > 0 ? argv[0] : nullptr);
     if (failures) return 1;
     std::puts("native core: IRC session, comic page, icons, character and pose annotation passed");

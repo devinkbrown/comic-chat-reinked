@@ -1,3 +1,4 @@
+#include "../portable-client/floodguard.h"
 #include "comic_wire.h"
 #include "stdafx.h"
 #include "chat.h"
@@ -3145,9 +3146,37 @@ static BOOL SlashSysInfo(CIrcProto* proto, const char* szMesg)
 	return TRUE;
 }
 
+// /flood [on|off|list|clear], /ignore [nick-or-mask [minutes]] and
+// /unignore nick|mask|all: flood protection's timed ignores, in the status
+// window. On and off is the Automation page's "ignore flooders" setting.
+static BOOL SlashFlood(const char* szMesg)
+{
+	const std::string text(szMesg + 1);
+	const size_t space = text.find(' ');
+	const std::string verb = text.substr(0, space);
+	if (!comic_flood::isCommand(verb))
+		return FALSE;
+	comic_flood::Guard& guard = serverConn.Flood();
+	guard.settings().enabled = (theApp.m_uFloodFlags & FLOOD_IGNORE) != 0;
+	const std::vector<std::string> lines =
+		comic_flood::command(guard, verb, space == std::string::npos ? std::string() : text.substr(space + 1));
+	if (guard.settings().enabled)
+		theApp.m_uFloodFlags |= FLOOD_IGNORE;
+	else
+		theApp.m_uFloodFlags &= ~FLOOD_IGNORE;
+	CIrcPrint ircPrint;
+	ircPrint.SetFormat(PT_NOTINIT, NULL, ui::Tone::Text, 0, TRUE);
+	for (size_t reply = 0; reply < lines.size(); ++reply)
+		AddToStatus(ircPrint, lines[reply].c_str());
+	theApp.ShowStatusWindow();
+	return TRUE;
+}
+
 BOOL CIrcProto::ProcessSlashCommand(char *szMesg, CDWordArray* prgdwFormatting, USHORT uModes, BOOL bInvokedByWhisperBox)
 {
 	if (SlashSysInfo(this, szMesg))
+		return TRUE;
+	if (SlashFlood(szMesg))
 		return TRUE;
 
 	BOOL		bForceShowStatusWindow = FALSE;
@@ -3732,27 +3761,10 @@ LPCSTR pszValue)
 
 BOOL CUserInfo::IsFlooding()
 {
-	if (!(theApp.m_uFloodFlags & FLOOD_IGNORE) || this == g_puiSelf)
-		return FALSE;
-
-	USHORT uNow = time(NULL) & 0xffff;
-	USHORT uInterval = abs(uNow - m_uIntervalStart);
-
-	if (uInterval > theApp.m_uFloodInterval)
-	{
-		m_uIntervalStart = uNow;
-		m_uMsgCount = 1;
-		return FALSE;
-	}
-	else
-	{
-		if (++m_uMsgCount < theApp.m_uFloodCount)
-			return FALSE;
-
-		// evil flooder
-		GetDefaultProto()->DoIgnoreUser(this, TRUE, TRUE);
-		return TRUE;
-	}
+	// Flood protection (portable-client/floodguard) now checks every line
+	// before it reaches a room, and its ignores are timed rather than
+	// permanent; see CIrcSocket::FloodBlocked.
+	return FALSE;
 }
 
 

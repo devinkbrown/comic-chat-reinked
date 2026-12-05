@@ -90,6 +90,22 @@ encryption, time connected, people and traffic.
 - Nothing is sent unless you type the command, and the lines never include the
   computer's name, your user name, addresses, serial numbers or file paths.
 
+### Flood protection
+
+The same flood protection in every client (`portable-client/floodguard.cpp`):
+
+- People who flood are ignored for three minutes, by host: too many lines or
+  too much text, repeated lines (colours, spacing and pose annotations don't
+  hide a repeat), the same line from several people, CTCP requests (never
+  answered), nick changes, and joining and leaving. While the room floods,
+  people who just joined are held back. The status window says who and why.
+- Your own lines are paced like the server's flood limit: a short burst, then
+  about one line every two seconds. Protocol replies go at once.
+- `/flood [on|off|list|clear]`, `/ignore [nick-or-mask [minutes]]` and
+  `/unignore nick|mask|all`. In the Windows client, the Automation options
+  page's flood setting turns it on and off and sets how many lines in how many
+  seconds; its ignores are now timed, not permanent.
+
 ### Onyx
 
 Accounts, protected (end-to-end encrypted) rooms with device review, and room

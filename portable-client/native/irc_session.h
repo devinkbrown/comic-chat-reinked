@@ -7,12 +7,14 @@
 // TLS 1.3 runs through ArmorTLS, which offers the post-quantum hybrid
 // X25519MLKEM768 key exchange and AES-256-GCM first.
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <set>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "../floodguard.h"
 #include "../ircv3.h"
 #include "../sysinfo.h"
 #include "../version.h"
@@ -46,6 +48,8 @@ public:
         bool insecure = false;
         // DER-encoded trust anchors for verified TLS.
         std::vector<std::string> roots;
+        // Flood protection, owned by the window so ignores outlast a connection.
+        comic_flood::Guard* flood = nullptr;
     };
     struct Events {
         std::function<void(std::string_view bytes)> send;          // to the socket
@@ -83,6 +87,9 @@ public:
     void part();
     void quit();
     void raw(const std::string& line);
+    // Sends lines held back by flood pacing; call it often (every 40 ms or so).
+    void tick();
+    std::size_t queued() const { return outbox_.size(); }
 
     const std::string& nick() const { return nick_; }
     const std::string& channel() const { return channel_; }
@@ -104,8 +111,12 @@ private:
     std::string protection_;
     std::uint64_t bytesIn_ = 0, bytesOut_ = 0, linesIn_ = 0, linesOut_ = 0;
     std::chrono::steady_clock::time_point registeredAt_{};
+    std::deque<std::string> outbox_;    // your own lines, paced against excess flood
 
     void writeLine(const std::string& line);
+    void queue(const std::string& line);
+    // Runs an incoming event past flood protection; true when it should be hidden.
+    bool flooded(comic_flood::Event event, const std::string& prefix, const std::string& text = {});
     void writeWire(const void* data, size_t size);
     void handleTls(const char* error, const void* output);
     void plain(std::string_view bytes);

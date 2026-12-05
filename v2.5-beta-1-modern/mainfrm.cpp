@@ -694,6 +694,9 @@ void CMainFrame::OnTimer(UINT_PTR nIDEvent)
     case ID_SASL_TIMEOUT:
         serverConn.AccountTimeout();
         break;
+    case ID_FLOOD_PACE:
+        serverConn.SendPacedLines();
+        break;
     case ID_SECOND_FACTOR:
         ConnectionTimerWindow()->KillTimer(ID_SECOND_FACTOR);
         serverConn.PromptSecondFactor();

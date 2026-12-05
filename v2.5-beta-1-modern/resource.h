@@ -493,6 +493,7 @@
 #define ID_ONYX_DEVICE_POLL             32491
 #define ID_SASL_TIMEOUT                 32490
 #define ID_SECOND_FACTOR                32492
+#define ID_FLOOD_PACE                   32493
 #define IDC_SERVER_ONYX                 1602
 #define IDC_SERVER_INSECURE             1606
 #define IDC_SERVER_CLIENT_CERT          1607

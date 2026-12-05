@@ -31,7 +31,11 @@ if host_machine.system() == 'windows'
   endforeach
 endif
 sysinfo = static_library('comic_chat_sysinfo', 'sysinfo.cpp', dependencies: sysinfo_deps, install: false)
-sysinfo_dep = declare_dependency(link_with: sysinfo, dependencies: sysinfo_deps, include_directories: include_directories('.'))
+# Flood protection, linked wherever /sysinfo is: both are client commands.
+flood = static_library('comic_chat_flood', 'floodguard.cpp', install: false)
+flood_test = executable('floodguard_test', 'tests/floodguard_test.cpp', link_with: flood)
+test('floodguard', flood_test)
+sysinfo_dep = declare_dependency(link_with: [sysinfo, flood], dependencies: sysinfo_deps, include_directories: include_directories('.'))
 sysinfo_test = executable('sysinfo_test', 'tests/sysinfo_test.cpp', dependencies: sysinfo_dep)
 test('sysinfo', sysinfo_test)
 

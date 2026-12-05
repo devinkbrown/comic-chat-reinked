@@ -63,6 +63,7 @@ The full list is in the [3.0 release notes](docs/RELEASE-NOTES.md). In short:
 - **Your comic, your way.** Light and dark themes, four balloon styles (Classic, Rounded, Square, Soft), and **Panels per Row**: automatic, or 1 to 6 panels across, with Small, Classic or Large panels.
 - **Onyx.** Accounts, protected (end-to-end encrypted) rooms, device review and room voice and video calls.
 - **`/sysinfo`.** Share your system and client statistics in a room, like mIRC's moo.dll. See [below](#sysinfo).
+- **Flood protection.** People who flood the room are ignored for a few minutes, and what you send is paced so the server never drops you for flooding. See [below](#flood-protection).
 - **Older code removed.** The untouched 1996–1998 source snapshots are gone from the tree; see [History](#history).
 
 ### /sysinfo
@@ -73,6 +74,27 @@ disk, graphics, screen, network traffic, uptime and client statistics.
 `client`) says one part, **/uptime** is short for `/sysinfo uptime`, and **-l**
 shows the lines only to you. Nothing is sent unless you type the command, and it
 never includes the computer's name, your user name, addresses or serial numbers.
+
+### Flood protection
+
+Every client watches for flooding and quietly ignores the flooder for three
+minutes, by host, so their other nicknames are ignored too: too many lines or
+too much text, the same line over and over (colours and poses don't hide it),
+the same line from several people at once, CTCP requests (which are then never
+answered), nick changes, and joining and leaving. While the whole room is
+flooded, people who joined in the last minute are held back. A line in the
+status window says who was ignored and why.
+
+What you send is paced the way servers count it: a short burst goes at once,
+then about one line every two seconds, so a long paste never gets you
+disconnected for excess flood.
+
+- **/flood** shows the settings; **/flood off** and **/flood on** turn it off
+  and on (remembered); **/flood list** shows who is ignored; **/flood clear**
+  lifts every ignore.
+- **/ignore nick** (or a mask such as `*!*@host`) **[minutes]** ignores someone
+  yourself; with no minutes, until you **/unignore** them. **/ignore** alone lists them.
+- **/unignore nick**, a mask, or **all** lets them back.
 
 ## How Comic Chat works
 
@@ -166,7 +188,7 @@ releases.
 | Folder | What it holds |
 |---|---|
 | [`v2.5-beta-1-modern/`](v2.5-beta-1-modern/) | The Windows client: the 2.5 MFC source, modernized, with its tests, help, remastered art (`assets/remastered/`) and the original 1996–1998 art it was remastered from (`assets/original/`). |
-| [`portable-client/`](portable-client/) | The Qt client, the native Mac and GTK apps, their shared core (`native/`), `/sysinfo` (`sysinfo.cpp`) and the version (`version.h`). |
+| [`portable-client/`](portable-client/) | The Qt client, the native Mac and GTK apps, their shared core (`native/`), `/sysinfo` (`sysinfo.cpp`), flood protection (`floodguard.cpp`) and the version (`version.h`). |
 | [`v1.0-pre-modern/`](v1.0-pre-modern/) | The classic 1.0 client, building with current tools. |
 | [`armortls/`](armortls/) | ArmorTLS, the TLS 1.3 adapter built from the Onyx TLS code, with its own license. |
 | [`artifacts/`](artifacts/) | Headers and libraries the Windows builds link against, and Microsoft's companion material: the Comic Chat SDK, JChat, Betty Bot and design notes. |

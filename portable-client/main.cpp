@@ -1,5 +1,7 @@
 #include <QApplication>
 #include "sysinfo.h"
+#include "floodguard.h"
+#include <deque>
 #include "version.h"
 #include <QPointer>
 #include <QDateTime>
@@ -881,6 +883,8 @@ private:
         historyAction->setEnabled(false);
         connect(historyAction, &QAction::triggered, this, [this] { requestHistory(); });
         historyTimer.setSingleShot(true);
+        paceTimer.setSingleShot(true);
+        connect(&paceTimer, &QTimer::timeout, this, [this] { drainPaced(); });
         connect(&historyTimer, &QTimer::timeout, this, [this] {
             history.expire();
             updateHistoryAction();
@@ -1463,6 +1467,10 @@ private:
         setComposerEnabled(false);
         statBytesIn = statBytesOut = statLinesIn = statLinesOut = 0;
         connectedClock.invalidate();
+        flood.reset();
+        flood.settings().enabled = QSettings().value("chat/floodProtection", true).toBool();
+        pacedLines.clear();
+        paceTimer.stop();
         if (!socket) {
             socket = new QTcpSocket(this);
             socket->setReadBufferSize(128 * 1024);
@@ -1882,11 +1890,78 @@ private:
             roomContent=command=="PRIVMSG" || command=="NOTICE" || command=="DATA" || command=="WHISPER";
             if (roomContent && !maySendTo(word())) return false;
         }
+        if (pacedCommand(bytes) && flood.settings().pace &&
+            (!pacedLines.empty() || flood.sendDelay(std::size_t(bytes.size()) + 2).count() > 0)) {
+            if (pacedLines.size() >= 200) { statusBar()->showMessage(tr("Too many lines are waiting to be sent")); return false; }
+            pacedLines.push_back(bytes);
+            statusBar()->showMessage(tr("Sending at a safe pace so the server does not disconnect you for flooding (%1 waiting)")
+                                         .arg(pacedLines.size()));
+            if (!paceTimer.isActive()) drainPaced();
+            return true;
+        }
+        flood.sent(std::size_t(bytes.size()) + 2);
         if (!socket->bytesToWrite()) queuedRoom.clear();
         const bool sent=writeIrc(bytes + "\r\n");
         if (sent) ++statLinesOut;
         if (sent && roomContent && socket->bytesToWrite()) queuedRoom=currentChannel;
         return sent;
+    }
+    // Protocol replies and the client's own bookkeeping go at once; what you
+    // type (messages, joins, nick changes, /quote) is paced like the server's
+    // own flood limit, about one line every two seconds after a short burst.
+    static bool pacedCommand(const QByteArray& bytes) {
+        QByteArray verb = bytes;
+        if (verb.startsWith('@')) verb = verb.mid(verb.indexOf(' ') + 1);
+        verb = verb.left(verb.indexOf(' ')).toUpper();
+        static const QList<QByteArray> immediate{"PONG", "PING", "CAP", "AUTHENTICATE", "PASS", "USER", "QUIT",
+            "CHATHISTORY", "MARKREAD", "TAGMSG", "BATCH", "SESSION", "E2EEKEY", "E2EE", "MLS"};
+        return !immediate.contains(verb);
+    }
+    void drainPaced() {
+        while (!pacedLines.empty()) {
+            const std::size_t bytes = std::size_t(pacedLines.front().size()) + 2;
+            const auto wait = flood.sendDelay(bytes);
+            if (wait.count() > 0) { paceTimer.start(int(wait.count()) + 5); return; }
+            if (!socket || closing || socket->state() != QAbstractSocket::ConnectedState) { pacedLines.clear(); return; }
+            const QByteArray line = pacedLines.front();
+            pacedLines.pop_front();
+            flood.sent(bytes);
+            if (writeIrc(line + "\r\n")) ++statLinesOut;
+        }
+        statusBar()->clearMessage();
+    }
+    // Incoming flood protection. Joins, parts and nick changes are counted
+    // (the room still tracks them); flooded messages and CTCP are dropped.
+    bool floodBlocked(const ircv3::Message& message) {
+        const auto bang = message.prefix.find('!');
+        if (bang == std::string::npos || ircv3::encrypted_room_message(message)) return false;
+        const std::string who = message.prefix.substr(0, bang);
+        if (QString::fromStdString(who).compare(nickName, Qt::CaseInsensitive) == 0) return false;
+        const std::string userhost = message.prefix.substr(bang + 1);
+        const auto& verb = message.command;
+        comic_flood::Event event;
+        std::string text;
+        if ((verb == "PRIVMSG" || verb == "NOTICE") && message.parameters.size() >= 2) {
+            text = message.parameters.back();
+            event = text.starts_with('\001') && !text.starts_with("\001ACTION ") ? comic_flood::Event::ctcp
+                                                                                    : comic_flood::Event::message;
+        } else if (verb == "JOIN") event = comic_flood::Event::join;
+        else if (verb == "PART" || verb == "QUIT") event = comic_flood::Event::part;
+        else if (verb == "NICK" && !message.parameters.empty()) { event = comic_flood::Event::nick; text = message.parameters[0]; }
+        else return false;
+        const auto verdict = flood.incoming(event, who, userhost, text);
+        if (verdict.ignoredNow)
+            serverReply(tr("Flood protection: ignoring %1 (%2) for %3 minutes for flooding with %4. /unignore %2 lets them back.")
+                            .arg(QString::fromStdString(verdict.mask), QString::fromStdString(who))
+                            .arg(flood.settings().ignoreMinutes).arg(QString::fromStdString(verdict.reason)));
+        return verdict.drop && (event == comic_flood::Event::message || event == comic_flood::Event::ctcp);
+    }
+    bool floodCommand(const QString& name, const QString& rest) {
+        for (const auto& reply : comic_flood::command(flood, name.toStdString(), rest.toStdString()))
+            serverReply(QString::fromStdString(reply));
+        QSettings().setValue("chat/floodProtection", flood.settings().enabled);
+        input->clear();
+        return true;
     }
     bool queueArmor(const ArmorSession::Result &result) {
         if (result.error.isEmpty()) return queueWire(result.wire);
@@ -2275,6 +2350,7 @@ private:
             using SessionKind = ircv3::Session::Change::Kind;
             const auto change = session.receive(message);
             const auto who = QString::fromStdString(change.who);
+            if (floodBlocked(message)) continue;
             if (command == "PING") {
                 if (!message.parameters.empty()) sendRaw("PONG :" + parameter(message.parameters.size() - 1));
             } else if (command == "001" && !registered) {
@@ -2397,6 +2473,7 @@ private:
                     statusBar()->showMessage("Joined " + currentChannel + " on " + serverName);
                     if (changed) {
                         retireCall();
+                        flood.reset(); pacedLines.clear(); paceTimer.stop();
                         clearProtectedDraft();roomPolicy.select(channel.toStdString());
                         if(protectedRoom)protectedRoom->select(channel.toUtf8());clearPrivateTranscript();
                         if (const auto reply=roomPolicy.query()) sendRaw(QString::fromStdString(*reply));
@@ -2444,6 +2521,7 @@ private:
                     textView->event(TextTranscript::Kind::leave, who, parameter(1), currentChannel);
                 if (change.kind == SessionKind::left) {
                     retireCall();
+                    pacedLines.clear(); paceTimer.stop();
                     joined = false;
                     currentChannel.clear(); updateTabs();
                     if(protectedRoom)protectedRoom->select({});clearPrivateTranscript();clearProtectedDraft();
@@ -2779,11 +2857,14 @@ private:
         }
         if (name.isEmpty() || name == "help") {
             serverReply(tr("Commands: /msg, /notice, /join, /part, /nick, /topic, /away, /back, /whois, /invite, "
-                           "/kick, /mode, /memo, /quote, /sysinfo, /uptime. Other commands go to the server as typed."));
+                           "/kick, /mode, /memo, /quote, /sysinfo, /uptime, /flood, /ignore, /unignore. "
+                           "Other commands go to the server as typed."));
             input->clear();
             return true;
         }
         if (comic_sysinfo::isCommand(name.toStdString())) return systemInfo(name, rest);
+        // /flood [on|off|list|clear], /ignore [nick-or-mask [minutes]], /unignore nick|mask|all
+        if (comic_flood::isCommand(name.toStdString())) return floodCommand(name, rest);
         if (!registered || closing || attachmentMode == AttachmentMode::resume) {
             statusBar()->showMessage(tr("Connect before using /%1").arg(name));
             return true;
@@ -3090,6 +3171,9 @@ private:
     QDateTime latestRoomTime, pendingReadTime;
     QTimer historyTimer;
     QTimer attachmentTimer;
+    comic_flood::Guard flood;          // flood protection; ignores outlast a connection
+    std::deque<QByteArray> pacedLines; // typed lines waiting for the send allowance
+    QTimer paceTimer;
     AttachmentMode attachmentMode = AttachmentMode::none;
     QByteArray attachmentToken, savedAccount;
     std::string registrationServer, savedServer;

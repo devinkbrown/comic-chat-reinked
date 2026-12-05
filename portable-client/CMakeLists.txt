@@ -14,6 +14,10 @@ target_include_directories(comic_chat_sysinfo PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
 if(WIN32)
     target_link_libraries(comic_chat_sysinfo PUBLIC iphlpapi advapi32 user32)
 endif()
+# Flood protection, linked wherever /sysinfo is: both are client commands.
+add_library(comic_chat_flood STATIC floodguard.cpp)
+target_include_directories(comic_chat_flood PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(comic_chat_sysinfo PUBLIC comic_chat_flood)
 
 add_library(comic_chat_woodring STATIC woodring.cpp
     ../v2.5-beta-1-modern/spline.cpp ../v2.5-beta-1-modern/splinutl.cpp ../v2.5-beta-1-modern/vector2d.cpp)
@@ -235,6 +239,9 @@ if(BUILD_TESTING)
     add_executable(sysinfo_test tests/sysinfo_test.cpp)
     target_link_libraries(sysinfo_test PRIVATE comic_chat_sysinfo)
     add_test(NAME sysinfo COMMAND sysinfo_test)
+    add_executable(floodguard_test tests/floodguard_test.cpp)
+    target_link_libraries(floodguard_test PRIVATE comic_chat_flood)
+    add_test(NAME floodguard COMMAND floodguard_test)
     if(TARGET comic_chat_textpose)
         add_executable(classic_pose_test tests/classic_pose_test.cpp)
         target_link_libraries(classic_pose_test PRIVATE comic_chat_textpose)

@@ -46,6 +46,14 @@ Like mIRC's old moo.dll, **/sysinfo** says your system and client statistics in 
 
 Nothing is sent unless you type the command, and the lines never include the computer's name, your user name, IP or hardware addresses, serial numbers or file paths.
 
+## Flood protection
+
+`floodguard.cpp` is shared by the Windows, Qt, GTK and Mac clients. Incoming, it ignores a flooder's host for three minutes and says so once in the status window: more than 7 lines or 1600 bytes in 6 seconds, the same line 3 times in 20 seconds (after stripping colours, spacing and the pose annotation), the same line of 8 or more characters from 4 people in 20 seconds, 3 CTCP requests in 15 seconds, 3 nick changes in 30 seconds, or 4 joins and leaves in a minute. When the room gets more than 30 lines in 6 seconds, people who joined in the last minute are held back. Ignored people's messages and CTCP requests are dropped; their joins, leaves and nick changes still update the room.
+
+Outgoing, lines are paced like the server's own penalty clock (2 seconds plus a little per byte, with 10 seconds of allowance), so a paste goes out a few lines at once and then about one line every two seconds. Protocol lines (PONG, CAP, history requests, typing) are never held.
+
+**/flood** [on | off | list | clear], **/ignore** [nick or mask [minutes]] and **/unignore** nick, mask or all work in every client. The on/off choice is remembered.
+
 ## Native interfaces: macOS (AppKit) and GTK 4
 
 Two more front ends use each platform's own toolkit for every window, menu and dialog, and share one core with the Qt client: the IRC session (`native/irc_session.cpp`, ArmorTLS with post-quantum key exchange) and the comic engine (`native/comic_engine.cpp`), which runs the same page, balloon and pose code off screen and hands each window a finished picture. Both follow the original layout: icon toolbar with the remastered glyphs, **Status** and room tabs, comic or plain-text transcript with the composer and **Send**, **Think**, **Whisper** and **Action** buttons, member list with character icons, your character and the emotion wheel. Both have the Connect dialog with saved servers, **New Connection** for another server in its own window, **Favorites**, **Chat Bubbles**, **Panels per Row**, **Theme**, character and backdrop choice, and the TLS status (*TLS verified · post-quantum*).

@@ -443,6 +443,7 @@ public:
 };
 
 
+namespace comic_flood { class Guard; }
 struct cc_native_review;
 class CIrcSocket : public CClassicIrcTransport {
 public:
@@ -471,6 +472,11 @@ public:
     CWnd* TimerWindow() override;
     // ISUPPORT NETWORK=, empty until the server says.
     const CString& NetworkName() const { return m_network; }
+    // Flood protection: timed ignores of people who flood, and pacing of
+    // what you send so the server never drops you for excess flood.
+    comic_flood::Guard& Flood();
+    bool FloodBlocked(const char* line);
+    void SendPacedLines();
 	~CIrcSocket(void) override;
 
 	HRESULT			HrInitAlloc(SHORT nMaxIOBuff);
@@ -538,6 +544,8 @@ protected:
     std::unique_ptr<ircv3::ServerSyntax> m_syntax;
     std::string m_extendedRoomFrame;
     CString m_network;
+    struct FloodState;                   // in ircsock.cpp: the guard and the lines waiting
+    std::unique_ptr<FloodState> m_floodState;
     int GroupOperation(UINT generation, int operation, const char* room, const char* wire, size_t length);
     bool m_groupQueued = false;
     cc_native_review* m_nativeReview = nullptr;

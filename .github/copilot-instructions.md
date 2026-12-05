@@ -21,8 +21,9 @@ remasters in `v2.5-beta-1-modern/assets/remastered/`.
 
 Shared portable code: `portable-client/native/irc_session.*` (IRC session used
 by the Mac and GTK apps), `portable-client/native/comic_engine.*` (off-screen
-comic page), `portable-client/sysinfo.*` (`/sysinfo`, also compiled into
-`CChat.exe`) and `portable-client/version.h` (product name, version and the
+comic page), `portable-client/sysinfo.*` (`/sysinfo`) and
+`portable-client/floodguard.*` (flood protection), both also compiled into
+`CChat.exe`, and `portable-client/version.h` (product name, version and the
 About-box dedication).
 
 ## Build System

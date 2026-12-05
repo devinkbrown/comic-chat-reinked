@@ -239,6 +239,23 @@ regression test are described in [DPI awareness](../docs/dpi-awareness.md).
   and tinted with the theme's accent colour). High-contrast mode always uses
   Classic.
 
+## Flood protection
+
+Every line from the server goes through the flood guard shared with the other
+clients (`../portable-client/floodguard.cpp`) before it reaches a room. People
+who flood with lines, repeated text, CTCP requests, nick changes or joining and
+leaving are ignored by host for three minutes, and the status window says so;
+their CTCP requests are not answered. The Automation options page's "ignore
+flooders" setting turns it on and off and sets how many lines in how many
+seconds; the old permanent automatic ignore is gone.
+
+What you type is paced like the server's flood limit, a short burst and then
+about a line every two seconds, so a paste never gets you disconnected.
+Encrypted Onyx rooms are not paced.
+
+**/flood** [on | off | list | clear], **/ignore** [nick or mask [minutes]] and
+**/unignore** nick, mask or all work as in the other clients.
+
 ## System information: /sysinfo
 
 Like mIRC's moo.dll, **/sysinfo** says your system and client statistics in the

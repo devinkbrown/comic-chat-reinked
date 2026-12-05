@@ -157,6 +157,7 @@ public:
         }), this);
         addActions();
         engine.setBubbleStyle(std::atoi(configString("view", "bubbles", "0").c_str()));
+        flood.settings().enabled = configString("chat", "flood-protection", "on") != "off";
         engine.setPanelSize(std::atoi(configString("view", "panel-size", "1").c_str()));
         engine.setPanelColumns(std::atoi(configString("view", "panel-columns", "0").c_str()));
         engine.setDark(darkTheme());
@@ -223,6 +224,7 @@ private:
 
     // Connection.
     std::unique_ptr<IrcSession> session;
+    comic_flood::Guard flood;     // flood protection; ignores outlast a connection
     GSocketClient* client = nullptr;
     GSocketConnection* connection = nullptr;
     GCancellable* cancel = nullptr;
@@ -465,6 +467,7 @@ private:
     // --- page
     void idle() {
         engine.pump();
+        if (session) session->tick();
         const int width = gtk_widget_get_width(pageScroll);
         const int height = gtk_widget_get_height(pageScroll);
         if (width > 0 && (width != pageWidth || height != pageHeightSeen)) {
@@ -530,6 +533,14 @@ private:
             const std::string verb = text.substr(1, space == std::string::npos ? std::string::npos : space - 1);
             if (comic_sysinfo::isCommand(verb)) {
                 systemInfo(verb, space == std::string::npos ? std::string() : text.substr(space + 1));
+                gtk_editable_set_text(GTK_EDITABLE(input), "");
+                return;
+            }
+            // /flood [on|off|list|clear], /ignore [nick [minutes]], /unignore nick|all
+            if (comic_flood::isCommand(verb)) {
+                for (const auto& line : comic_flood::command(flood, verb, space == std::string::npos ? std::string() : text.substr(space + 1)))
+                    appendStatus(line);
+                setConfigString("chat", "flood-protection", flood.settings().enabled ? "on" : "off");
                 gtk_editable_set_text(GTK_EDITABLE(input), "");
                 return;
             }
@@ -846,6 +857,7 @@ void ChatWindow::connectTo(const SavedServer& target, const std::string& nick) {
     server = target;
     IrcSession::Options options{target.host, nick, target.channel, target.tls, target.tls && target.insecure,
                                 target.tls ? trustRoots() : std::vector<std::string>{}};
+    options.flood = &flood;
     session = std::make_unique<IrcSession>(options, sessionEvents());
     updateTitle();
     appendStatus("Connecting to " + target.host + ":" + std::to_string(target.port) + (target.tls ? " (TLS)" : " (not encrypted)") + "…");

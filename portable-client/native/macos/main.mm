@@ -351,6 +351,7 @@ static NSTextField* SectionLabel(NSString* text) {
 @implementation CCChatWindow {
     std::unique_ptr<ComicEngine> _engine;
     std::unique_ptr<IrcSession> _session;
+    comic_flood::Guard _flood;    // flood protection; ignores outlast a connection
     nw_connection_t _connection;
     SavedServer _server;
     NSSplitViewController* _split;
@@ -827,6 +828,7 @@ static NSString* const kToolItems[][3] = {
 // --- page
 - (void)idle:(NSTimer*)timer {
     _engine->pump();
+    if (_session) _session->tick();
     const bool dark = DarkAppearance();
     if (dark != _dark) { _dark = dark; _engine->setDark(dark); _pageDirty = true; [self refreshPreview]; }
     const NSSize visible = _pageScroll.contentSize;
@@ -881,6 +883,14 @@ static NSString* const kToolItems[][3] = {
         const std::string verb = text.substr(1, space == std::string::npos ? std::string::npos : space - 1);
         if (comic_sysinfo::isCommand(verb)) {
             [self systemInfo:verb arguments:space == std::string::npos ? std::string() : text.substr(space + 1)];
+            _input.stringValue = @"";
+            return;
+        }
+        // /flood [on|off|list|clear], /ignore [nick [minutes]], /unignore nick|all
+        if (comic_flood::isCommand(verb)) {
+            for (const auto& line : comic_flood::command(_flood, verb, space == std::string::npos ? std::string() : text.substr(space + 1)))
+                [self appendStatus:NS(line)];
+            [Defaults() setBool:!_flood.settings().enabled forKey:@"floodProtectionOff"];
             _input.stringValue = @"";
             return;
         }
@@ -1072,6 +1082,8 @@ static NSString* const kToolItems[][3] = {
     _server = target;
     IrcSession::Options options{target.host, nick, target.channel, target.tls, target.tls && target.insecure,
                                 target.tls ? TrustRoots() : std::vector<std::string>{}};
+    _flood.settings().enabled = ![Defaults() boolForKey:@"floodProtectionOff"];
+    options.flood = &_flood;
     _session = std::make_unique<IrcSession>(options, [self events]);
     [self updateTitle];
     [self appendStatus:[NSString stringWithFormat:@"Connecting to %@:%d %@…", NS(target.host), target.port,
