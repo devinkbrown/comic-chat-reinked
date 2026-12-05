@@ -85,6 +85,19 @@ static void engineFlow(const char* argv0) {
     CHECK(inked > page.pixels.size() / 10);
     const Image icon = engine.memberIcon("Bolo", 40, 2);
     CHECK(icon.width == 80 && icon.height == 80);
+    // Heads come from the remastered (colour) art, not the gray 1996 icons.
+    size_t coloured = 0;
+    for (auto pixel : icon.pixels) {
+        const int r = (pixel >> 16) & 0xff, g = (pixel >> 8) & 0xff, b = pixel & 0xff;
+        coloured += (pixel >> 24) > 200 && (std::abs(r - g) > 12 || std::abs(g - b) > 12);
+    }
+    CHECK(coloured > 200);
+    if (const char* dir = std::getenv("COMIC_TEST_SHOT_DIR")) {
+        if (FILE* out = std::fopen((std::string(dir) + "/bolo-icon.raw").c_str(), "wb")) {
+            std::fwrite(icon.pixels.data(), 4, icon.pixels.size(), out);
+            std::fclose(out);
+        }
+    }
     const Image glyph = engine.icon("glyphs/happy", 24, 1);
     CHECK(glyph.width == 24 && !glyph.empty());
     const Image app = engine.appIcon(64);

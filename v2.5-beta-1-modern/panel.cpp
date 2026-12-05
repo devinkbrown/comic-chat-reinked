@@ -1223,7 +1223,11 @@ void CUnitPanelPage::AddStars(CUnitPanel *panel, int topY) {
 	{
 		((CStarLabel*) sLabels[i])->m_format |= FT_LEFT_JUSTIFY;
 		CBodyUnary *b = new CBodyUnary(((CAvatarX*) stars[i])->m_avatarID);
-		b->m_bodyID = ((CAvatarX*) stars[i])->m_icon;
+		// The remastered neutral face when the character has one, as in
+		// the member list; otherwise the original cast icon.
+		USHORT ColorPortraitPoseID(CAvatarX* avatar);
+		const USHORT portrait = ColorPortraitPoseID((CAvatarX*) stars[i]);
+		b->m_bodyID = portrait ? portrait : ((CAvatarX*) stars[i])->m_icon;
 		int vertOffset = 
 			b->SetBBox(iconOffset, topY+iconVdisp, iconOffset+ICONSIZE, topY+ICONSIZE+iconVdisp);
 		panel->m_elements.AddTail(b);

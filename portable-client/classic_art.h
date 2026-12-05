@@ -48,5 +48,9 @@ public:
 private:
     std::map<QString,ArtPack> packs_;
     QCache<QString,QImage> images_{64 * 1024};
+    std::map<QString,QImage> portraits_;
     const QImage* image(const QString& name);
+    // The remastered neutral face, cut out on transparency, or null when the
+    // character has only original art.
+    const QImage* portrait(const QString& avatar, const ArtPack& pack);
 };

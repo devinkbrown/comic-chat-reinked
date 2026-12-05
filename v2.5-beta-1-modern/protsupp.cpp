@@ -628,6 +628,17 @@ static CPose* ColorPortraitPose(CAvatarX* avatar)
     return head && DibHasColor(head->GetDrawing()) ? head : NULL;
 }
 
+// The pose ID of that remastered neutral face, for the title panel's cast,
+// or 0 when the character has none (the original icon is used then).
+USHORT ColorPortraitPoseID(CAvatarX* avatar)
+{
+    if (!ColorPortraitPose(avatar)) return 0;
+    CAvatarComplex* complex = dynamic_cast<CAvatarComplex*>(avatar);
+    for (int i = 0; i < complex->nFaces; ++i)
+        if (complex->fRec[i].emotion == EM_NEUTRAL && complex->fRec[i].intensity == 0.0) return complex->fRec[i].poseID;
+    return complex->fRec[0].poseID;
+}
+
 // A 32-bit top-down DIB section for portrait rendering.
 static HBITMAP CreatePortraitSection(int width, int height, DWORD** bits)
 {

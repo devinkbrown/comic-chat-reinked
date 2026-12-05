@@ -170,9 +170,63 @@ const QImage* ClassicArt::image(const QString& name) {
     return images_.object(name);
 }
 
+const QImage* ClassicArt::portrait(const QString& avatar, const ArtPack& pack) {
+    if (auto it = portraits_.find(avatar); it != portraits_.end()) return it->second.isNull() ? nullptr : &it->second;
+    QImage& out = portraits_[avatar];
+    const int index = neutral(pack.faces, -1);
+    if (index < 0) return nullptr;
+    const ArtPose& face = pack.faces[index];
+    const bool detail = !face.drawingHD.isEmpty();
+    const QImage* drawing = image(detail ? face.drawingHD : face.drawing);
+    if (!drawing) return nullptr;
+    // Remastered faces are in colour; the original 1996 faces are gray.
+    bool colour = false;
+    for (int y = 0; y < drawing->height() && !colour; ++y) {
+        const auto* line = reinterpret_cast<const QRgb*>(drawing->constScanLine(y));
+        for (int x = 0; x < drawing->width(); ++x)
+            if (qRed(line[x]) != qGreen(line[x]) || qGreen(line[x]) != qBlue(line[x])) { colour = true; break; }
+    }
+    if (!colour) return nullptr;
+    // Black in the mask or nimbus plane marks the face and its white outline.
+    auto plane = [&](const QString& hd, const QString& base) -> QImage {
+        const QImage* source = image(detail && !hd.isEmpty() ? hd : base);
+        return source ? source->scaled(drawing->size()) : QImage();
+    };
+    const QImage mask = plane(face.maskHD, face.mask), aura = plane(face.auraHD, face.aura);
+    QImage cut(drawing->size(), QImage::Format_ARGB32);
+    QRect inked;
+    for (int y = 0; y < drawing->height(); ++y) {
+        const auto* line = reinterpret_cast<const QRgb*>(drawing->constScanLine(y));
+        const auto* m = mask.isNull() ? nullptr : reinterpret_cast<const QRgb*>(mask.constScanLine(y));
+        const auto* a = aura.isNull() ? nullptr : reinterpret_cast<const QRgb*>(aura.constScanLine(y));
+        auto* target = reinterpret_cast<QRgb*>(cut.scanLine(y));
+        for (int x = 0; x < drawing->width(); ++x) {
+            const bool inside = (m && qGray(m[x]) < 128) || (a && qGray(a[x]) < 128) ||
+                                (!m && !a && qGray(line[x]) < 250);
+            target[x] = inside ? (line[x] | 0xff000000u) : 0;
+            if (inside) inked |= QRect(x, y, 1, 1);
+        }
+    }
+    if (inked.isEmpty()) return nullptr;
+    out = cut.copy(inked);
+    return &out;
+}
+
 void ClassicArt::drawIcon(QPainter& painter,const QString& avatar,QRectF bounds) {
     const auto* pack=avatarPack(avatar);
     if (!pack) return;
+    if (const auto* face=portrait(avatar,*pack)) {
+        // The remastered head, centred with its proportions and a thin margin.
+        const qreal inset=bounds.width()/20;
+        const QRectF box=bounds.adjusted(inset,inset,-inset,-inset);
+        const QSizeF size=QSizeF(face->size()).scaled(box.size(),Qt::KeepAspectRatio);
+        painter.save();
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+        painter.drawImage(QRectF(box.center()-QPointF(size.width()/2,size.height()/2),size),*face);
+        painter.restore();
+        return;
+    }
     if (const auto* icon=image(pack->icon)) {
         const auto size=icon->size().scaled(bounds.size().toSize(),Qt::KeepAspectRatio);
         painter.drawImage(QRectF(bounds.center()-QPointF(size.width()/2.,size.height()/2.),size),*icon);
