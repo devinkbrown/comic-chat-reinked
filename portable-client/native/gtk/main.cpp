@@ -1104,6 +1104,7 @@ void showAbout(GtkWindow* parent) {
     gtk_box_append(GTK_BOX(bottom), picture(art.icon("butterfly", 72, 2), 72));
     GtkWidget* dedication = label("<i>" COMIC_CHAT_DEDICATION "</i>", true);
     gtk_widget_set_valign(dedication, GTK_ALIGN_CENTER);
+    gtk_widget_set_hexpand(dedication, TRUE);
     gtk_box_append(GTK_BOX(bottom), dedication);
 
     GtkWidget* ok = gtk_button_new_with_label("OK");
