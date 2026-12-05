@@ -1146,10 +1146,26 @@ static bool PacedLine(const char* line) {
     for (auto& c : verb) c = char(toupper(static_cast<unsigned char>(c)));
     static const char* const immediate[] = {"PONG", "PING", "CAP", "AUTHENTICATE", "PASS", "USER", "QUIT",
         "CHATHISTORY", "MARKREAD", "TAGMSG", "BATCH", "SESSION", "E2EEKEY", "E2EE", "E2EEGROUP", "MLS",
-        "ISIRCX", "IRCX", "AUTH"};
+        "ISIRCX", "IRCX", "AUTH", "PROP"};
     for (const char* name : immediate)
         if (verb == name) return false;
     return !verb.empty();
+}
+
+// What the client sends for you is paced like the server's own flood limit:
+// a short burst, then about a line every two seconds. Protocol replies, and
+// encrypted rooms, go at once. Lines that wait are checked again when sent.
+BOOL CIrcSocket::QueuePacedLine(const char* line) {
+    if (!line) return FALSE;
+    if (!m_floodState->guard.settings().pace || !PacedLine(line) || m_roomPolicies->active() ||
+        (m_floodState->waiting.empty() && m_floodState->guard.sendDelay(strlen(line)).count() == 0))
+        return QueueLine(line);
+    if (m_floodState->waiting.size() >= 200) return FALSE;
+    m_floodState->waiting.push_back(line);
+    if (auto* frame = DYNAMIC_DOWNCAST(CFrameWnd, AfxGetMainWnd()))
+        frame->SetMessageText("Sending at a safe pace so the server does not disconnect you for flooding.");
+    if (m_floodState->waiting.size() == 1) SendPacedLines();
+    return TRUE;
 }
 
 void CIrcSocket::SendPacedLines() {
@@ -1165,10 +1181,8 @@ void CIrcSocket::SendPacedLines() {
         }
         const std::string next = m_floodState->waiting.front();
         m_floodState->waiting.pop_front();
-        m_floodState->guard.sent(bytes);
-        if (CClassicIrcTransport::QueueLine(next.c_str())) NoteSentLine(next.c_str());
+        QueueLine(next.c_str());
     }
-    if (auto* frame = DYNAMIC_DOWNCAST(CFrameWnd, AfxGetMainWnd())) frame->SetMessageText(AFX_IDS_IDLEMESSAGE);
 }
 
 // Incoming flood protection, ahead of the classic parser. Joins, leaves and
@@ -1286,20 +1300,7 @@ BOOL CIrcSocket::QueueLine(const char* line) {
         return FALSE;
     }
     if (HasQueuedOutput() && !m_roomPolicies->queued_allowed()) {FailWrite(WSAEACCES); return FALSE;}
-    // What you type is paced like the server's own flood limit: a short
-    // burst, then about a line every two seconds. Replies the client makes
-    // itself, and encrypted rooms, go at once.
-    const size_t lineBytes = strlen(line);
-    if (m_floodState->guard.settings().pace && PacedLine(line) && !m_roomPolicies->active() &&
-        (!m_floodState->waiting.empty() || m_floodState->guard.sendDelay(lineBytes).count() > 0)) {
-        if (m_floodState->waiting.size() >= 200) return FALSE;
-        m_floodState->waiting.push_back(line);
-        if (auto* frame = DYNAMIC_DOWNCAST(CFrameWnd, AfxGetMainWnd()))
-            frame->SetMessageText("Sending at a safe pace so the server does not disconnect you for flooding.");
-        if (m_floodState->waiting.size() == 1) SendPacedLines();
-        return TRUE;
-    }
-    m_floodState->guard.sent(lineBytes);
+    m_floodState->guard.sent(strlen(line));
     const BOOL accepted=CClassicIrcTransport::QueueLine(line);
     if (accepted) NoteSentLine(line);
     if (!HasQueuedOutput()) m_roomPolicies->output_drained();

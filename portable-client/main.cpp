@@ -1890,12 +1890,13 @@ private:
             roomContent=command=="PRIVMSG" || command=="NOTICE" || command=="DATA" || command=="WHISPER";
             if (roomContent && !maySendTo(word())) return false;
         }
-        if (pacedCommand(bytes) && flood.settings().pace &&
+        // Protected (Onyx) rooms keep their own strict ordering and are not paced.
+        if (pacedCommand(bytes) && flood.settings().pace && !roomPolicy.active() &&
             (!pacedLines.empty() || flood.sendDelay(std::size_t(bytes.size()) + 2).count() > 0)) {
             if (pacedLines.size() >= 200) { statusBar()->showMessage(tr("Too many lines are waiting to be sent")); return false; }
             pacedLines.push_back(bytes);
-            statusBar()->showMessage(tr("Sending at a safe pace so the server does not disconnect you for flooding (%1 waiting)")
-                                         .arg(pacedLines.size()));
+            if (pacedLines.size() == 1)
+                statusBar()->showMessage(tr("Sending at a safe pace so the server does not disconnect you for flooding"), 4000);
             if (!paceTimer.isActive()) drainPaced();
             return true;
         }
@@ -1914,7 +1915,7 @@ private:
         if (verb.startsWith('@')) verb = verb.mid(verb.indexOf(' ') + 1);
         verb = verb.left(verb.indexOf(' ')).toUpper();
         static const QList<QByteArray> immediate{"PONG", "PING", "CAP", "AUTHENTICATE", "PASS", "USER", "QUIT",
-            "CHATHISTORY", "MARKREAD", "TAGMSG", "BATCH", "SESSION", "E2EEKEY", "E2EE", "MLS"};
+            "CHATHISTORY", "MARKREAD", "TAGMSG", "BATCH", "SESSION", "E2EEKEY", "E2EE", "MLS", "IRCX", "PROP"};
         return !immediate.contains(verb);
     }
     void drainPaced() {
@@ -1928,7 +1929,6 @@ private:
             flood.sent(bytes);
             if (writeIrc(line + "\r\n")) ++statLinesOut;
         }
-        statusBar()->clearMessage();
     }
     // Incoming flood protection. Joins, parts and nick changes are counted
     // (the room still tracks them); flooded messages and CTCP are dropped.

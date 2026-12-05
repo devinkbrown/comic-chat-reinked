@@ -449,6 +449,7 @@ class CIrcSocket : public CClassicIrcTransport {
 public:
 	CIrcSocket(void);
     BOOL QueueLine(const char* line);
+    BOOL QueuePacedLine(const char* line);   // flood-paced; see ircsock.cpp
     bool MaySendTo(const char* channel);
     void ConfigureRoomPolicies(bool onyx);
     void AccountTimeout();

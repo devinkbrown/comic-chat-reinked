@@ -484,7 +484,7 @@ void CIrcProto::OnIdle(LONG) {
 
 void CIrcProto::SendMessageText(char *szMesg) {
 	TRACE("Sending IRC line (%u bytes)\n", (unsigned)strlen(szMesg));
-	m_pSock->QueueLine(szMesg);
+	m_pSock->QueuePacedLine(szMesg);
 }
 
 
