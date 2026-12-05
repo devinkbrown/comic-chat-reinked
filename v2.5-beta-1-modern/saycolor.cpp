@@ -403,3 +403,112 @@ BEGIN_MESSAGE_MAP(CSayColorButton, CWnd)
 	ON_WM_MOUSEMOVE()
 	ON_MESSAGE(WM_MOUSELEAVE, OnMouseLeave)
 END_MESSAGE_MAP()
+
+/////////////////////////////////////////////////////////////////////////////
+// Bold, italic and underline toggles.
+
+CSayFormatButton::CSayFormatButton()
+	: m_kind(Bold), m_bChecked(false), m_bHot(false)
+{
+}
+
+BOOL CSayFormatButton::Create(CWnd* pParent, UINT nID, Kind kind)
+{
+	m_kind = kind;
+	CString cls = AfxRegisterWndClass(0, ::LoadCursor(NULL, IDC_HAND));
+	if (!CWnd::Create(cls, "", WS_CHILD | WS_VISIBLE, CRect(0, 0, 0, 0), pParent, nID))
+		return FALSE;
+	static const char* const tips[] = { "Bold (Ctrl+B)", "Italic (Ctrl+I)", "Underline (Ctrl+U)" };
+	if (m_tip.Create(this)) {
+		m_tip.AddTool(this, tips[kind]);
+		m_tip.Activate(TRUE);
+	}
+	return TRUE;
+}
+
+void CSayFormatButton::SetChecked(bool bChecked)
+{
+	if (bChecked != m_bChecked) {
+		m_bChecked = bChecked;
+		if (GetSafeHwnd())
+			Invalidate(FALSE);
+	}
+}
+
+BOOL CSayFormatButton::PreTranslateMessage(MSG* pMsg)
+{
+	if (m_tip.GetSafeHwnd())
+		m_tip.RelayEvent(pMsg);
+	return CWnd::PreTranslateMessage(pMsg);
+}
+
+void CSayFormatButton::OnPaint()
+{
+	CPaintDC paint(this);
+	CRect client;
+	GetClientRect(&client);
+	CDC dc;
+	dc.CreateCompatibleDC(&paint);
+	CBitmap bitmap;
+	bitmap.CreateCompatibleBitmap(&paint, client.Width(), client.Height());
+	CBitmap* pOld = dc.SelectObject(&bitmap);
+
+	const COLORREF face = ui::Window(), text = ui::WindowText();
+	FillSolid(dc, client, face);
+	CRect body = client;
+	body.DeflateRect(DpiScale(2), DpiScale(2));
+	if (m_bChecked || m_bHot) {
+		FillSolid(dc, body, ui::Mix(face, ui::Highlight(), m_bChecked ? 30 : 14));
+		Frame(dc, body, ui::Mix(face, ui::Highlight(), m_bChecked ? 80 : 50), 1);
+	}
+
+	LOGFONTA lf = {};
+	lf.lfHeight = -DpiScale(13);
+	lf.lfWeight = m_kind == Bold ? FW_HEAVY : FW_SEMIBOLD;
+	lf.lfItalic = m_kind == Italic;
+	lf.lfUnderline = m_kind == Underline;
+	lf.lfCharSet = DEFAULT_CHARSET;
+	lf.lfQuality = CLEARTYPE_QUALITY;
+	lstrcpynA(lf.lfFaceName, m_kind == Italic ? "Georgia" : "Segoe UI", LF_FACESIZE);
+	HFONT font = ::CreateFontIndirectA(&lf);
+	HGDIOBJ oldFont = dc.SelectObject(font);
+	dc.SetBkMode(TRANSPARENT);
+	dc.SetTextColor(text);
+	static const char letters[] = { 'B', 'I', 'U' };
+	dc.DrawText(&letters[m_kind], 1, &body, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+	dc.SelectObject(oldFont);
+	::DeleteObject(font);
+
+	paint.BitBlt(0, 0, client.Width(), client.Height(), &dc, 0, 0, SRCCOPY);
+	dc.SelectObject(pOld);
+}
+
+void CSayFormatButton::OnLButtonDown(UINT, CPoint)
+{
+	GetParent()->SendMessage(WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(), BN_CLICKED), (LPARAM) m_hWnd);
+}
+
+void CSayFormatButton::OnMouseMove(UINT, CPoint)
+{
+	if (!m_bHot) {
+		m_bHot = true;
+		TRACKMOUSEEVENT track = { sizeof(track), TME_LEAVE, m_hWnd, 0 };
+		::TrackMouseEvent(&track);
+		Invalidate(FALSE);
+	}
+}
+
+LRESULT CSayFormatButton::OnMouseLeave(WPARAM, LPARAM)
+{
+	m_bHot = false;
+	Invalidate(FALSE);
+	return 0;
+}
+
+BEGIN_MESSAGE_MAP(CSayFormatButton, CWnd)
+	ON_WM_PAINT()
+	ON_WM_ERASEBKGND()
+	ON_WM_LBUTTONDOWN()
+	ON_WM_MOUSEMOVE()
+	ON_MESSAGE(WM_MOUSELEAVE, OnMouseLeave)
+END_MESSAGE_MAP()

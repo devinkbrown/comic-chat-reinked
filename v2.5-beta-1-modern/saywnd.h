@@ -88,6 +88,8 @@ protected:
 	CSayCtrl	m_wndSayCtrl;
 	CSayToolBar 	m_wndSayBar;
 	CSayColorButton	m_colorButton;		// text colour, beside the say box
+	CSayFormatButton	m_formatButtons[3];	// bold, italic, underline
+	void		UpdateFormatButtons();
 	CFont*		m_fontText;
 	CImageList	m_sayBarImages;
 	static DWORD	m_dwDefaultButtons;			// buttons to be created by default for the class
@@ -147,6 +149,7 @@ public:
 	afx_msg void OnPlaySound();
 	afx_msg void OnSetFocus(CWnd* pOldWnd);
 	afx_msg LRESULT OnScrollKey(WPARAM wParam, LPARAM lParam);
+	afx_msg void OnFormatButton(UINT nID);
 	//}}AFX_MSG
 	DECLARE_MESSAGE_MAP()
 };

@@ -431,6 +431,8 @@ short nGetBreakingPoint(int iEncodingType, const char *szBody, short nBodyLen, s
 				case chCtlFixedPitchFont:
 				case chCtlUnderline:
 				case chCtlSymbol:
+				case chCtlItalicIrc:
+				case chCtlReset:
 					if (!szFurthestFormattingStart)
 						szFurthestFormattingStart = szTmp;
 					szTmp = SzSkipOneFormat(szTmp, &wFormatBegin);

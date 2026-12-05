@@ -62,8 +62,54 @@ BEGIN_MESSAGE_MAP(CMainFrame, CMDIFrameWnd)
 	ON_WM_MENUSELECT()
 	//}}AFX_MSG_MAP
 	ON_WM_CLOSE()
+	ON_MESSAGE(WM_HIDE_CHILD_MENU, OnHideChildMenu)
 //	ON_MESSAGE(WM_SETMESSAGESTRING, OnSetMessageString)
 END_MESSAGE_MAP()
+
+// A maximized room window puts its own icon at the left of the menu bar and
+// its own minimize, restore and close buttons at the right. The rooms are
+// already tabs, so those only look like a second window: take them out.
+// (Windows checks for them before it removes them itself, and Ctrl+F4 still
+// closes a room.)
+void CMainFrame::HideChildMenuControls()
+{
+	BOOL bMaximized = FALSE;
+	CMDIChildWnd* pChild = MDIGetActive(&bMaximized);
+	HMENU hMenu = ::GetMenu(m_hWnd);
+	if (!pChild || !bMaximized || !hMenu)
+		return;
+
+	bool bChanged = false;
+	HMENU hSysMenu = ::GetSystemMenu(pChild->m_hWnd, FALSE);
+	if (hSysMenu && ::GetMenuItemCount(hMenu) > 0 && ::GetSubMenu(hMenu, 0) == hSysMenu)
+	{
+		::RemoveMenu(hMenu, 0, MF_BYPOSITION);		// not DeleteMenu: the system menu stays the room's
+		bChanged = true;
+	}
+	for (int i = ::GetMenuItemCount(hMenu) - 1; i >= 0; i--)
+	{
+		const UINT id = ::GetMenuItemID(hMenu, i);
+		if (id == SC_MINIMIZE || id == SC_RESTORE || id == SC_CLOSE)
+		{
+			::RemoveMenu(hMenu, i, MF_BYPOSITION);
+			bChanged = true;
+		}
+	}
+	if (bChanged)
+		DrawMenuBar();
+}
+
+void CMainFrame::OnUpdateFrameMenu(HMENU hMenuAlt)
+{
+	CMDIFrameWnd::OnUpdateFrameMenu(hMenuAlt);
+	HideChildMenuControls();
+}
+
+LRESULT CMainFrame::OnHideChildMenu(WPARAM, LPARAM)
+{
+	HideChildMenuControls();
+	return 0;
+}
 
 static UINT indicators[] =
 {

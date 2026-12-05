@@ -46,6 +46,8 @@ short nResettingSequence(const char *szInput, char *szResetSeq)
 			case chCtlFixedPitchFont:
 			case chCtlUnderline:
 			case chCtlSymbol:
+			case chCtlItalicIrc:
+			case chCtlReset:
 				szRead = (char*) SzSkipOneFormat((const char*) szRead, &wFormat);
 				break;
 
@@ -62,7 +64,7 @@ short nResettingSequence(const char *szInput, char *szResetSeq)
 		if (wFormat & wBold)
 			szResetSeq[nRetVal++] = chCtlBold;
 		if (wFormat & wItalic)
-			szResetSeq[nRetVal++] = chCtlItalic;
+			szResetSeq[nRetVal++] = chCtlItalicIrc;
 		if (wFormat & wUnderline)
 			szResetSeq[nRetVal++] = chCtlUnderline;
 		if (wFormat & wFixedPitch)
@@ -104,6 +106,8 @@ char* SzControlLess(char *szInput, CDWordArray *prgdwFormatting)
 			case chCtlFixedPitchFont:
 			case chCtlUnderline:
 			case chCtlSymbol:
+			case chCtlItalicIrc:
+			case chCtlReset:
 				bNewFormatInPlace = TRUE;
 				szRead = (char*) SzSkipOneFormat((const char*) szRead, &wFormat);
 				break;

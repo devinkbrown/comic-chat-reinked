@@ -86,6 +86,8 @@ void CChildFrame::Dump(CDumpContext& dc) const
 void CChildFrame::OnMDIActivate(BOOL bActivate, CWnd* pActivateWnd, CWnd* pDeactivateWnd) 
 {
 	CMDIChildWnd::OnMDIActivate(bActivate, pActivateWnd, pDeactivateWnd);
+	if (bActivate && AfxGetMainWnd())
+		AfxGetMainWnd()->PostMessage(WM_HIDE_CHILD_MENU);
 
 	CChatView *view = (CChatView *) GetActiveView();
 
@@ -180,6 +182,8 @@ BOOL vis2 = IsWindowVisible();
 
 	CMDIChildWnd::OnWindowPosChanged(lpwndpos);
 	UpdateVisibilityInfo();
+	if (wp.showCmd == SW_SHOWMAXIMIZED && AfxGetMainWnd())
+		AfxGetMainWnd()->PostMessage(WM_HIDE_CHILD_MENU);
 	if (wp.flags || !(lpwndpos->flags & SWP_FRAMECHANGED) || !(lpwndpos->flags & SWP_SHOWWINDOW))
 		if (m_bPositioned && !theApp.m_pExitingDoc && !theApp.m_bDoCB32 && !IsIconic() && IsWindowVisible() && !theApp.m_bEmbedded)
 			SetFlag(theApp.m_flags1, F1_MAXMDI, IsZoomed());

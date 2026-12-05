@@ -5,6 +5,9 @@
 
 #include "chatbars.h"
 
+// Posted to the main frame when a room window is maximized or activated.
+constexpr UINT WM_HIDE_CHILD_MENU = WM_APP + 0x374;
+
 class CMainFrame : public CMDIFrameWnd
 {
 	DECLARE_DYNAMIC(CMainFrame)
@@ -25,6 +28,8 @@ public:
 public:
 	virtual void GetMessageString( UINT nID, CString& rMessage ) const;
 	void AutoArrangeWindows();
+	void HideChildMenuControls();
+	virtual void OnUpdateFrameMenu(HMENU hMenuAlt);
 	void RefreshStatusBar();
 
 // Overrides
@@ -74,6 +79,7 @@ protected:
 	afx_msg void OnMenuSelect(UINT nItemID, UINT nFlags, HMENU hSysMenu);
 	//}}AFX_MSG
 	afx_msg void OnClose();
+	afx_msg LRESULT OnHideChildMenu(WPARAM, LPARAM);
 //	afx_msg LRESULT OnSetMessageString(WPARAM wParam, LPARAM lParam);
 	DECLARE_MESSAGE_MAP()
 

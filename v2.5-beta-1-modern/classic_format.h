@@ -16,12 +16,16 @@ Char* wordEnd(Char* p, Next next) {
     return p;
 }
 inline constexpr int chCtlBold=0x02, chCtlColor=0x03, chCtlFixedPitchFont=0x11,
-                     chCtlSymbol=0x12, chCtlItalic=0x16, chCtlUnderline=0x1f;
+                     chCtlSymbol=0x12, chCtlItalic=0x16, chCtlUnderline=0x1f,
+                     // Current IRC clients: italic is ^] and ^O ends all formatting.
+                     // ^V (0x16) is still read as italic, as Classic Chat sent it.
+                     chCtlItalicIrc=0x1d, chCtlReset=0x0f;
 inline constexpr std::uint16_t wBold=0x0100,wItalic=0x0200,wUnderline=0x0400,
     wFixedPitch=0x0800,wSymbol=0x1000,wForeground=0x2000,wBackground=0x4000;
 inline bool control(unsigned c) {
     return c==chCtlBold || c==chCtlColor || c==chCtlFixedPitchFont ||
-           c==chCtlSymbol || c==chCtlItalic || c==chCtlUnderline;
+           c==chCtlSymbol || c==chCtlItalic || c==chCtlUnderline ||
+           c==chCtlItalicIrc || c==chCtlReset;
 }
 template<class Char>
 inline const Char* skip(const Char* szInput, std::uint16_t* pwFormat)
@@ -201,6 +205,12 @@ inline const Char* skip(const Char* szInput, std::uint16_t* pwFormat)
 			}
 			break;
 
+		case chCtlReset:
+			if (pwFormat)
+				wFormat = 0;
+			break;
+
+		case chCtlItalicIrc:
 		case chCtlItalic:
 			if (pwFormat)
 			{
@@ -262,7 +272,7 @@ inline short writeChange(char* szFormatting, std::uint16_t wCurFormat, std::uint
 	if ((wNextFormat & wBold) != (wCurFormat & wBold))
 		szFormatting[cbReturn++] = chCtlBold;
 	if ((wNextFormat & wItalic) != (wCurFormat & wItalic))
-		szFormatting[cbReturn++] = chCtlItalic;
+		szFormatting[cbReturn++] = chCtlItalicIrc;
 	if ((wNextFormat & wUnderline) != (wCurFormat & wUnderline))
 		szFormatting[cbReturn++] = chCtlUnderline;
 	if ((wNextFormat & wFixedPitch) != (wCurFormat & wFixedPitch))

@@ -462,6 +462,7 @@ BEGIN_MESSAGE_MAP(CSayWnd, CFrameWnd)
 	ON_COMMAND(ID_WHISPER_ACTION, OnSendAction)
 	ON_COMMAND(ID_WHISPER_SOUND, OnPlaySound)
 	ON_MESSAGE(WM_SAYSCROLLKEY, OnScrollKey)
+	ON_COMMAND_RANGE(ID_SAYCTRL + 2, ID_SAYCTRL + 4, OnFormatButton)
 	ON_WM_SETFOCUS()
 	//}}AFX_MSG_MAP
 END_MESSAGE_MAP()
@@ -471,6 +472,7 @@ END_MESSAGE_MAP()
 // CSayWnd message handlers
 void CSayWnd::OnSaySelChanged(NMHDR* pNMHDR, LRESULT* pLResult)
 {
+	UpdateFormatButtons();
 	if (m_colorButton.GetSafeHwnd())
 	{
 		CHARFORMAT cf;
@@ -563,9 +565,15 @@ void CSayWnd::OnSize(UINT nType, int cx, int cy)
 										 DpiScale(cyToolBar+12+(m_bWhisperSay?3:0)),	// previously 0
 										 SWP_NOZORDER );					// this used to also have SWP_NORESIZE | 
 
-			const int cxColor = m_colorButton.GetSafeHwnd() ? DpiScale(30) : 0;
+			// [say box][B][I][U][colour][balloons]
+			int cxColor = m_colorButton.GetSafeHwnd() ? DpiScale(30) : 0;
 			if (cxColor)
 				m_colorButton.SetWindowPos(NULL, cx - m_cxSayBar - cxColor, 0, cxColor, cy, SWP_NOZORDER);
+			const int cxFormat = m_formatButtons[0].GetSafeHwnd() ? DpiScale(26) : 0;
+			for (int i = 0; i < 3 && cxFormat; i++)
+				m_formatButtons[i].SetWindowPos(NULL, cx - m_cxSayBar - cxColor - (3 - i) * cxFormat, 0,
+												cxFormat, cy, SWP_NOZORDER);
+			cxColor += 3 * cxFormat;
 
 			m_wndSayCtrl.SetWindowPos(&wndTop,							// this was previously NULL
 										0,
@@ -627,6 +635,9 @@ BOOL CSayWnd::OnCreateClient(LPCREATESTRUCT lpcs, CCreateContext* pContext)
 
 	// The text colour button.
 	m_colorButton.Create(this, ID_SAYCTRL + 1, &m_wndSayCtrl);
+	m_formatButtons[0].Create(this, ID_SAYCTRL + 2, CSayFormatButton::Bold);
+	m_formatButtons[1].Create(this, ID_SAYCTRL + 3, CSayFormatButton::Italic);
+	m_formatButtons[2].Create(this, ID_SAYCTRL + 4, CSayFormatButton::Underline);
 
 	// force focus here
 	m_wndSayCtrl.SetFocus();
@@ -981,6 +992,28 @@ void CSayWnd::SwitchSelectionFormat(WORD wFormat)
 			return;
 	}
 	m_wndSayCtrl.SwitchSelectionFormat(wFormat);
+	UpdateFormatButtons();
+}
+
+// Bold, italic and underline at the caret (or across the selection).
+void CSayWnd::UpdateFormatButtons()
+{
+	if (!m_formatButtons[0].GetSafeHwnd())
+		return;
+	CHARFORMAT cf;
+	cf.cbSize = sizeof(cf);
+	const DWORD consistent = m_wndSayCtrl.GetSelectionCharFormat(cf);
+	m_formatButtons[0].SetChecked((consistent & CFM_BOLD) && (cf.dwEffects & CFE_BOLD));
+	m_formatButtons[1].SetChecked((consistent & CFM_ITALIC) && (cf.dwEffects & CFE_ITALIC));
+	m_formatButtons[2].SetChecked((consistent & CFM_UNDERLINE) && (cf.dwEffects & CFE_UNDERLINE));
+}
+
+void CSayWnd::OnFormatButton(UINT nID)
+{
+	static const WORD formats[] = { wBold, wItalic, wUnderline };
+	m_wndSayCtrl.SwitchSelectionFormat(formats[nID - (ID_SAYCTRL + 2)]);
+	m_wndSayCtrl.MatchButtonsToSelection();
+	UpdateFormatButtons();
 }
 
 // WM_SAYSCROLLKEY is sent by the say RTF control, when the user hits page up

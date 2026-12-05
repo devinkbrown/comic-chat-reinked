@@ -9,6 +9,8 @@ const char chCtlFixedPitchFont	= 0x11;	// fixed pitch font switch
 const char chCtlSymbol			= 0x12;	// symbol font switch
 const char chCtlItalic			= 0x16;	// italic mode switch
 const char chCtlUnderline		= 0x1F;	// underline mode switch
+const char chCtlItalicIrc		= 0x1D;	// italic, as current IRC clients send it
+const char chCtlReset			= 0x0F;	// ends all formatting
 
 // REGISB: !need to be in sync with values in Intl.H!
 const WORD wBold				= 0x0100;

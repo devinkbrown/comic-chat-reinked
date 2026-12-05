@@ -34,3 +34,28 @@ protected:
 	virtual BOOL	PreTranslateMessage(MSG* pMsg);
 	DECLARE_MESSAGE_MAP()
 };
+
+// A toggle for bold, italic or underline, beside the colour button. A click
+// sends WM_COMMAND with the control's ID to the parent.
+class CSayFormatButton : public CWnd
+{
+public:
+	enum Kind { Bold, Italic, Underline };
+	CSayFormatButton();
+	BOOL	Create(CWnd* pParent, UINT nID, Kind kind);
+	void	SetChecked(bool bChecked);
+
+protected:
+	Kind			m_kind;
+	bool			m_bChecked;
+	bool			m_bHot;
+	CToolTipCtrl	m_tip;
+
+	afx_msg void	OnPaint();
+	afx_msg BOOL	OnEraseBkgnd(CDC*) { return TRUE; }
+	afx_msg void	OnLButtonDown(UINT nFlags, CPoint point);
+	afx_msg void	OnMouseMove(UINT nFlags, CPoint point);
+	afx_msg LRESULT	OnMouseLeave(WPARAM, LPARAM);
+	virtual BOOL	PreTranslateMessage(MSG* pMsg);
+	DECLARE_MESSAGE_MAP()
+};
