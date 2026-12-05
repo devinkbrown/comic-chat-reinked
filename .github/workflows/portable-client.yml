@@ -198,7 +198,9 @@ jobs:
           "$qt/bin/macdeployqt" "Comic Chat Qt.app"
           "$qt/bin/macdeployqt" "Comic Chat.app"
           # The native app draws its comic page with Qt off screen.
-          plugin=$(find "$qt/" -path '*platforms/libqoffscreen.dylib' | head -n 1)
+          # Homebrew's qt is a meta-package: the platform plugins live in qtbase.
+          plugin=$(find -L "$(brew --prefix qtbase)/" "$qt/" -path '*platforms/libqoffscreen.dylib' 2>/dev/null | head -n 1)
+          test -n "$plugin"
           mkdir -p "Comic Chat.app/Contents/PlugIns/platforms"
           cp "$plugin" "Comic Chat.app/Contents/PlugIns/platforms/"
           chmod u+w "Comic Chat.app/Contents/PlugIns/platforms/libqoffscreen.dylib"
