@@ -1514,7 +1514,7 @@ void CIrcSocket::BeginAccountLogin(const char* nick, const char* realName) {
 #else
     // Every member status, not only the highest, so ranks the classic list lacks still parse.
     const auto start = m_capabilities->begin({"multi-prefix","server-time","message-tags","batch",
-                                              "draft/chathistory","draft/react","draft/reply"}, mechanism);
+                                              "draft/chathistory","draft/react","draft/reply","chghost"}, mechanism);
 #endif
     auto* wnd = TimerWindow();
     m_accountDeadline = GetTickCount64() + 30000;
@@ -2586,6 +2586,16 @@ void CIrcSocket::HandleCommand(CString& strLine, char *szLine, PIRCPARSE pParse,
 					BYTE		msgType;
 
 					msgType = (cmdidPrivMsg == nCmd) ? MT_PRVMSG : MT_NOTICE;
+
+					// STATUSMSG: "PRIVMSG @#room" reaches the room's operators
+					// and still belongs in the room. IRCX names keep their %.
+					if (!m_bIrcXServer && pParse->args[1])
+					{
+						const std::string_view statusTarget(pParse->args[1]);
+						const std::string_view statusRoom = Syntax().status_target(statusTarget);
+						if (statusRoom.size() != statusTarget.size())
+							memmove(pParse->args[1], statusRoom.data(), statusRoom.size() + 1);
+					}
 
 					if (CHANNELPREFIX(pParse->args[1][0]))
 					{
@@ -3983,6 +3993,10 @@ void CIrcSocket::HandleErrorCode(char *szLine, PIRCPARSE pParse, CIrcPrint *pIrc
 	CHAR*		szChannelName = NULL;
 	INT			iRoomIndex = -1;
 	CRoomInfo*	pEnterInfo = NULL;
+	// A server that negotiates IRCv3 capabilities (UnrealIRCd, Solanum,
+	// InspIRCd) uses 900-908 for SASL and 910 and later for its own lists,
+	// never with the meanings MIC 1.0 servers gave them.
+	const BOOL	bModernServer = !m_guestCaps.empty() || m_capabilities->listing_complete();
 
 	ASSERT(pParse);
 	ASSERT(pIrcPrint);
@@ -3992,6 +4006,22 @@ void CIrcSocket::HandleErrorCode(char *szLine, PIRCPARSE pParse, CIrcPrint *pIrc
 	{
 		default:
 		{
+			// "Cannot join channel (+r)", "(+z)", "(IRCops only)" and the like:
+			// UnrealIRCd 477/489/520, Solanum 477/480, InspIRCd 477/489.
+			if (pParse->nArgs > 2 && CHANNELPREFIX(pParse->args[2][0]) && pParse->lastString &&
+				pParse->uCode >= 470 && pParse->uCode < 530)
+			{
+				CString strReason(pParse->lastString);
+				CString strLower(strReason);
+				strLower.MakeLower();
+				if (strLower.Find("join") >= 0)
+				{
+					strMesg.Format("Cannot join %s: %s", (LPCTSTR) DecodeChan(pParse->args[2]), (LPCTSTR) strReason);
+					AfxMessageBox(strMesg);
+					szChannelName = pParse->args[2];
+					break;
+				}
+			}
 			#ifdef DEBUG
 				TRACE("Untreated error: sender nick = %s, mach = %s, user = %s, error = %s, last string = %s\n", 
 				pParse->nick ? pParse->nick : "", 
@@ -4102,9 +4132,22 @@ void CIrcSocket::HandleErrorCode(char *szLine, PIRCPARSE pParse, CIrcPrint *pIrc
 		case ERR_ERRONEUSNICKNAME:	// 432
 		case ERR_NICKNAMEINUSE:		// 433
 		{
-			int		iIndex = (ERR_NICKNAMEINUSE == pParse->uCode) ? 2 : 1;
+			// <me> <nick> :reason; before registration <me> is "*".
+			int		iIndex = (ERR_NONICKNAMEGIVEN == pParse->uCode) ? 1 : 2;
 			char*	szBadNick = pParse->nArgs >= (iIndex+1) ? pParse->args[iIndex] : "";
 			GetIrcProto()->TryNewNick((ERR_NICKNAMEINUSE == pParse->uCode) ? ID_ERR_DUPED_NICK : ID_ERR_BAD_NICK, m_bIrcXServer ? DecodeNick(szBadNick) : szBadNick);
+			break;
+		}
+
+		case ERR_UNAVAILRESOURCE:	// 437
+		{
+			// <nick|channel> :Nick/channel is temporarily unavailable. While
+			// registering this is a held nickname: ask for another.
+			if (pParse->nArgs > 2 && !CHANNELPREFIX(pParse->args[2][0]) &&
+				GetIrcProto() && GetIrcProto()->GetConnectionStatus() == CX_CONNECTING)
+				GetIrcProto()->TryNewNick(ID_ERR_DUPED_NICK, pParse->args[2]);
+			else
+				bDisplayErrorInStatusWindow = TRUE;
 			break;
 		}
 
@@ -4289,7 +4332,7 @@ void CIrcSocket::HandleErrorCode(char *szLine, PIRCPARSE pParse, CIrcPrint *pIrc
 
 		case ERR_CANNOTCREATEDYNAMIC:	// or ERR_BADFUNCTION 902
 		{
-			if (!m_bIrcXServer)
+			if (!m_bIrcXServer && !bModernServer)
 			{
 				// ERR_CANNOTCREATEDYNAMIC case
 				AfxMessageBox(IDS_ERR_NODYNAMICCHANNELS);
@@ -4300,7 +4343,7 @@ void CIrcSocket::HandleErrorCode(char *szLine, PIRCPARSE pParse, CIrcPrint *pIrc
 
 		case ERR_ONLYAUTHCANJOIN:	// or ERR_BADTAG 904
 		{
-			if (!m_bIrcXServer)
+			if (!m_bIrcXServer && !bModernServer)
 			{
 				// ERR_ONLYAUTHCANJOIN case
 				AfxMessageBox(IDS_ERR_AUTHONLY);
@@ -4311,7 +4354,7 @@ void CIrcSocket::HandleErrorCode(char *szLine, PIRCPARSE pParse, CIrcPrint *pIrc
 
 		case ERR_CANNOTCHANGENICK:	// or ERR_BADPROPERTY 905
 		{
-			if (!m_bIrcXServer)
+			if (!m_bIrcXServer && !bModernServer)
 			{
 				// ERR_CANNOTCHANGENICK case
 				AfxMessageBox(IDS_ERR_NICKNOCHANGE);
@@ -4322,7 +4365,7 @@ void CIrcSocket::HandleErrorCode(char *szLine, PIRCPARSE pParse, CIrcPrint *pIrc
 
 		case ERR_CANNOTJOINDYNAMIC:		// or ERR_RESOURCE 907
 		{
-			if (!m_bIrcXServer)
+			if (!m_bIrcXServer && !bModernServer)
 			{
 				// ERR_CANNOTJOINDYNAMIC case
 				AfxMessageBox(IDS_ERR_NOJOINDYNAMIC);
@@ -4333,6 +4376,12 @@ void CIrcSocket::HandleErrorCode(char *szLine, PIRCPARSE pParse, CIrcPrint *pIrc
 
 		case ERR_AUTHENTICATIONFAILED:	// 910
 		{
+			// InspIRCd lists access entries (+w) with 910 and 911.
+			if (!m_bIrcXServer)
+			{
+				bDisplayErrorInStatusWindow = TRUE;
+				break;
+			}
 			// ":<servername> 910 * <secupackage> : Authentication failed
 			// User account information provided was wrong, let's try again...
 			// Display appropriate error message
@@ -4344,6 +4393,11 @@ void CIrcSocket::HandleErrorCode(char *szLine, PIRCPARSE pParse, CIrcPrint *pIrc
 
 		case ERR_UNKNOWNPACKAGE:	// 912
 		{
+			if (!m_bIrcXServer)
+			{
+				bDisplayErrorInStatusWindow = TRUE;
+				break;
+			}
 			// ":<servername> 912 * <secupackage> : Unsupported authentication package
 			// This error should theoretically never occur, just here to be on the safe side
 			// Try next security package, or fail
@@ -4435,7 +4489,7 @@ void CIrcSocket::HandleErrorCode(char *szLine, PIRCPARSE pParse, CIrcPrint *pIrc
 					szChannelName = pParse->args[2];
 				break;
 		}
-	else
+	else if (!bModernServer)
 		switch (pParse->uCode)
 		{
 			// MIC 1.0 errors

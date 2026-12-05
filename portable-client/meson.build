@@ -174,6 +174,18 @@ ircv3_test = executable(
 
 test('ircv3', ircv3_test)
 
+# Against a real UnrealIRCd, Solanum or InspIRCd; .github/workflows/server-compat.yml runs it.
+compat_deps = [ircv3_dep]
+if host_machine.system() == 'windows'
+  compat_deps += meson.get_compiler('cpp').find_library('ws2_32')
+endif
+server_compat_test = executable(
+  'server_compat_test',
+  'tests/server_compat_test.cpp',
+  dependencies: compat_deps,
+  install: false,
+)
+
 if host_machine.system() in ['linux', 'freebsd']
   transport = static_library('comic_chat_transport', 'posix_transport.cpp', install: false)
   transport_test = executable(

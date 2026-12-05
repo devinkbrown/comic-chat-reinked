@@ -69,13 +69,32 @@ public:
     std::vector<std::string> format(std::string_view target, const std::vector<ModeChange>& changes) const;
     std::size_t modes_per_line() const { return modes_; }
     const std::string& prefix_modes() const { return prefix_modes_; }
+    // CHANTYPES: whether a target names a channel (# and & until 005 says).
+    bool is_channel(std::string_view name) const
+    {
+        return !name.empty() && chantypes_.find(name.front()) != std::string::npos;
+    }
+    // STATUSMSG: "@#room" reaches the room's operators only. Returns the room
+    // and puts the leading symbols in status, or returns the target unchanged.
+    std::string_view status_target(std::string_view target, std::string* status = nullptr) const;
 
 private:
     bool takes_argument(char mode, bool add) const;
     std::string prefix_modes_{"YQqqaohv"}, prefix_symbols_{"*!.~&@%+"};
     std::string always_{"bk"}, on_set_{"l"};
+    std::string chantypes_{"#&"}, statusmsg_;
     std::size_t modes_{0};
 };
+
+// Folds a nickname or channel name for comparison under an ISUPPORT
+// CASEMAPPING: ascii, rfc1459 (the default) or strict-rfc1459.
+std::string fold_name(std::string_view name, std::string_view casemapping = "rfc1459");
+
+// The nickname to try after registration was refused with 432 (erroneous),
+// 433 (in use) or 437 (temporarily unavailable, as Solanum and UnrealIRCd
+// hold a nickname after a collision). attempt counts from 0; nothing after
+// five tries or for another numeric.
+std::optional<std::string> alternate_nick(std::string_view refused, std::string_view numeric, unsigned attempt);
 
 // SCRAM-SHA-256 / SCRAM-SHA-512 client (RFC 5802, RFC 7677) without channel
 // binding. Messages are raw, not base64. The password is wiped after use.

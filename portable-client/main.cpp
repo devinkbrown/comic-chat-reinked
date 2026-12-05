@@ -1573,8 +1573,11 @@ private:
     void beginRegistration() {
         if (!socket || registered) return;
         statusBar()->showMessage("Connected to " + serverName + "; registering nickname " + nickName + "…");
-        std::set<std::string> wanted{"batch", "draft/chathistory", "draft/message-editing", "echo-message",
+        // chghost: a cloak or vhost change arrives as CHGHOST, not as a
+        // fake QUIT and JOIN that would walk the character out of the room.
+        std::set<std::string> wanted{"batch", "chghost", "draft/chathistory", "draft/message-editing", "echo-message",
                                      "labeled-response", "message-tags", "multi-prefix", "server-time"};
+        nickAttempts = 0;
         if (verifiedTls() && !authMechanism.empty())
             wanted.insert({"account-tag", "draft/message-redaction", "draft/read-marker", "onyx/bouncer", "onyx/session-sync"});
         // Passwords try SCRAM first. PLAIN stays as the fallback because Onyx only
@@ -2419,7 +2422,8 @@ private:
                 if (!outgoing) statusBar()->showMessage(tr("Private message from %1").arg(sender));
             } else if (command == "PRIVMSG") {
                 if (message.parameters.size() < 2) continue;
-                const QString target = parameter(0);
+                // STATUSMSG: PRIVMSG @#room reaches the room's operators.
+                const QString target = QString::fromStdString(std::string(session.syntax().status_target(message.parameters[0])));
                 const QString who = QString::fromUtf8(message.prefix.data(), qsizetype(message.prefix.size())).section('!', 0, 0);
                 if (!currentChannel.isEmpty() && (target.compare(currentChannel, Qt::CaseInsensitive) == 0 || (protectedRoom && protectedRoom->matches(target.toUtf8())))) {
                     QDateTime timestamp;
@@ -2542,14 +2546,47 @@ private:
                        message.prefix.find('!') == std::string::npos &&
                        parameter(0).compare(nickName, Qt::CaseInsensitive) == 0) {
                 serverReply(parameter(1));
+            } else if (command == "NOTICE" && joined && message.parameters.size() == 2 &&
+                       session.same(session.syntax().status_target(message.parameters[0]), session.channel())) {
+                // A notice to the room, or to its operators (NOTICE @#room).
+                const QString sender = QString::fromStdString(message.prefix).section('!', 0, 0);
+                textView->event(TextTranscript::Kind::info, {}, QStringLiteral("-%1:%2- %3").arg(sender, parameter(0), parameter(1)).left(1000));
+            } else if (command == "INVITE" && registered && message.parameters.size() >= 2 &&
+                       session.same(message.parameters[0], session.nick())) {
+                serverReply(tr("%1 invites you to %2").arg(QString::fromStdString(message.prefix).section('!', 0, 0), parameter(1)));
+            } else if (command == "MODE" && joined && message.parameters.size() >= 2 &&
+                       session.same(message.parameters[0], session.channel())) {
+                // Channel modes, extbans included (~account:name, $a:name, account:name).
+                QStringList words;
+                for (size_t i = 1; i < message.parameters.size(); ++i) words << parameter(i);
+                const QString setter = QString::fromStdString(message.prefix).section('!', 0, 0);
+                textView->event(TextTranscript::Kind::info, {}, tr("%1 sets mode %2").arg(setter, words.join(' ')).left(1000));
             } else if ((command == "FAIL" || command == "WARN" || command == "NOTE") && registered &&
                        message.parameters.size() >= 3 && message.prefix.find('!') == std::string::npos) {
                 serverReply(command + " " + parameter(0) + ": " + parameter(message.parameters.size() - 1));
             } else if (command.size() == 3 && command[0].isDigit()) {
+                // Replies to commands typed by hand: WHOIS, channel modes and
+                // their lists (bans, exceptions, invites, Solanum quiets 728),
+                // the displayed host (396), help (704-706), knocks, MONITOR.
                 static const QSet<QString> results{"301", "305", "306", "307", "311", "312", "313", "317", "319", "320",
-                    "330", "338", "378", "379", "671", "276", "341", "381", "730", "731", "732", "734"};
+                    "324", "330", "338", "346", "347", "348", "349", "367", "368", "378", "379", "396", "671", "276",
+                    "341", "381", "704", "705", "706", "710", "711", "712", "713", "714", "715", "716", "717", "723",
+                    "728", "729", "730", "731", "732", "734", "742"};
+                // 900-908 belong to SASL; later 9xx numerics are server errors
+                // and lists (InspIRCd 910/911, UnrealIRCd 972-974).
+                const bool late = command.startsWith('9') && command > QStringLiteral("908");
+                if ((command == "432" || command == "433" || command == "437") && !registered) {
+                    const auto next = ircv3::alternate_nick(message.parameters.size() > 1 ? message.parameters[1] : nickName.toStdString(),
+                                                            command.toStdString(), nickAttempts++);
+                    if (next) {
+                        statusBar()->showMessage(tr("%1 refused %2; trying %3").arg(serverName, parameter(1), QString::fromStdString(*next)));
+                        nickName = QString::fromStdString(*next);
+                        sendRaw("NICK " + nickName);
+                        continue;
+                    }
+                }
                 if (registered && message.parameters.size() > 1 &&
-                    (results.contains(command) || command.startsWith('4') || command.startsWith('5'))) {
+                    (results.contains(command) || late || command.startsWith('4') || command.startsWith('5'))) {
                     QStringList words;
                     for (size_t i = 1; i < message.parameters.size(); ++i) words << parameter(i);
                     serverReply(words.join(' '));
@@ -3188,6 +3225,7 @@ private:
     ircv3::Message welcomeMessage;
     QString serverName, nickName, pendingChannel, currentChannel;
     bool useTls = true, registered = false, joined = false;
+    unsigned nickAttempts = 0;  // nicknames the server refused before registration
 };
 
 #ifndef COMIC_CHAT_NO_MAIN

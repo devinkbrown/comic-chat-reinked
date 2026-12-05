@@ -112,6 +112,12 @@ private:
     std::uint64_t bytesIn_ = 0, bytesOut_ = 0, linesIn_ = 0, linesOut_ = 0;
     std::chrono::steady_clock::time_point registeredAt_{};
     std::deque<std::string> outbox_;    // your own lines, paced against excess flood
+    // From the server's 005: member symbols, channel types, STATUSMSG and
+    // how names compare (Solanum rfc1459, UnrealIRCd and InspIRCd 4 ascii).
+    ircv3::ServerSyntax syntax_;
+    std::string casemapping_ = "rfc1459";
+    unsigned nickAttempts_ = 0;     // nicknames refused before registration
+    std::string fold(const std::string& name) const { return ircv3::fold_name(name, casemapping_); }
 
     void writeLine(const std::string& line);
     void queue(const std::string& line);

@@ -26,8 +26,10 @@ LONGLONG g_lineTime = 0;
 bool g_lineHistory = false;
 
 // The capabilities the client can use, guest or signed in.
+// chghost: a cloak or vhost change arrives as CHGHOST, not as a fake QUIT
+// and JOIN (UnrealIRCd, Solanum and InspIRCd all offer it).
 const char* const kWanted[] = { "server-time", "message-tags", "batch", "draft/chathistory", "multi-prefix",
-                                "draft/react", "draft/reply" };
+                                "draft/react", "draft/reply", "chghost" };
 
 bool IsRoom(const std::string& target) { return !target.empty() && (target[0] == '#' || target[0] == '&'); }
 
@@ -313,6 +315,9 @@ bool CIrcSocket::HandleModernTraffic(const ircv3::Message& message, bool usesAcc
         }
         return false;   // the room policies follow the negotiation too
     }
+
+    // A changed user@host means nothing to the classic member list.
+    if (is("CHGHOST")) return true;
 
     // Batches: room history is collected and shown when it is complete;
     // the markers of other batches mean nothing to the classic code.
