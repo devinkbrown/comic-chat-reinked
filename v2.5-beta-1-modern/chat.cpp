@@ -702,17 +702,148 @@ BOOL CChatApp::InitInstance()
 	return TRUE;
 }
 
+// Options that may follow or replace an irc://, ircs:// or mic:// URL. Server
+// options apply to this run: the saved server profile is not rewritten.
+namespace {
+struct LaunchOptions {
+	CString server, room, nick, pin;
+	int tls = -1;			// -1 keeps the profile's choice, 0 plaintext, 1 TLS
+	bool insecure = false;
+	int view = 0;			// 0 keeps the saved view, else VM_TEXT or VM_COMICS
+	bool help = false;
+	CString error;
+};
+LaunchOptions g_launch;
+
+const char kLaunchUsage[] =
+	"Usage: CChat.exe [URL] [options]\n\n"
+	"URL:\n"
+	"  irc://host[:port]/room\n"
+	"  ircs://host[:port]/room    (TLS)\n\n"
+	"Options:\n"
+	"  --server host[:port]    Server to connect to\n"
+	"  --room name             Room to join on that server\n"
+	"  --nick name             Nickname\n"
+	"  --tls                   Use TLS (port 6697 unless given)\n"
+	"  --plaintext             Do not use TLS (port 6667 unless given)\n"
+	"  --pin sha256            Trust only the server certificate with this SHA-256\n"
+	"  --insecure              Accept an unverified certificate (never with Onyx or SASL)\n"
+	"  --text, --comics        Start in text or comic view\n"
+	"  --help                  Show this help\n\n"
+	"Values may also be written --name=value.";
+
+bool ValidPin(const CString& pin)
+{
+	int digits = 0;
+	for (int i = 0; i < pin.GetLength(); ++i) {
+		const char c = pin[i];
+		if (isxdigit(static_cast<unsigned char>(c))) ++digits;
+		else if (c != ':' && c != '-' && c != ' ') return false;
+	}
+	return digits == 64;
+}
+
+// Consumes __argv[i] (and its value) when it is a launch option.
+bool ParseLaunchOption(int& i)
+{
+	LPCSTR arg = __argv[i];
+	if (arg[0] != '-' && arg[0] != '/') return false;
+	arg += (arg[0] == '-' && arg[1] == '-') ? 2 : 1;
+	CString name(arg), value;
+	const int equals = name.Find('=');
+	const bool inlineValue = equals >= 0;
+	if (inlineValue) { value = name.Mid(equals + 1); name = name.Left(equals); }
+	name.MakeLower();
+	auto takeValue = [&](CString& out) {
+		if (!inlineValue) {
+			if (i + 1 >= __argc) { g_launch.error.Format("--%s needs a value.", (LPCSTR) name); return; }
+			value = __argv[++i];
+		}
+		if (value.IsEmpty()) g_launch.error.Format("--%s needs a value.", (LPCSTR) name);
+		out = value;
+	};
+	if (name == "server") takeValue(g_launch.server);
+	else if (name == "room") takeValue(g_launch.room);
+	else if (name == "nick") takeValue(g_launch.nick);
+	else if (name == "pin") {
+		takeValue(g_launch.pin);
+		if (!g_launch.pin.IsEmpty() && !ValidPin(g_launch.pin))
+			g_launch.error = "--pin needs the 64 hex digits of the certificate's SHA-256.";
+	}
+	else if (name == "tls") g_launch.tls = 1;
+	else if (name == "plaintext") g_launch.tls = 0;
+	else if (name == "insecure") g_launch.insecure = true;
+	else if (name == "text") g_launch.view = VM_TEXT;
+	else if (name == "comics") g_launch.view = VM_COMICS;
+	else if (name == "help" || name == "?") g_launch.help = true;
+	else return false;
+	return true;
+}
+
+// host or host:port, with the default port of the chosen transport added.
+CString LaunchServerName(const CString& server)
+{
+	if (server.Find(':') >= 0 || g_launch.tls < 0) return server;
+	CString named;
+	named.Format("%s:%d", (LPCSTR) server, g_launch.tls ? 6697 : 6667);
+	return named;
+}
+
+// Points the profile the connection will use at the requested transport.
+void ApplyLaunchTransport()
+{
+	if (g_launch.tls < 0 && g_launch.pin.IsEmpty() && !g_launch.insecure) return;
+	CChatService service(theApp.m_strConnectedService);
+	if (!service.GetServer()) return;
+	CChatServiceList& services = theApp.m_listChatServices;
+	TRY
+	{
+		LPCSTR groupName = service.GetGroup() ? service.GetGroup() : UNASSOCIATED_GROUP;
+		CChatServerGroup* group = services.FindGroup(groupName);
+		if (!group) group = services.CreateGroup(groupName);
+		if (!group) return;
+		CChatServer* server = group->FindServer(service.GetServer());
+		if (!server) {
+			CString host;
+			int port = 0;
+			TranslateServerNameToServerAndPort(service.GetServer(), &host, &port, g_launch.tls == 0 ? 6667 : 6697);
+			server = group->CreateServer(service.GetServer(), port, g_launch.tls != 0);
+		}
+		if (!server) return;
+		if (g_launch.tls >= 0) server->m_bUseTls = g_launch.tls;
+		if (g_launch.insecure) server->m_bAllowUnverified = server->m_bUseTls = TRUE;
+		if (!g_launch.pin.IsEmpty()) {
+			free(server->m_pszPinnedCert);
+			server->m_pszPinnedCert = strdup(g_launch.pin);
+			server->m_bUseTls = TRUE;
+		}
+	}
+	CATCH_ALL(e)
+	{
+	}
+	END_CATCH_ALL
+}
+} // namespace
+
 void CChatApp::ParseCommandLine(CCommandLineInfo& rCmdInfo)
 {
+	// Launch options are taken out first. MFC only turns a file name or URL
+	// into FileOpen on the last parameter it sees, so the rest must know which
+	// of them is last.
+	CDWordArray rest;
 	for (int i = 1; i < __argc; i++)
+		if (!ParseLaunchOption(i))
+			rest.Add(i);
+	for (INT_PTR n = 0; n < rest.GetSize(); n++)
 	{
+		const int i = static_cast<int>(rest[n]);
 #ifdef _UNICODE
 		LPCTSTR pszParam = __wargv[i];
 #else
 		LPCTSTR pszParam = __argv[i];
 #endif
 		BOOL bFlag = FALSE;
-		BOOL bLast = ((i + 1) == __argc);
+		BOOL bLast = (n + 1) == rest.GetSize();
 		if (pszParam[0] == '-' || pszParam[0] == '/')
 		{
 			// remove flag specifier
@@ -1209,6 +1340,29 @@ BOOL CChatApp::ProcessShellCommand(CCommandLineInfo &cmdLine) {
 	BOOL FIsURL(TCHAR *szURL,int *pISep,int *pcchURL);
 	CString url;
 
+	if (g_launch.tls == 0 && (g_launch.insecure || !g_launch.pin.IsEmpty()))
+		g_launch.error = "--plaintext cannot be combined with --pin or --insecure.";
+	if (g_launch.help || !g_launch.error.IsEmpty()) {
+		CString text(kLaunchUsage);
+		if (!g_launch.error.IsEmpty()) text = g_launch.error + "\n\n" + text;
+		AfxMessageBox(text, g_launch.error.IsEmpty() ? MB_ICONINFORMATION : MB_ICONWARNING);
+		return FALSE;
+	}
+	if (!g_launch.nick.IsEmpty()) {
+		m_myName = g_launch.nick;
+		m_myNick = g_launch.nick;
+	}
+	if (g_launch.view) {
+		extern int g_iViewMode;
+		g_iViewMode = g_launch.view;
+		m_bSaveViewMode = FALSE;		// a launch option, not a new default
+	}
+	// --server stands in for a URL; a URL on the line wins.
+	if (cmdLine.m_nShellCommand != CCommandLineInfo::FileOpen && !g_launch.server.IsEmpty()) {
+		cmdLine.m_strFileName = "irc://" + LaunchServerName(g_launch.server) + "/" + g_launch.room;
+		cmdLine.m_nShellCommand = CCommandLineInfo::FileOpen;
+	}
+
 //	AfxMessageBox("ProcessingShellCommand...\n");
 	// if it's a url, we set up the room params appropriately, and sub in a FileNew
 	if (cmdLine.m_nShellCommand == CCommandLineInfo::FileOpen) {
@@ -1222,21 +1376,26 @@ BOOL CChatApp::ProcessShellCommand(CCommandLineInfo &cmdLine) {
 
 //		AfxMessageBox(url);
 
-		if (strncmp(url, "mic://", 6)==0 ||  strncmp(url, "irc://", 6)==0) {	// Process URL if necessary (does url contain a url?)
+		const bool secureURL = strncmp(url, "ircs://", 7) == 0;
+		if (secureURL && g_launch.tls < 0) g_launch.tls = 1;
+		if (strncmp(url, "mic://", 6)==0 ||  strncmp(url, "irc://", 6)==0 || secureURL) {	// Process URL if necessary (does url contain a url?)
 			start = url;
 			if (start) {
 				void ChatSetServer(const char *);
-				start += 6;  // size of mic:// or irc://
+				start += secureURL ? 7 : 6;  // size of ircs://, mic:// or irc://
 				const char *end = (char *)strchr(start, '/');
-				if (end) {
-					ChatSetServer(CString(start, end-start));
+				CString hostPart = end ? CString(start, end-start) : CString(start);
+				if (!end) end = start + strlen(start) - 1;	// no room: "host" or "host:port"
+				if (!hostPart.IsEmpty()) {
+					ChatSetServer(LaunchServerName(hostPart));
+					ApplyLaunchTransport();
 					end++;
 					CString room, password;
 					ParseRoomComponent(end, room, password);
 					bInitEnterInfo(g_enterInfo, room, password, NULL, 0L, TRUE);	// REGISB Fix me if returns FALSE!
 					if (GetChatDoc()) GetChatDoc()->m_fileType = FT_CCR;
 					ChatSetCXPrompt(FALSE);
-					m_bLoadURL = TRUE;
+					m_bLoadURL = !room.IsEmpty();	// no room: the usual on-connect choice
 					cmdLine.m_nShellCommand = CCommandLineInfo::FileNew;
 				}
 			}

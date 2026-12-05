@@ -5,6 +5,8 @@
 #include "chatbars.h"
 #include "tabbar.h"
 #include "mainfrm.h"
+#include <uxtheme.h>
+#pragma comment(lib, "uxtheme.lib")
 
 // Build a complete replacement before changing a live control.
 bool LoadChatCommandImages(CImageList& ready, UINT id, CSize scaled)
@@ -74,9 +76,23 @@ static bool SystemHighContrast()
         && (contrast.dwFlags & HCF_HIGHCONTRASTON);
 }
 
+// The bars around the chat follow the Windows face color, so the toolbar,
+// rebar, tab strip and status bar read as one neutral surface.
 COLORREF ToolbarPaper()
 {
-    return SystemHighContrast() ? GetSysColor(COLOR_BTNFACE) : RGB(241, 237, 224);
+    return GetSysColor(COLOR_BTNFACE);
+}
+
+// A themed rebar ignores its background color and paints its own, which left
+// white gaps around each toolbar band. Draw it unthemed unless high contrast
+// is on, where the system colors already apply.
+void ApplyToolbarTheme(HWND rebar)
+{
+    if (!rebar) return;
+    const bool high = SystemHighContrast();
+    ::SetWindowTheme(rebar, high ? NULL : L"", high ? NULL : L"");
+    ::SendMessage(rebar, RB_SETBKCOLOR, 0, ToolbarPaper());
+    ::InvalidateRect(rebar, NULL, TRUE);
 }
 
 void PaintToolbarButton(CToolBar& toolbar, NMHDR* header, LRESULT* result)
@@ -107,15 +123,18 @@ void PaintToolbarButton(CToolBar& toolbar, NMHDR* header, LRESULT* result)
     const bool hot = enabled && (item.uItemState & CDIS_HOT) != 0;
     CRect rect(item.rc);
     rect.DeflateRect(1, 1);
-    COLORREF background = enabled ? RGB(255, 253, 244) : RGB(240, 237, 226);
-    COLORREF outline = enabled ? RGB(185, 180, 160) : RGB(220, 216, 201);
-    if (hot) { background = RGB(225, 242, 241); outline = RGB(80, 132, 136); }
-    if (checked) { background = RGB(255, 222, 136); outline = RGB(146, 106, 38); }
+    // Flat buttons in the Windows style: no frame at rest, a light accent
+    // when the pointer is over one, a stronger one when it is checked.
+    const COLORREF paper = ToolbarPaper();
+    COLORREF background = paper, outline = paper;
+    if (hot) { background = RGB(229, 241, 251); outline = RGB(204, 228, 247); }
+    if (checked) { background = RGB(204, 228, 247); outline = RGB(153, 201, 239); }
+    if (hot && checked) outline = RGB(0, 120, 215);
     CPen pen(PS_SOLID, 1, outline);
     CBrush brush(background);
     CPen* oldPen = dc->SelectObject(&pen);
     CBrush* oldBrush = dc->SelectObject(&brush);
-    dc->RoundRect(rect, CPoint(7, 7));
+    dc->RoundRect(rect, CPoint(DpiScale(6), DpiScale(6)));
     dc->SelectObject(oldBrush);
     dc->SelectObject(oldPen);
 
@@ -308,7 +327,7 @@ CCoolBarEx::OnSysColorChange()
 	rbbi.fMask = RBBIM_COLORS;
 	rbbi.clrFore = GetSysColor(COLOR_BTNTEXT);
 	rbbi.clrBack = ToolbarPaper();
-	SendMessage(RB_SETBKCOLOR, 0, rbbi.clrBack);
+	ApplyToolbarTheme(GetSafeHwnd());
 
 	int nCount = GetBandCount ();
 	while (--nCount >= 0)
@@ -723,7 +742,7 @@ BOOL  bDoCB32)
 		bVisibility[i] = (theApp.m_iShowBars & nShowFlags[i]) != 0;
 	}
 	BOOL b = CCoolBarEx::Create (pParentWnd, nIDs, bVisibility);
-	if (b) SendMessage(RB_SETBKCOLOR, 0, ToolbarPaper());
+	if (b) ApplyToolbarTheme(GetSafeHwnd());
 	if (b)
 	{
 		// Load state from what's saved in registry.

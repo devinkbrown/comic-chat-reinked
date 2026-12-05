@@ -2,6 +2,7 @@
 #define _CHATBARS_H_
 
 COLORREF ToolbarPaper();
+void ApplyToolbarTheme(HWND rebar);
 void PaintToolbarButton(CToolBar& toolbar, NMHDR* header, LRESULT* result);
 bool LoadChatCommandImages(CImageList& images, UINT id, CSize scaled);
 bool InstallToolbarArtwork(CToolBar& bar, CImageList& images, UINT id, CSize cell, CSize button);
