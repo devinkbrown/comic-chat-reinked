@@ -173,7 +173,8 @@ depend on the installed Visual Studio toolset.
 The Win32 and x64 executables embed a PerMonitorV2 manifest. On supported Windows
 versions the main window follows the monitor DPI and resizes its toolbars, tabs,
 member portraits, and expression wheel. Windows scales each dialog on its monitor.
-Member portraits use each character's neutral face from the remastered color art.
+Member portraits use each character's neutral face from the remastered color art,
+cropped to the drawing and filtered down to the list size for smooth edges.
 Characters without color faces keep their original list icon.
 The comic page and its backing bitmap use the same TWIP-to-pixel mapping, and
 printing uses the printer's own resolution. The implementation and private-desktop

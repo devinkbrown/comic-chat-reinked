@@ -14,6 +14,9 @@
 #include "memblst.h"
 #include "histent.h"
 #include <mmsystem.h>
+#include <algorithm>
+#include <cmath>
+#include <vector>
 #include "roomlist.h"
 #include "userlist.h"
 #include "admindlg.h"
@@ -618,6 +621,128 @@ static CPose* ColorPortraitPose(CAvatarX* avatar)
     return head && DibHasColor(head->GetDrawing()) ? head : NULL;
 }
 
+// A 32-bit top-down DIB section for portrait rendering.
+static HBITMAP CreatePortraitSection(int width, int height, DWORD** bits)
+{
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    return CreateDIBSection(NULL, &info, DIB_RGB_COLORS, reinterpret_cast<void**>(bits), NULL, 0);
+}
+
+// Renders a drawing at its native size over white.
+static bool RenderDibPixels(CDIB* dib, int rop, std::vector<DWORD>& pixels, int& width, int& height)
+{
+    width = dib->DibWidth();
+    height = dib->DibHeight();
+    if (width <= 0 || height <= 0) return false;
+    DWORD* bits = NULL;
+    HBITMAP section = CreatePortraitSection(width, height, &bits);
+    if (!section) return false;
+    CDC painter;
+    if (!painter.CreateCompatibleDC(NULL)) { DeleteObject(section); return false; }
+    HGDIOBJ previous = SelectObject(painter.GetSafeHdc(), section);
+    painter.FillSolidRect(0, 0, width, height, RGB(255, 255, 255));
+    dib->Draw(&painter, 0, 0, width, height, rop);
+    GdiFlush();
+    pixels.assign(bits, bits + size_t(width) * height);
+    SelectObject(painter.GetSafeHdc(), previous);
+    DeleteObject(section);
+    return true;
+}
+
+// Filter weights for one axis: a tent that widens with the reduction, so
+// downscaling averages every covered source pixel and upscaling interpolates.
+struct PortraitTap { int first; std::vector<float> weights; };
+
+static std::vector<PortraitTap> PortraitTaps(int sourceStart, int sourceLength, int targetLength)
+{
+    std::vector<PortraitTap> taps(targetLength);
+    const double scale = double(sourceLength) / targetLength;
+    const double radius = max(1.0, scale);
+    for (int i = 0; i < targetLength; ++i) {
+        const double center = (i + 0.5) * scale - 0.5;
+        const int low = max(0, int(floor(center - radius)) + 1);
+        const int high = min(sourceLength - 1, int(ceil(center + radius)) - 1);
+        PortraitTap& tap = taps[i];
+        tap.first = sourceStart + low;
+        double total = 0;
+        for (int j = low; j <= high; ++j) {
+            const double weight = 1.0 - fabs(j - center) / radius;
+            tap.weights.push_back(float(weight));
+            total += weight;
+        }
+        if (tap.weights.empty()) {
+            tap.first = sourceStart + max(0, min(sourceLength - 1, int(center + 0.5)));
+            tap.weights.push_back(1.0f);
+            total = 1;
+        }
+        for (float& weight : tap.weights) weight = float(weight / total);
+    }
+    return taps;
+}
+
+// Resamples a region of the source into a target rectangle. Averaging in
+// display space keeps thin ink lines dark at small sizes.
+static void ResamplePortrait(const std::vector<DWORD>& source, int sourceWidth, const CRect& region,
+                             DWORD* target, int targetStride, const CRect& placement)
+{
+    const int width = placement.Width(), height = placement.Height();
+    const std::vector<PortraitTap> columns = PortraitTaps(region.left, region.Width(), width);
+    const std::vector<PortraitTap> rows = PortraitTaps(region.top, region.Height(), height);
+    std::vector<float> horizontal(size_t(width) * region.Height() * 3);
+    for (int y = 0; y < region.Height(); ++y) {
+        const DWORD* line = &source[size_t(region.top + y) * sourceWidth];
+        for (int x = 0; x < width; ++x) {
+            float b = 0, g = 0, r = 0;
+            const PortraitTap& tap = columns[x];
+            for (size_t k = 0; k < tap.weights.size(); ++k) {
+                const DWORD pixel = line[tap.first + k];
+                b += tap.weights[k] * (pixel & 0xFF);
+                g += tap.weights[k] * ((pixel >> 8) & 0xFF);
+                r += tap.weights[k] * ((pixel >> 16) & 0xFF);
+            }
+            float* out = &horizontal[(size_t(y) * width + x) * 3];
+            out[0] = b; out[1] = g; out[2] = r;
+        }
+    }
+    for (int y = 0; y < height; ++y) {
+        const PortraitTap& tap = rows[y];
+        DWORD* line = target + size_t(placement.top + y) * targetStride + placement.left;
+        for (int x = 0; x < width; ++x) {
+            float channel[3] = {0, 0, 0};
+            for (size_t k = 0; k < tap.weights.size(); ++k) {
+                const float* in = &horizontal[(size_t(tap.first - region.top + k) * width + x) * 3];
+                for (int c = 0; c < 3; ++c) channel[c] += tap.weights[k] * in[c];
+            }
+            DWORD pixel = 0xFF000000;
+            for (int c = 0; c < 3; ++c)
+                pixel |= DWORD(max(0, min(255, int(channel[c] + 0.5f)))) << (8 * c);
+            line[x] = pixel;
+        }
+    }
+}
+
+// The bounds of everything drawn on the white background.
+static CRect InkBounds(const std::vector<DWORD>& pixels, int width, int height)
+{
+    CRect bounds(width, height, 0, 0);
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x) {
+            const DWORD pixel = pixels[size_t(y) * width + x];
+            if (min(pixel & 0xFF, min((pixel >> 8) & 0xFF, (pixel >> 16) & 0xFF)) >= 240) continue;
+            bounds.left = min(bounds.left, LONG(x));
+            bounds.top = min(bounds.top, LONG(y));
+            bounds.right = max(bounds.right, LONG(x + 1));
+            bounds.bottom = max(bounds.bottom, LONG(y + 1));
+        }
+    return bounds.IsRectEmpty() ? CRect(0, 0, width, height) : bounds;
+}
+
 int AddMemberPortrait(CImageList& list, CAvatarX* avatar)
 {
     CPose* face = ColorPortraitPose(avatar);
@@ -626,27 +751,36 @@ int AddMemberPortrait(CImageList& list, CAvatarX* avatar)
     if (!dib) return -1;
     int width = 0, height = 0;
     if (!ImageList_GetIconSize(list.GetSafeHandle(),&width,&height)) return -1;
-    CWindowDC screen(NULL);
-    CDC painter;
-    CBitmap bitmap;
-    if (!painter.CreateCompatibleDC(&screen) || !bitmap.CreateCompatibleBitmap(&screen,width,height))
-        return -1;
-    CBitmap* previous = painter.SelectObject(&bitmap);
-    painter.FillSolidRect(0,0,width,height,RGB(255,255,255));
-    painter.SetStretchBltMode(HALFTONE);
-    painter.SetBrushOrg(0,0);
+    std::vector<DWORD> source;
+    int sourceWidth = 0, sourceHeight = 0;
+    // The face drawing's white background matches the list, so it is ANDed
+    // over white; the original icons are copied as they are.
+    if (!RenderDibPixels(dib, face ? SRCAND : SRCCOPY, source, sourceWidth, sourceHeight)) return -1;
+    DWORD* bits = NULL;
+    HBITMAP section = CreatePortraitSection(width, height, &bits);
+    if (!section) return -1;
+    std::fill(bits, bits + size_t(width) * height, 0xFFFFFFFF);
+    CRect region(0, 0, sourceWidth, sourceHeight);
+    CRect placement(0, 0, MulDiv(sourceWidth, width, 40), MulDiv(sourceHeight, height, 40));
     if (face) {
-        // Fit the whole face, centered, keeping its proportions. The drawing's
-        // white background matches the list, so it is ANDed over white.
-        const int w = max(1, dib->DibWidth()), h = max(1, dib->DibHeight());
-        const bool wide = w * height >= h * width;
-        const int drawWidth = wide ? width : MulDiv(w, height, h);
-        const int drawHeight = wide ? MulDiv(h, width, w) : height;
-        dib->Draw(&painter,(width - drawWidth) / 2,(height - drawHeight) / 2,drawWidth,drawHeight,SRCAND);
-    } else {
-        dib->Draw(&painter,0,0,MulDiv(dib->DibWidth(),width,40),MulDiv(dib->DibHeight(),height,40));
+        // Crop to the drawn face, leave a thin margin, and fit it centered
+        // with its proportions.
+        region = InkBounds(source, sourceWidth, sourceHeight);
+        const int inset = max(1, width / 20);
+        const int boxWidth = max(1, width - 2 * inset), boxHeight = max(1, height - 2 * inset);
+        const int w = region.Width(), h = region.Height();
+        const bool wide = w * boxHeight >= h * boxWidth;
+        const int drawWidth = max(1, wide ? boxWidth : MulDiv(w, boxHeight, h));
+        const int drawHeight = max(1, wide ? MulDiv(h, boxWidth, w) : boxHeight);
+        placement.SetRect((width - drawWidth) / 2, (height - drawHeight) / 2, 0, 0);
+        placement.right = placement.left + drawWidth;
+        placement.bottom = placement.top + drawHeight;
     }
-    painter.SelectObject(previous);
+    placement.IntersectRect(placement, CRect(0, 0, width, height));
+    if (!placement.IsRectEmpty())
+        ResamplePortrait(source, sourceWidth, region, bits, width, placement);
+    CBitmap bitmap;
+    bitmap.Attach(section);
     return list.Add(&bitmap,static_cast<CBitmap*>(NULL));
 }
 
