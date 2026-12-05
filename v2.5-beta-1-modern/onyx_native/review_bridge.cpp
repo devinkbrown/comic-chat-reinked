@@ -6,6 +6,10 @@
 #include <QStandardPaths>
 #include "group_workspace.h"
 #include <QThread>
+#ifdef COMIC_CHAT_MULTIMEDIA
+#include "../../portable-client/onyx_call_dialog.h"
+#include <QPointer>
+#endif
 #include <QScopedValueRollback>
 #ifdef COMIC_CHAT_NATIVE_PAIR_BINDING
 #include <QSet>
@@ -23,6 +27,29 @@ struct cc_native_review : public QObject {
     void *owner;
     uint32_t generation;
     cc_native_send send;
+#ifdef COMIC_CHAT_MULTIMEDIA
+    // Shared with the dialog's callbacks, which may run after the review retires.
+    struct CallHost {
+        void *owner;
+        uint32_t generation;
+        cc_native_call_host call;
+        bool active = true;
+        bool operator()(cc_call_operation op, const QByteArray &room, const QByteArray &line = {}) const {
+            return active && call(owner, generation, op, room.constData(), line.constData(), size_t(line.size())) != 0;
+        }
+    };
+    std::shared_ptr<CallHost> callHost;
+    QPointer<OnyxCallDialog> callDialog;
+    QByteArray callRoom, callNick;
+    void endCall() {
+        if (callHost) callHost->active = false;
+        callHost.reset();
+        if (auto old = callDialog) {
+            callDialog.clear();
+            old->reject();
+        }
+    }
+#endif
 };
 
 namespace {
@@ -99,6 +126,20 @@ void cc_review_receive(cc_native_review *review, const char *wire, size_t length
             review->dialog->receive(*message, nick);
         if (review->group)
             review->group->receive(*message, nick);
+#ifdef COMIC_CHAT_MULTIMEDIA
+        if (review->callDialog && review->callHost) {
+            // As in the portable client: any change of nick, account or room permission ends the call.
+            const auto server = review->scope.server.toStdString();
+            const auto sender = QByteArray::fromStdString(message->prefix).split('!').value(0);
+            const bool account = ((message->command == "900" || message->command == "901") && message->prefix == server) ||
+                                 (message->command == "ACCOUNT" && sender.compare(review->callNick, Qt::CaseInsensitive) == 0);
+            if (account || review->callNick.compare(nick, Qt::CaseInsensitive) != 0 ||
+                !(*review->callHost)(call_allowed, review->callRoom))
+                review->endCall();
+            else
+                review->callDialog->receive(*message);
+        }
+#endif
     }
 }
 int cc_review_group_attach(cc_native_review *review, cc_native_group_host call, const char *nick,
@@ -147,6 +188,52 @@ void cc_review_group_present(cc_native_review *review, const char *room) {
     if (review && review->group && room)
         review->group->present(room);
 }
+int cc_review_call_present(cc_native_review *review, cc_native_call_host call, const char *room,
+                           const char *nick, const char *peer) {
+    const QScopedValueRollback<int> dispatch(dispatchDepth, dispatchDepth + 1);
+#ifdef COMIC_CHAT_MULTIMEDIA
+    if (!review || !review->send || !call || !room || !*room || strlen(room) > 128 || !nick || !*nick || !peer)
+        return false;
+    const QHostAddress address(QString::fromLatin1(peer));
+    if (address.isNull())
+        return false;
+    const QByteArray target(room);
+    if (review->callDialog && review->callRoom == target && review->callHost &&
+        review->callHost->owner == review->owner) {
+        review->callDialog->show();
+        review->callDialog->raise();
+        review->callDialog->activateWindow();
+        return true;
+    }
+    review->endCall();
+    auto host = std::make_shared<cc_native_review::CallHost>(
+        cc_native_review::CallHost{review->owner, review->generation, call});
+    if (!(*host)(call_allowed, target))
+        return false;
+    review->callHost = host;
+    review->callRoom = target;
+    review->callNick = nick;
+    auto *dialog = new OnyxCallDialog(
+        QString::fromUtf8(target), QString::fromUtf8(nick), QString::fromUtf8(review->scope.server),
+        QString::fromUtf8(review->scope.host), address,
+        [host, target](QString line) { return (*host)(call_send, target, line.toUtf8()); },
+        [host, target] { return (*host)(call_allowed, target); }, nullptr);
+    dialog->setObjectName("roomCall");
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    SetWindowLongPtrW(reinterpret_cast<HWND>(dialog->winId()), GWLP_HWNDPARENT,
+                      GetWindowLongPtrW(reinterpret_cast<HWND>(review->dialog->winId()), GWLP_HWNDPARENT));
+    review->callDialog = dialog;
+    dialog->show();
+    return true;
+#else
+    (void)review;
+    (void)call;
+    (void)room;
+    (void)nick;
+    (void)peer;
+    return false;
+#endif
+}
 void cc_review_reset(cc_native_review *review) {
     const QScopedValueRollback<int> dispatch(dispatchDepth, dispatchDepth + 1);
     if (!review)
@@ -155,6 +242,9 @@ void cc_review_reset(cc_native_review *review) {
     activePairReviews.remove(review);
 #endif
     review->send = nullptr;
+#ifdef COMIC_CHAT_MULTIMEDIA
+    review->endCall();
+#endif
     if (review->group)
         review->group->reset();
     review->dialog->reset();

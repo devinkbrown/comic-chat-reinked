@@ -1233,6 +1233,55 @@ void CIrcSocket::ShowDeviceReview(CWnd* owner) {
 #endif
 }
 #include "onyx_native/group_socket.inc"
+bool CIrcSocket::CanCall(const char* room) const {
+#ifdef COMIC_CHAT_NATIVE_DEVICE_REVIEW
+    // Native media is unencrypted: only a joined room whose verified policy
+    // currently permits plaintext, on an authenticated TLS session, may use it.
+    return room && *room && strlen(room) <= 128 && (*room == '#' || *room == '&') && CanReviewDevices() &&
+           VerifiedTls() && m_roomPolicies->allows(room) &&
+           m_roomPolicies->encryption(room) != ircv3::RoomEncryption::required;
+#else
+    (void)room;
+    return false;
+#endif
+}
+#ifdef COMIC_CHAT_NATIVE_DEVICE_REVIEW
+int CIrcSocket::RoomCallOperation(void* owner, unsigned generation, int operation, const char* room,
+                             const char* line, size_t length) {
+    auto& socket = *static_cast<CIrcSocket*>(owner);
+    if (socket.TransportGeneration() != generation || !socket.CanCall(room)) return false;
+    if (operation == call_allowed) return true;
+    if (operation != call_send || !line || !length || length > 510) return false;
+    const std::string_view raw(line, length);
+    if (raw.find_first_of("\r\n\0", 0, 3) != raw.npos) return false;
+    const auto message = ircv3::parse(raw);
+    if (!message || !message->prefix.empty() || !message->tags.empty()) return false;
+    const auto& p = message->parameters;
+    // The call dialog sends only its MEDIA verbs for this room and its own PING barrier.
+    const bool media = message->command == "MEDIA" && p.size() >= 2 && p[1] == room && !p[0].empty() &&
+                       p[0].find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ-") == std::string::npos;
+    const bool barrier = message->command == "PING" && p.size() == 1 && p[0].starts_with("comic-media-") &&
+                         p[0].size() <= 64;
+    return (media || barrier) && socket.QueueLine((std::string(raw) + "\r\n").c_str());
+}
+#endif
+bool CIrcSocket::ShowRoomCall(CWnd* owner, const char* room) {
+#ifdef COMIC_CHAT_NATIVE_DEVICE_REVIEW
+    if (!CanCall(room) || !AttachNativeReview(owner) || m_accountNick.empty()) return false;
+    CString address;
+    UINT port = 0;
+    if (!GetPeerName(address, port)) return false;
+    const cc_native_call_host host = [](void* socket, uint32_t generation, cc_call_operation operation,
+                                        const char* target, const char* line, size_t length) {
+        return RoomCallOperation(socket, generation, operation, target, line, length);
+    };
+    return cc_review_call_present(m_nativeReview, host, room, m_accountNick.c_str(), address) != 0;
+#else
+    (void)owner;
+    (void)room;
+    return false;
+#endif
+}
 void CIrcSocket::PollDeviceReview() {
 #ifdef COMIC_CHAT_NATIVE_DEVICE_REVIEW
     if (m_nativeReview && !CanReviewDevices()) ResetDeviceReview();

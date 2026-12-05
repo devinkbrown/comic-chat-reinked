@@ -57,6 +57,8 @@ protected:
 	afx_msg void OnViewStatusBar();
     afx_msg void OnOnyxDeviceReview();
     afx_msg void OnOnyxProtectedRoom();
+    afx_msg void OnOnyxRoomCall();
+    afx_msg void OnUpdateOnyxRoomCall(CCmdUI*);
     afx_msg void OnUpdateOnyxDeviceReview(CCmdUI*);
 	afx_msg void OnUpdateViewStatusBar(CCmdUI* pCmdUI);
 	afx_msg void OnUpdateFilePrintPreview(CCmdUI* pCmdUI);

@@ -57,13 +57,13 @@ jobs:
           cmake -S "$env:RUNNER_TEMP/zlib-1.4" -B "$env:RUNNER_TEMP/zlib-x64" -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DZLIB_BUILD_SHARED=OFF -DZLIB_BUILD_TESTING=OFF
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build "$env:RUNNER_TEMP/zlib-x64" --config Release --target zlibstatic
-      - name: Install MSVC Qt for the protected bridge
+      - name: Install MSVC Qt and Qt Multimedia for the protected bridge
         if: matrix.ui == 'protected'
         shell: pwsh
         run: |
           python -m pip install aqtinstall==3.3.0
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -m aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 --archives qtbase --outputdir "$env:RUNNER_TEMP/qt"
+          python -m aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 --modules qtmultimedia --archives qtbase qtmultimedia --outputdir "$env:RUNNER_TEMP/qt"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Add-Content $env:GITHUB_PATH "$env:RUNNER_TEMP/qt/6.8.3/msvc2022_64/bin"
       - name: Check out the protocol fixture

@@ -15,6 +15,8 @@ param(
     [switch]$TestNativeLatinPages,
     [switch]$TestNativePair,
     [switch]$TestNativePairBinding,
+    [switch]$TestNativeCall,
+    [switch]$TestNativeCallOnly,
     [string]$OnyxServer,
     [string]$ZlibLibrary,
     [string]$Zig = 'zig'
@@ -144,6 +146,8 @@ try {
         if ($TestNativeNavigation) { $poseFlags += '--native-navigation' }
         if ($TestNativeContinuation) { $poseFlags += '--native-continuation' }
         if ($TestNativeViewport) { $poseFlags += '--native-viewport' }
+        if ($TestNativeCall -or $TestNativeCallOnly) { $poseFlags += '--native-call' }
+        if ($TestNativeCallOnly) { $poseFlags += '--native-call-only' }
         if ($RuntimeDirectory) {
             $savedPath, $savedPlugins, $savedExpected = $env:PATH, $env:QT_PLUGIN_PATH, $env:COMIC_CHAT_EXPECT_RUNTIME
             try {

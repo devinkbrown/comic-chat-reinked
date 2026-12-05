@@ -47,6 +47,10 @@ class Socket : public CIrcSocket {
 #endif
     int fence = 0;
     bool armHold = false, blockWrites = false, sawBlocked = false, revoked = false;
+    // Room-call signaling observed on this socket. Holding the media key keeps the
+    // dialog before its device boundary, so the fixture never opens a real device.
+    bool holdMediaKey = false;
+    int mediaAcks = 0, mediaCandidates = 0, mediaKeys = 0;
     int Send(const void *p, int n, int flags) override {
         if (blockWrites) {
             sawBlocked = true;
@@ -185,6 +189,15 @@ class Socket : public CIrcSocket {
         if (armHold && strstr(line, ":E2EEKEY END account=mfcowner ")) {
             armHold = false;
             blockWrites = true;
+        }
+        if (strstr(line, " MEDIA OFFER-ACK ") || strstr(line, " MEDIA ANSWER-ACK "))
+            ++mediaAcks;
+        if (strstr(line, " MEDIA NATIVE "))
+            ++mediaCandidates;
+        if (strstr(line, " MEDIA NATIVE-MACKEY ")) {
+            ++mediaKeys;
+            if (holdMediaKey)
+                return;
         }
         std::string locked;
         if (FilterRoomTraffic(line, locked))
@@ -540,6 +553,19 @@ int main(int argc, char **argv) {
                     id = word();
                     c.ShowProtectedRoom(&owner, id.c_str());
                     reply("OK");
+                } else if (op == "CALLOK") {
+                    id = word();
+                    reply(c.CanCall(id.c_str()) ? "OK" : "NO");
+                } else if (op == "CALL") {
+                    id = word();
+                    c.holdMediaKey = true;
+                    reply(c.ShowRoomCall(&owner, id.c_str()) ? "OK" : "NO");
+                } else if (op == "MEDIA") {
+                    reply(std::to_string(c.mediaAcks) + " " + std::to_string(c.mediaCandidates) + " " +
+                          std::to_string(c.mediaKeys));
+                } else if (op == "PART") {
+                    id = word();
+                    reply(c.QueueLine(("PART " + id + "\r\n").c_str()) ? "OK" : "NO");
                 } else if (op == "JOIN") {
                     id = word();
                     reply(c.QueueLine(("JOIN " + id + "\r\n").c_str()) ? "OK" : "NO");
@@ -575,7 +601,7 @@ int main(int argc, char **argv) {
                     id = word();
                     val = ln;
                     char out[8192]{};
-                    const auto who = which == "d" ? "onyxDeviceReview" : "protectedRoom";
+                    const auto who = which == "d" ? "onyxDeviceReview" : which == "c" ? "roomCall" : "protectedRoom";
                     const bool ok = group_ui(who, op.c_str(), id.c_str(), val.c_str(), out, sizeof(out));
                     reply(ok ? ((op == "TEXT" || op=="POSEHASH") ? std::string(out) : "OK") : "NO");
                 }

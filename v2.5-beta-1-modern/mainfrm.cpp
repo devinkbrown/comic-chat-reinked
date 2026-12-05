@@ -44,6 +44,8 @@ BEGIN_MESSAGE_MAP(CMainFrame, CMDIFrameWnd)
 	ON_COMMAND(ID_VIEW_STATUS_BAR, OnViewStatusBar)
     ON_COMMAND(ID_ONYX_DEVICE_REVIEW, OnOnyxDeviceReview)
     ON_COMMAND(ID_ONYX_PROTECTED_ROOM, OnOnyxProtectedRoom)
+    ON_COMMAND(ID_ONYX_ROOM_CALL, OnOnyxRoomCall)
+    ON_UPDATE_COMMAND_UI(ID_ONYX_ROOM_CALL, OnUpdateOnyxRoomCall)
     ON_UPDATE_COMMAND_UI(ID_ONYX_PROTECTED_ROOM, OnUpdateOnyxDeviceReview)
     ON_UPDATE_COMMAND_UI(ID_ONYX_DEVICE_REVIEW, OnUpdateOnyxDeviceReview)
 	ON_UPDATE_COMMAND_UI(ID_VIEW_STATUS_BAR, OnUpdateViewStatusBar)
@@ -369,6 +371,14 @@ void CMainFrame::GetMessageString( UINT nID, CString& rMessage ) const {
 
 void CMainFrame::OnOnyxProtectedRoom() {
     serverConn.ShowProtectedRoom(this, currentRoom ? static_cast<LPCSTR>(currentRoom->m_strChannel) : "");
+}
+void CMainFrame::OnOnyxRoomCall() {
+    if (!serverConn.ShowRoomCall(this, currentRoom ? static_cast<LPCSTR>(currentRoom->m_strChannel) : ""))
+        SetMessageText("Room calls require a joined Onyx room with verified TLS, a signed-in account and a room "
+                       "policy permitting unencrypted media.");
+}
+void CMainFrame::OnUpdateOnyxRoomCall(CCmdUI* ui) {
+    ui->Enable(currentRoom && serverConn.CanCall(currentRoom->m_strChannel));
 }
 void CMainFrame::OnOnyxDeviceReview() {
     serverConn.ShowDeviceReview(this);

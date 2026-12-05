@@ -450,6 +450,10 @@ public:
     const char* AuthenticatedAccount() const;
     bool CanReviewDevices() const;
     void ShowProtectedRoom(CWnd* owner, const char* room);
+    bool CanCall(const char* room) const;
+    bool ShowRoomCall(CWnd* owner, const char* room);
+    static int RoomCallOperation(void* owner, unsigned generation, int operation,
+                                 const char* room, const char* line, size_t length);
     bool AttachNativeReview(CWnd* owner);
     void ShowDeviceReview(CWnd* owner);
     void PollDeviceReview();

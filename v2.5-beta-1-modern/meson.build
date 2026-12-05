@@ -67,13 +67,19 @@ if x64
 endif
 if ui != 'base'
   qt = dependency('qt6', modules: ['Core', 'Gui', 'Widgets', 'Network'], version: '>=6.2')
+  # Room calls use the shared Qt call dialog when Qt Multimedia 6.4 or newer is installed.
+  qt_media = dependency('qt6', modules: ['Multimedia'], version: '>=6.4', required: false)
+  bridge_args = ['/DCC_NATIVE_REVIEW_BUILD']
+  if qt_media.found()
+    bridge_args += '/DCOMIC_CHAT_MULTIMEDIA'
+  endif
   bridge = shared_library('classic_onyx_review',
     'onyx_native/review_bridge.cpp', 'onyx_native/group_workspace.cpp',
     '../portable-client/ircv3.cpp', '../portable-client/protected_room.cpp',
     '../portable-client/armor_session.cpp', '../portable-client/onyx_group.cpp',
     '../portable-client/onyx_backup.cpp', '../portable-client/onyx_members.cpp',
     '../portable-client/onyx_vault.cpp', '../portable-client/onyx_directory.cpp',
-    cpp_args: ['/DCC_NATIVE_REVIEW_BUILD'], dependencies: [qt] + armor_system,
+    cpp_args: bridge_args, dependencies: [qt, qt_media] + armor_system,
     link_with: armor, override_options: ['b_vscrt=from_buildtype'], install: true)
   link_targets += bridge
   defines += 'COMIC_CHAT_NATIVE_DEVICE_REVIEW'
@@ -133,6 +139,10 @@ if daemon != ''
     group_check = executable('native-group', 'tests/native-group.cpp', midl[0], objects: app.extract_all_objects(recursive: false),
       dependencies: native_deps, cpp_args: cpp_flags, link_with: widgets, link_depends: files(zlib), build_by_default: false)
     test('onyx-group', python, args: [files('tests/live-native-group.py'), daemon, group_check], timeout: 480, is_parallel: false)
+    if qt_media.found()
+      test('onyx-call', python, args: [files('tests/live-native-group.py'), daemon, group_check, '--native-call',
+        '--native-call-only'], timeout: 240, is_parallel: false)
+    endif
   endif
 endif
 install_data('cchat.hlp', install_dir: get_option('bindir'))

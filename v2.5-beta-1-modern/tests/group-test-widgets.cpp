@@ -13,6 +13,7 @@
 #include <QScreen>
 #include <QAccessible>
 #include <QPointer>
+#include <QComboBox>
 #include <windows.h>
 extern "C" __declspec(dllexport) int group_ui(const char *which, const char *operation, const char *id,
                                               const char *value, char *result, unsigned capacity) {
@@ -37,6 +38,8 @@ extern "C" __declspec(dllexport) int group_ui(const char *which, const char *ope
     }
     if (!w)
         return 0;
+    if (op == "VISIBLE")
+        return 1;
     auto *item = w->findChild<QWidget *>(id);
 #ifdef COMIC_CHAT_NATIVE_PAIR_BINDING
     if (op=="CHANGEBODY" || op=="CHANGESENDER" || op=="CHANGEPOSE") {
@@ -91,6 +94,12 @@ extern "C" __declspec(dllexport) int group_ui(const char *which, const char *ope
         QKeyEvent release(QEvent::KeyRelease,Qt::Key_Space,Qt::NoModifier);
         QApplication::sendEvent(button,&release);
         return 1;
+    }
+    if (op == "DEVICES") {
+        // A device list starts on the system default and locks while a call is joining or live.
+        auto *box = qobject_cast<QComboBox *>(item);
+        if (!box || box->count() < 1 || !box->itemData(0).toByteArray().isEmpty()) return 0;
+        return QByteArray(value) == "locked" ? !box->isEnabled() : box->isEnabled();
     }
     if (op == "SET") {
         if (auto *e = qobject_cast<QLineEdit *>(item))

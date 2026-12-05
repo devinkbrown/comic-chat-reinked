@@ -486,6 +486,7 @@
 #define IDC_PASSWORD_PROMPT             1604
 #define IDC_CREDENTIAL_LABEL            1605
 #define ID_ONYX_PROTECTED_ROOM          42838
+#define ID_ONYX_ROOM_CALL               42839
 #define ID_ONYX_DEVICE_REVIEW           42837
 #define ID_ONYX_DEVICE_POLL             32491
 #define ID_SASL_TIMEOUT                 32490
@@ -1167,7 +1168,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_3D_CONTROLS                     1
 #define _APS_NEXT_RESOURCE_VALUE        293
-#define _APS_NEXT_COMMAND_VALUE         42839
+#define _APS_NEXT_COMMAND_VALUE         42840
 #define _APS_NEXT_CONTROL_VALUE         1336
 #define _APS_NEXT_SYMED_VALUE           103
 #endif

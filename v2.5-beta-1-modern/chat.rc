@@ -237,6 +237,7 @@ BEGIN
         MENUITEM "&Disconnect",                 ID_SESSION_DISCONNECT
 #ifdef COMIC_CHAT_NATIVE_DEVICE_REVIEW
         MENUITEM "Verify Onyx &devices...",      ID_ONYX_DEVICE_REVIEW
+        MENUITEM "Room &call...",               ID_ONYX_ROOM_CALL
 #ifdef COMIC_CHAT_NATIVE_GROUP_ACCEPTANCE
         MENUITEM "&Protected Onyx room...",      ID_ONYX_PROTECTED_ROOM
 #endif
@@ -363,6 +364,7 @@ BEGIN
         MENUITEM "&Disconnect",                 ID_SESSION_DISCONNECT
 #ifdef COMIC_CHAT_NATIVE_DEVICE_REVIEW
         MENUITEM "Verify Onyx &devices...",      ID_ONYX_DEVICE_REVIEW
+        MENUITEM "Room &call...",               ID_ONYX_ROOM_CALL
 #ifdef COMIC_CHAT_NATIVE_GROUP_ACCEPTANCE
         MENUITEM "&Protected Onyx room...",      ID_ONYX_PROTECTED_ROOM
 #endif

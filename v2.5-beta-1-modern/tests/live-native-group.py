@@ -301,6 +301,86 @@ def check_bound_pair(owner,guest,boundary,retired):
         assert owner.ask("PAIRROUTE "+a)=="NO"
     print("Authenticated pair revision, identical replacement, replay, original joint body/speech pixels and "+boundary+" checks passed.",flush=True)
 
+def run_call(daemon,exe):
+    """Room calls in the original client: permission, device lists, signaling and teardown."""
+    with ExitStack() as stack:
+        tmp=Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="native-call-")))
+        certs=dict(re.findall(r'char (ca|cert|key)\[\] = R"PEM\((.*?)\)PEM";',(portable/"tls_fixture.h").read_text(),re.S))
+        for n,v in certs.items():(tmp/n).write_text(v,encoding="ascii")
+        der=tmp/"root.der";der.write_bytes(ssl.PEM_cert_to_DER_cert(certs["ca"]))
+        plain,tls=vacant_port(),vacant_port()
+        def udp_port():
+            with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
+                s.bind(("127.0.0.1",0));return s.getsockname()[1]
+        media,native=udp_port(),udp_port()
+        cfg=tmp/"onyx.toml"
+        cfg.write_text(f"""[node]
+id=1
+[network]
+server_name="localhost"
+[listen]
+host="127.0.0.1"
+irc={plain}
+media={media}
+native_media={native}
+media_host="127.0.0.1"
+[tls]
+enabled=true
+port={tls}
+cert_path="cert"
+key_path="key"
+dns_name="localhost"
+[sasl]
+enabled=true
+account_db="accounts.db"
+[accounts]
+pbkdf2_rounds=10000
+[media]
+enabled=true
+native_media_require_mac=true
+[limits]
+num_shards=1
+""")
+        process=subprocess.Popen([daemon,cfg],cwd=tmp,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        stack.callback(process.wait,10);stack.callback(process.terminate)
+        for i in range(100):
+            try:
+                with socket.create_connection(("127.0.0.1",plain),.15):break
+            except OSError:time.sleep(.05)
+        for name in ("mfcowner","mfcguest"):
+            w=Wire(tls,tmp/"ca",name,timeout=30);w.close()
+        windows=[Window(exe,tls,der,name,tmp/"backups") for name in ("mfcowner","mfcguest")]
+        for w in windows:stack.callback(w.close)
+        boxes=("callMicrophone","callSpeaker","callCamera")
+        for w in windows:
+            w.wait("READY","OK")
+            assert w.ask("CALLOK #mfccall")=="NO"  # not joined yet
+            w.ok("JOIN #mfccall")
+            w.wait("CALLOK #mfccall","OK")
+            assert w.ask("CALLOK #elsewhere")=="NO"
+        for w in windows:
+            w.ok("CALL #mfccall");w.ok("VISIBLE c -")
+            for box in boxes:w.ok(f"DEVICES c {box} open")
+            w.ok("CLICK c joinVoice")
+            for box in boxes:w.ok(f"DEVICES c {box} locked")
+            deadline=time.monotonic()+15
+            while time.monotonic()<deadline:
+                acks,candidates,keys=map(int,w.ask("MEDIA").split())
+                if acks and candidates and keys:break
+                time.sleep(.05)
+            else:raise RuntimeError(f"{w.account} call signaling stopped at {acks} {candidates} {keys}: "+w.ask("TEXT c callStatus"))
+            w.ok("VISIBLE c -")
+            w.ok("CALL #mfccall")  # an open call is raised, not duplicated
+        owner,guest=windows
+        owner.ok("PART #mfccall")
+        deadline=time.monotonic()+10
+        while time.monotonic()<deadline and owner.ask("VISIBLE c -")=="OK":time.sleep(.05)
+        assert owner.ask("VISIBLE c -")=="NO" and owner.ask("CALLOK #mfccall")=="NO"
+        assert owner.ask("CALL #mfccall")=="NO"
+        guest.ok("VISIBLE c -")
+        print("Original-client room calls: verified TLS/SASL sessions, plaintext room policy, device lists, "
+              "real Onyx offer/answer, native endpoint and key delivery, and teardown on leaving passed.",flush=True)
+
 def run(daemon,exe,scenario,poses=False):
     queued = scenario == "queue"
     with ExitStack() as stack:
@@ -474,7 +554,7 @@ num_shards=1
 
 if __name__=="__main__":
     poses = "--native-poses" in sys.argv[1:]
-    args=[Path(a).resolve() for a in sys.argv[1:] if a not in ("--native-poses","--native-balloons","--native-viewport","--native-continuation","--native-navigation","--native-latin-pages","--native-pair","--native-pair-binding")]
+    args=[Path(a).resolve() for a in sys.argv[1:] if a not in ("--native-call","--native-call-only","--native-poses","--native-balloons","--native-viewport","--native-continuation","--native-navigation","--native-latin-pages","--native-pair","--native-pair-binding")]
     scenarios=["retire","queue",("CAP","LOGOUT"),("ACCOUNT","OWNER"),("NICK","LOGOUT")]
     if poses: scenarios.insert(0,"downgrade")
     if "--native-viewport" in sys.argv: scenarios.insert(1,"disconnect")
@@ -483,5 +563,9 @@ if __name__=="__main__":
     if "--native-latin-pages" in sys.argv:
         from native_latin_acp import check_utf8_process
         check_utf8_process(args[1])
+    if "--native-call" in sys.argv:
+        run_call(*args)
+        if "--native-call-only" in sys.argv:
+            sys.exit(0)
     for scenario in scenarios:
         run(*args, scenario, poses)

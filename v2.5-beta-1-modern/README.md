@@ -229,6 +229,33 @@ the server.
 .\tests\test-classic-network.ps1 -TestName irc-armor -ZlibLibrary C:\path\to\libzs.lib -Zig C:\path\to\zig.exe -OnyxServer C:\path\to\onyx-server.exe
 ```
 
+## Onyx room calls
+
+x64 builds with the Onyx bridge (`-Donyx_ui=device` or `protected`, or NMake with
+`ONYX_REVIEW_LIB`) add **Room call...** to the Room and Member menus when the bridge
+was built with Qt Multimedia 6.4 or newer. It opens the same call window as the
+portable client, on the client's verified connection. The window lists the
+available microphones, speakers and cameras, starting on the system defaults. The
+lists update when devices change and lock while the call is live. Choose **Join with
+microphone** or **Join with microphone and camera**; **Leave call** or closing the
+window stops capture.
+
+Calls need a signed-in account over verified TLS and a joined room whose verified
+policy permits plaintext. Native UDP media carries **unencrypted audio and video**,
+and the window says so before joining. Rooms that require end-to-end encryption
+refuse calls. Leaving the room, disconnecting, a nickname or account change, or a
+policy change ends the call. The client writes only the call's own `MEDIA` commands
+for that room and its `PING` barrier.
+
+`live-native-group.py --native-call` (or `test-classic-network.ps1 -TestName native-group -TestNativeCall`)
+runs two original clients against a disposable Onyx daemon with native media. It
+checks the room and policy permission, the device lists, real offer/answer
+signaling through the original socket, delivery of the native endpoint and media
+key, and that leaving the room closes the call. The fixture withholds the media key
+from the dialog so it never opens a microphone, speaker or camera. Device capture
+and playback are covered by the portable client's tests, which use the same
+dialog code.
+
 ## Checking 32-bit and 64-bit Windows behavior
 
 Run `tests\test-classic-network.ps1 -TestName native-width` from each architecture's

@@ -44,6 +44,14 @@ typedef int (*cc_native_page)(void* owner, uint32_t generation, const char* room
                               size_t length, unsigned page, unsigned* pixels, size_t count, unsigned* pages);
 CC_REVIEW_API void cc_review_enable_page_navigation(cc_native_review*, cc_native_page);
 CC_REVIEW_API void cc_review_group_present(cc_native_review *, const char *room);
+// Native room calls run the shared Qt call dialog on the same verified connection.
+// The host answers call_allowed and validates every call_send line before writing it.
+enum cc_call_operation { call_allowed, call_send };
+typedef int (*cc_native_call_host)(void *owner, uint32_t generation, enum cc_call_operation operation,
+                                   const char *room, const char *line, size_t length);
+// Returns false when the bridge was built without Qt Multimedia or the host refuses the room.
+CC_REVIEW_API int cc_review_call_present(cc_native_review *, cc_native_call_host, const char *room,
+                                         const char *nick, const char *peer_address);
 CC_REVIEW_API void cc_review_reset(cc_native_review *);
 // Returns true while a retired window is waiting for its last UI handler to return.
 CC_REVIEW_API int cc_review_poll(void);
