@@ -876,7 +876,7 @@ private:
         if (!socket || registered) return;
         statusBar()->showMessage("Connected to " + serverName + "; registering nickname " + nickName + "…");
         std::set<std::string> wanted{"batch", "draft/chathistory", "draft/message-editing", "echo-message",
-                                     "labeled-response", "message-tags", "server-time"};
+                                     "labeled-response", "message-tags", "multi-prefix", "server-time"};
         if (verifiedTls() && !authMechanism.empty())
             wanted.insert({"account-tag", "draft/message-redaction", "draft/read-marker", "onyx/bouncer", "onyx/session-sync"});
         // Passwords try SCRAM first. PLAIN stays as the fallback because Onyx only

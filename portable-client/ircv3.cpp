@@ -1538,25 +1538,40 @@ bool ServerSyntax::is_prefix_mode(char mode) const {
     return mode && prefix_modes_.find(mode) != std::string::npos;
 }
 
+namespace {
+// Member symbols in use across IRC servers. None may begin a nickname, so a
+// symbol the server's 005 leaves out is still a status, not part of the name.
+constexpr std::string_view known_prefix_symbols = "*!.~&@%+";
+constexpr std::string_view known_prefix_modes = "YQqqaohv";
+} // namespace
+
 std::string ServerSyntax::strip_prefixes(std::string_view& nick) const {
     std::string modes;
     while (nick.size() > 1) {
-        const auto at = prefix_symbols_.find(nick.front());
-        if (at == std::string::npos) break;
-        modes += prefix_modes_[at];
+        if (const auto at = prefix_symbols_.find(nick.front()); at != std::string::npos) {
+            modes += prefix_modes_[at];
+        } else if (const auto known = known_prefix_symbols.find(nick.front()); known != std::string_view::npos) {
+            modes += known_prefix_modes[known];
+        } else {
+            break;
+        }
         nick.remove_prefix(1);
     }
     return modes;
 }
 
 int ServerSyntax::rank(char mode) const {
+    switch (mode) {
+    case 'Y': case 'Q': case 'q': case 'y': return 3;
+    case 'a': case 'o': case 'h': return 2;
+    case 'v': return 1;
+    default: break;
+    }
+    // An unfamiliar status letter ranks by its place in the server's order.
     const auto at = prefix_modes_.find(mode);
     if (!mode || at == std::string::npos) return 0;
     const auto op = prefix_modes_.find('o');
-    if (op == std::string::npos) return mode == 'v' ? 1 : 2;
-    if (at < op) return 3;
-    if (at == op || mode == 'h') return 2;
-    return 1;
+    return op == std::string::npos || at < op ? 2 : 1;
 }
 
 bool ServerSyntax::takes_argument(char mode, bool add) const {

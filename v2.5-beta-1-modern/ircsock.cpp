@@ -1398,9 +1398,10 @@ void CIrcSocket::BeginAccountLogin(const char* nick, const char* realName) {
     m_scramAnswered = m_scramFinalAck = m_secondFactorPending = m_identifyPending = false;
     m_heldWelcome.clear();
 #ifdef COMIC_CHAT_NATIVE_GROUP_ACCEPTANCE
-    const auto start = m_capabilities->begin({"message-tags","account-tag","echo-message"},mechanism);
+    const auto start = m_capabilities->begin({"message-tags","account-tag","echo-message","multi-prefix"},mechanism);
 #else
-    const auto start = m_capabilities->begin({}, mechanism);
+    // Every member status, not only the highest, so ranks the classic list lacks still parse.
+    const auto start = m_capabilities->begin({"multi-prefix"}, mechanism);
 #endif
     auto* wnd = AfxGetMainWnd();
     m_accountDeadline = GetTickCount64() + 30000;

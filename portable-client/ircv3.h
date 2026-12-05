@@ -39,8 +39,10 @@ std::string base64_encode(std::string_view data);
 std::optional<std::string> base64_decode(std::string_view text);
 
 // Channel-mode syntax from RPL_ISUPPORT (005): member prefixes, which modes
-// take an argument, and how many changes one MODE line may carry. Without a
-// 005 it describes a classic IRCX server: owner ., host @ and voice +.
+// take an argument, and how many changes one MODE line may carry. Every
+// common member symbol is recognised even when 005 omits it or never comes:
+// Onyx * and !, owner ~ and IRCX ., admin &, operator @, half-operator %,
+// voice +. With multi-prefix a nickname may carry several.
 struct ModeChange {
     bool add{true};
     char mode{};
@@ -52,7 +54,8 @@ public:
     void apply_isupport(const std::vector<std::string>& tokens);
     // Removes leading member-status symbols and returns their mode letters.
     std::string strip_prefixes(std::string_view& nick) const;
-    // 3 above operator (owner and higher), 2 operator, 1 voice, 0 not a member status.
+    // 3 owner and higher, 2 operator (admin, operator, half-operator), 1 voice,
+    // 0 not a member status.
     int rank(char mode) const;
     bool is_prefix_mode(char mode) const;
     std::vector<ModeChange> parse(std::string_view flags, const std::vector<std::string>& arguments) const;
@@ -63,7 +66,7 @@ public:
 
 private:
     bool takes_argument(char mode, bool add) const;
-    std::string prefix_modes_{"qov"}, prefix_symbols_{".@+"};
+    std::string prefix_modes_{"YQqqaohv"}, prefix_symbols_{"*!.~&@%+"};
     std::string always_{"bk"}, on_set_{"l"};
     std::size_t modes_{0};
 };

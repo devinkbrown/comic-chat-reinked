@@ -120,6 +120,11 @@ bool serverSyntax() {
     if (boss.GetName() != "boss" || !boss.IsOwner() || admin.GetName() != "admin" || !admin.IsOwner() ||
         voice.GetName() != "vee" || !voice.CheckFlag(UF_HASVOICE) || voice.IsOperator() ||
         plain.GetName() != "carol" || plain.IsOperator()) return false;
+    // multi-prefix stacks symbols, and ones this PREFIX omits still count.
+    CUserInfo stacked("@+dana", nullptr), founder("~erin", nullptr), half("%finn", nullptr);
+    if (stacked.GetName() != "dana" || !stacked.IsOperator() || !stacked.CheckFlag(UF_HASVOICE) ||
+        founder.GetName() != "erin" || !founder.IsOwner() || half.GetName() != "finn" || !half.IsOperator() ||
+        half.IsOwner()) return false;
     CaptureProto room;
     room.m_strChannel = "#fixture";
     // ChatSetMode compares with the current room's modes.

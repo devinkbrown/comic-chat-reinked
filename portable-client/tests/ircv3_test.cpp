@@ -2,6 +2,7 @@
 
 #include <iostream>
 #include <stdexcept>
+#include <tuple>
 
 #define CHECK(expression) do { \
     if (!(expression)) { \
@@ -16,11 +17,28 @@ int main() {
         ircv3::ServerSyntax syntax;
         std::string_view owner = ".alice";
         CHECK(syntax.strip_prefixes(owner) == "q" && owner == "alice" && syntax.rank('q') == 3);
+        // Before any 005, every common symbol, stacked as multi-prefix sends them.
+        for (const auto& [shown, modes, rank] : std::vector<std::tuple<std::string, std::string, int>>{
+                 {"~founder", "q", 3}, {"&admin", "a", 2}, {"%half", "h", 2}, {"@+both", "ov", 2},
+                 {"*!top", "YQ", 3}, {"+v", "v", 1}}) {
+            std::string_view nick = shown;
+            const auto found = syntax.strip_prefixes(nick);
+            CHECK(found == modes && nick == shown.substr(modes.size()) && syntax.rank(found.front()) == rank);
+        }
+        CHECK(syntax.parse("+ah", {"a1", "h1"}).size() == 2);
         syntax.apply_isupport({"PREFIX=(YQqov)*!.@+", "CHANMODES=beI,k,l,imnpst", "MODES=4"});
         std::string_view star = "*!bob", plain = "carol", lone = "@";
         CHECK(syntax.strip_prefixes(star) == "YQ" && star == "bob");
         CHECK(syntax.strip_prefixes(plain).empty() && plain == "carol");
         CHECK(syntax.strip_prefixes(lone).empty() && lone == "@");
+        // Symbols this server's PREFIX leaves out still count, by their usual rank.
+        std::string_view legacy = "~@%legacy";
+        CHECK(syntax.strip_prefixes(legacy) == "qoh" && legacy == "legacy");
+        syntax.apply_isupport({"PREFIX=(ov)@+"});
+        std::string_view founder = "~@founder";
+        CHECK(syntax.strip_prefixes(founder) == "qo" && founder == "founder" && syntax.rank('q') == 3);
+        CHECK(!syntax.is_prefix_mode('q') && syntax.parse("+q", {}).size() == 1);
+        syntax.apply_isupport({"PREFIX=(YQqov)*!.@+"});
         CHECK(syntax.rank('Y') == 3 && syntax.rank('q') == 3 && syntax.rank('o') == 2 && syntax.rank('v') == 1);
         CHECK(syntax.rank('b') == 0 && syntax.is_prefix_mode('Q') && !syntax.is_prefix_mode('l'));
         const auto changes = syntax.parse("+ov-k+lb", {"alice", "bob", "secret", "12", "*!*@spam"});
@@ -597,6 +615,7 @@ int main() {
         feed(":Me!u@h JOIN #r");
         feed(":irc.test 353 Me = #r :x[1] X{1}");
         CHECK(session.members().size() == 3);
-        CHECK(feed(":irc.test 353 Me = #r :bad,name *star #chan").members.empty());
+        // *star is an Onyx member status on star; the others are not nicknames.
+        CHECK(feed(":irc.test 353 Me = #r :bad,name *star #chan").members == std::vector<std::string>{"star"});
     }
 }
