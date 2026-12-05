@@ -124,7 +124,7 @@ int main() {
     CHECK(caps.auth() == Auth::authenticated);
     CHECK(receive(":s CAP * ACK :message-tags") == Lines{"CAP END"});
     CHECK(receive(":s 901 me me!u@h :Logged out").empty() && caps.auth() == Auth::failed);
-    for (const auto* mechanism : {"PLAIN", "SESSION-TOKEN"}) {
+    for (const auto* mechanism : {"PLAIN", "SESSION-TOKEN", "EXTERNAL"}) {
         caps.begin({}, mechanism);
         CHECK(receive(":s CAP * LS :sasl") == Lines{"CAP REQ :sasl"});
         CHECK(receive(":s CAP * ACK :sasl") == Lines{"AUTHENTICATE " + std::string(mechanism)});

@@ -67,6 +67,12 @@ QList<QByteArray> trustRoots(bool &systemWindows) {
 void ArmorSession::reset() {
     cc_armor_destroy(client);
     client = nullptr;
+    clientCertFp.clear();
+}
+QByteArray ArmorSession::peerFingerprint() const {
+    uint8_t fingerprint[32];
+    if (!client || cc_armor_peer_fingerprint(client, fingerprint) != 1) return {};
+    return QByteArray(reinterpret_cast<const char *>(fingerprint), sizeof fingerprint);
 }
 ArmorSession::Result ArmorSession::finish(const char *error, const cc_armor_output &out) {
     if (error) {
@@ -75,7 +81,7 @@ ArmorSession::Result ArmorSession::finish(const char *error, const cc_armor_outp
     }
     return {copy(out.wire), copy(out.plain), {}, out.ready != 0, out.peer_closed != 0};
 }
-ArmorSession::Result ArmorSession::start(const QString &host) {
+ArmorSession::Result ArmorSession::start(const QString &host, const Options &options) {
     reset();
     bool systemWindows = false;
     const auto roots = trustRoots(systemWindows);
@@ -95,6 +101,12 @@ ArmorSession::Result ArmorSession::start(const QString &host) {
     cc_armor_output out{};
     auto error = cc_armor_create(&client, view(name), anchors.data(), anchors.size(),
                                  QDateTime::currentSecsSinceEpoch(), systemWindows);
+    uint8_t fingerprint[32];
+    if (!error && !options.identityPem.isEmpty()) {
+        error = cc_armor_set_client_identity(client, view(options.identityPem), fingerprint);
+        if (!error) clientCertFp = QByteArray(reinterpret_cast<const char *>(fingerprint), sizeof fingerprint);
+    }
+    if (!error && options.allowUnverified) error = cc_armor_allow_unverified(client);
     if (!error) error = cc_armor_start(client, &out);
     return finish(error, out);
 }

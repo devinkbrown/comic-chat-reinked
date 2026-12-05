@@ -32,17 +32,151 @@ class TestTlsServer final : public QTcpServer {
 public:
     QSslSocket *peer = nullptr;
     QByteArray received;
+    QSslSocket::PeerVerifyMode verifyMode = QSslSocket::VerifyNone;
 
 protected:
     void incomingConnection(qintptr descriptor) override {
         peer = new QSslSocket(this);
         peer->setLocalCertificate(QSslCertificate(tls_fixture::cert));
         peer->setPrivateKey(QSslKey(tls_fixture::key, QSsl::Rsa));
-        peer->setPeerVerifyMode(QSslSocket::VerifyNone);
+        peer->setPeerVerifyMode(verifyMode);
         connect(peer, &QTcpSocket::readyRead, this, [this] { received += peer->readAll(); });
         if (peer->setSocketDescriptor(descriptor)) peer->startServerEncryption();
     }
 };
+
+// Unverified TLS ("Accept invalid server certificates") with a client
+// certificate and SASL EXTERNAL against a server whose CA is not trusted.
+static bool clientCertificateFlow(QApplication &app) {
+    QTemporaryFile identity;
+    if (!identity.open() || identity.write(tls_fixture::client_cert) <= 0 || identity.write(tls_fixture::client_key) <= 0 ||
+        !identity.flush()) return false;
+    identity.close();
+    TestTlsServer server;
+    server.verifyMode = QSslSocket::QueryPeer;
+    if (!server.listen(QHostAddress::LocalHost, 0)) return false;
+    ChatWindow window;
+    window.show();
+    const QByteArray &received = server.received;
+    QSslSocket *const &peer = server.peer;
+    bool gated = false;
+    const auto configure = [&](bool withCertificate) {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        dialog->findChild<QLineEdit *>("ircServer")->setText("127.0.0.1");
+        dialog->findChild<QSpinBox *>("ircPort")->setValue(server.serverPort());
+        dialog->findChild<QLineEdit *>("ircNickname")->setText("Guest");
+        dialog->findChild<QLineEdit *>("ircChannel")->setText("#certs");
+        auto *onyx = dialog->findChild<QCheckBox *>("ircOnyx");
+        auto *auth = dialog->findChild<QComboBox *>("ircAuth");
+        auto *model = qobject_cast<QStandardItemModel *>(auth->model());
+        onyx->setChecked(true);
+        auth->setCurrentIndex(auth->findData("PLAIN"));
+        dialog->findChild<QCheckBox *>("ircInsecure")->setChecked(true);
+        // Unverified TLS cannot carry passwords, tokens or Onyx policy.
+        gated = !onyx->isChecked() && !onyx->isEnabled() && auth->currentData().toString().isEmpty() &&
+                model && !model->item(auth->findData("PLAIN"))->isEnabled() &&
+                !model->item(auth->findData("SESSION-TOKEN"))->isEnabled() &&
+                model->item(auth->findData("EXTERNAL"))->isEnabled();
+        auth->setCurrentIndex(auth->findData("EXTERNAL"));
+        dialog->findChild<QLineEdit *>("ircClientCertificate")->setText(withCertificate ? identity.fileName() : QString());
+        dialog->accept();
+    };
+    QAction *connectAction = nullptr;
+    for (auto *action : window.findChildren<QAction *>())
+        if (action->text() == "Connect") connectAction = action;
+    if (!connectAction) return false;
+    QTimer::singleShot(0, &window, [&] { configure(false); });
+    connectAction->trigger();
+    if (!gated || !window.statusBar()->currentMessage().contains("requires TLS and a client certificate") ||
+        window.findChild<QTcpSocket *>()) {
+        std::cerr << "Client certificate dialog gating failed\n";
+        return false;
+    }
+    gated = false;
+    QTimer::singleShot(0, &window, [&] { configure(true); });
+    connectAction->trigger();
+    if (!gated || !waitFor(app, [&] { return peer && received.contains("CAP LS 302\r\n"); })) {
+        std::cerr << "Unverified TLS registration failed: " << window.statusBar()->currentMessage().toStdString() << '\n';
+        return false;
+    }
+    const QSslCertificate client(tls_fixture::client_cert);
+    if (peer->peerCertificate() != client) { std::cerr << "Server did not receive the client certificate\n"; return false; }
+    auto *label = window.findChild<QLabel *>("tlsIdentity");
+    const auto hex = [](const QSslCertificate &c) {
+        return QString::fromLatin1(c.digest(QCryptographicHash::Sha256).toHex(':').toUpper());
+    };
+    if (!label || !label->text().contains("not verified") ||
+        !label->toolTip().contains(hex(QSslCertificate(tls_fixture::cert))) || !label->toolTip().contains(hex(client))) {
+        std::cerr << "Unverified TLS identity was not shown\n";
+        return false;
+    }
+    peer->write(":s CAP * LS :sasl=EXTERNAL account-tag onyx/session-sync\r\n");
+    if (!waitFor(app, [&] { return received.contains("CAP REQ :sasl\r\n"); })) return false;
+    peer->write(":s CAP * ACK :sasl\r\n");
+    if (!waitFor(app, [&] { return received.contains("AUTHENTICATE EXTERNAL\r\n"); })) return false;
+    peer->write("AUTHENTICATE +\r\n");
+    if (!waitFor(app, [&] { return received.endsWith("AUTHENTICATE EXTERNAL\r\nAUTHENTICATE +\r\n"); })) return false;
+    peer->write(":s 900 Guest Guest!id@host guest :Logged in\r\n:s 903 Guest :SASL succeeded\r\n");
+    if (!waitFor(app, [&] { return received.contains("CAP END\r\n"); })) return false;
+    peer->write(":s 001 Guest :welcome\r\n");
+    if (!waitFor(app, [&] { return received.contains("JOIN #certs\r\n"); })) return false;
+    for (auto *action : window.findChildren<QAction *>())
+        if (action->text() == "Verify Onyx devices") action->trigger();
+    if (auto *review = window.findChild<QDialog *>("onyxDeviceReview"); review && review->isVisible()) {
+        std::cerr << "Device review opened over unverified TLS\n";
+        return false;
+    }
+    return true;
+}
+
+// A server with its own certificate (untrusted CA) is accepted only when its
+// fingerprint matches the trusted one, and then counts as verified TLS.
+static bool pinnedCertificateFlow(QApplication &app) {
+    const auto digest = QSslCertificate(tls_fixture::cert).digest(QCryptographicHash::Sha256);
+    for (const bool match : {false, true}) {
+        TestTlsServer server;
+        if (!server.listen(QHostAddress::LocalHost, 0)) return false;
+        ChatWindow window;
+        window.show();
+        const QByteArray &received = server.received;
+        QSslSocket *const &peer = server.peer;
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            dialog->findChild<QLineEdit *>("ircServer")->setText("127.0.0.1");
+            dialog->findChild<QSpinBox *>("ircPort")->setValue(server.serverPort());
+            dialog->findChild<QLineEdit *>("ircNickname")->setText("Guest");
+            dialog->findChild<QLineEdit *>("ircChannel")->setText("#pinned");
+            const auto pin = match ? QString::fromLatin1(digest.toHex(':')) : QString(64, QLatin1Char('0'));
+            dialog->findChild<QLineEdit *>("ircPinnedCertificate")->setText(pin);
+            dialog->accept();
+        });
+        for (auto *action : window.findChildren<QAction *>())
+            if (action->text() == "Connect") { action->trigger(); break; }
+        auto *client = window.findChild<QTcpSocket *>();
+        if (!client) return false;
+        if (!match) {
+            const bool refused = waitFor(app, [&] {
+                return peer && client->state() == QAbstractSocket::UnconnectedState &&
+                       window.statusBar()->currentMessage().contains("different certificate");
+            });
+            if (!refused || !received.isEmpty()) { std::cerr << "Wrong pinned certificate was accepted\n"; return false; }
+            continue;
+        }
+        if (!waitFor(app, [&] { return peer && received.contains("CAP LS 302\r\n"); })) {
+            std::cerr << "Pinned certificate connection failed: " << window.statusBar()->currentMessage().toStdString() << '\n';
+            return false;
+        }
+        auto *label = window.findChild<QLabel *>("tlsIdentity");
+        if (!label || !label->text().contains("trusted certificate") ||
+            !label->toolTip().contains(QString::fromLatin1(digest.toHex(':').toUpper()))) {
+            std::cerr << "Pinned certificate was not shown as verified\n";
+            return false;
+        }
+    }
+    return true;
+}
 
 static bool accountFlow(QApplication &app, const QString &mechanism, bool trusted, bool accept) {
     TestTlsServer server;
@@ -872,6 +1006,8 @@ int main(int argc, char **argv) {
     if (!waitFor(app, [&] { return tlsWindow.statusBar()->currentMessage().contains("handshake timed out"); })) return 31;
 
     if (!accountFlow(app, "PLAIN", false, false)) { std::cerr << "Untrusted certificate test failed\n"; return 22; }
+    if (!pinnedCertificateFlow(app)) { std::cerr << "Pinned server certificate test failed" << std::endl; return 34; }
+    if (!clientCertificateFlow(app)) { std::cerr << "Client certificate and unverified TLS test failed" << std::endl; return 33; }
     QTemporaryFile testCa;
     if (!testCa.open() || testCa.write(tls_fixture::ca) <= 0 || !testCa.flush()) return 26;
     testCa.close();

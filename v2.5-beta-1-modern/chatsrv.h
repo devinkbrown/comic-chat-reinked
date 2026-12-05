@@ -32,6 +32,13 @@ public:
 	UINT  m_nPort;
     BOOL  m_bUseTls;
     BOOL  m_bOnyx = FALSE;
+    // PEM file with a client certificate and its unencrypted private key.
+    LPSTR m_pszClientCert;
+    // SECURITY: accept any server certificate. Never with Onyx or SASL.
+    BOOL  m_bAllowUnverified;
+    // SHA-256 of the one server certificate to trust (hex), for servers with
+    // their own certificate. A match counts as verified TLS.
+    LPSTR m_pszPinnedCert;
 	UINT  m_nAuthenticationType;
 	LPSTR m_pszUserName;
 	LPSTR m_pszPassword;
@@ -48,13 +55,23 @@ public:
 		authtypeCustomPackages = 3,
         authtypeSaslPlain = 4,
         authtypeSaslToken = 5,
+        authtypeSaslExternal = 6,
 	};
-    static bool UsesSasl(UINT type) { return type == authtypeSaslPlain || type == authtypeSaslToken; }
+    static bool UsesSasl(UINT type) {
+        return type == authtypeSaslPlain || type == authtypeSaslToken || type == authtypeSaslExternal;
+    }
+    // Unverified TLS cannot protect account proofs or Onyx trust decisions.
+    BOOL AllowsUnverifiedTls() const {
+        return m_bAllowUnverified && !(m_pszPinnedCert && *m_pszPinnedCert) && !m_bOnyx && !UsesSasl(m_nAuthenticationType);
+    }
 protected:
 	enum DataType
 	{
 		datatypeUseTls = 0x07,
         datatypeOnyx = 0x08,
+        datatypeClientCert = 0x09,
+        datatypeAllowUnverified = 0x0A,
+        datatypePinnedCert = 0x0B,
 		datatypePort 					= 0x01,
 		datatypeAuthenticationType 		= 0x02,
 		datatypeUserName				= 0x03,
@@ -195,6 +212,9 @@ public:
 		UINT  	m_nPort;
         BOOL m_bUseTls = FALSE;
         BOOL m_bOnyx = FALSE;
+        CString m_strClientCert;
+        BOOL m_bAllowUnverified = FALSE;
+        CString m_strPinnedCert;
 		UINT  	m_nAuthenticationType;
 		CString m_strUserName;
 		CString m_strPassword;

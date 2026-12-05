@@ -85,6 +85,43 @@ void transportSettings() {
         check(unverified.closeError && unverified.received.empty() && !unverified.AuthenticatedAccount(),
               "SASL cannot send registration or credentials over plaintext");
     }
+    TestProfile identity("example.test");
+    identity.m_pszClientCert = strdup("C:/certs/me.pem");
+    identity.m_bAllowUnverified = TRUE;
+    check(identity.WriteToData(&bytes, &length), "write client certificate profile");
+    TestProfile withIdentity("example.test", bytes, length);
+    free(bytes);
+    check(withIdentity.m_bUseTls && withIdentity.m_pszClientCert && !strcmp(withIdentity.m_pszClientCert, "C:/certs/me.pem") &&
+          withIdentity.m_bAllowUnverified && withIdentity.AllowsUnverifiedTls(),
+          "client certificate and unverified TLS persist and imply TLS");
+    withIdentity.m_bOnyx = TRUE;
+    check(!withIdentity.AllowsUnverifiedTls(), "Onyx never runs over unverified TLS");
+    withIdentity.m_bOnyx = FALSE;
+    for (unsigned char type : {4, 5, 6}) {
+        withIdentity.m_nAuthenticationType = type;
+        check(!withIdentity.AllowsUnverifiedTls(), "SASL never runs over unverified TLS");
+    }
+    TestProfile pinned("example.test");
+    const std::string pin(64, 'a');
+    pinned.m_pszPinnedCert = strdup(pin.c_str());
+    pinned.m_bAllowUnverified = TRUE;
+    check(pinned.WriteToData(&bytes, &length), "write pinned certificate profile");
+    TestProfile withPin("example.test", bytes, length);
+    free(bytes);
+    check(withPin.m_bUseTls && withPin.m_pszPinnedCert && pin == withPin.m_pszPinnedCert && !withPin.AllowsUnverifiedTls(),
+          "a pinned certificate persists and replaces unverified TLS");
+    uint8_t digest[32];
+    check(CClassicIrcTransport::ParseFingerprint("AB:cd ef-01" "23456789abcdef0123456789abcdef0123456789abcdef0123456789", digest) &&
+          digest[0] == 0xab && digest[1] == 0xcd && digest[2] == 0xef && digest[31] == 0x89,
+          "fingerprints accept separators and either case");
+    check(!CClassicIrcTransport::ParseFingerprint("abcd", digest) &&
+          !CClassicIrcTransport::ParseFingerprint(std::string(65, 'a').c_str(), digest) &&
+          !CClassicIrcTransport::ParseFingerprint(std::string(64, 'g').c_str(), digest),
+          "fingerprints must be exactly 64 hex digits");
+    unsigned char external[]{2, 6};
+    TestProfile certificateLogin("example.test", external, sizeof(external));
+    check(certificateLogin.m_bUseTls && CChatServer::UsesSasl(certificateLogin.m_nAuthenticationType),
+          "SASL EXTERNAL requires TLS");
     unsigned char truncated[]{1};
     TestProfile damaged("example.test", truncated, sizeof(truncated));
     check(damaged.m_bUseTls, "truncated profile cannot enable plaintext login");

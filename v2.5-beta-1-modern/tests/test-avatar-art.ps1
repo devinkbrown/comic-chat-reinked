@@ -24,6 +24,11 @@ try {
     if ($LASTEXITCODE) { throw 'Shipped art no longer loads' }
     & $probe --balloon-dpi
     if ($LASTEXITCODE) { throw 'Balloon width regression failed' }
+    # Member-list portraits come from the color faces, not the grayscale icons.
+    foreach ($name in 'anna', 'bolo') {
+        & $probe --portrait "comicart\$name.avb" color
+        if ($LASTEXITCODE) { throw "Member portrait for $name is not in color" }
+    }
     & python ..\scripts\test_remaster_comic_art.py --native-probe $probe
     if ($LASTEXITCODE) { throw 'Avatar GDI regression failed' }
 } finally {

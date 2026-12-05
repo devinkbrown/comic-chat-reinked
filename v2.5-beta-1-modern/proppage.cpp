@@ -3,6 +3,7 @@
 
 #include "stdafx.h"
 #include "chat.h"
+#include "classic_irc_transport.h"
 #include "setupdlg.h"
 #include "ui.h"
 #include "bbox.h"
@@ -1786,6 +1787,10 @@ BEGIN_MESSAGE_MAP(CServersPage, CCSPropertyPage)
 	ON_BN_CLICKED(IDC_SRV_REMEMBER_PWD, OnChangeServerProp)
     ON_BN_CLICKED(IDC_SERVER_TLS, OnToggleServerTls)
     ON_BN_CLICKED(IDC_SERVER_ONYX, OnToggleOnyx)
+    ON_BN_CLICKED(IDC_SERVER_INSECURE, OnToggleUnverified)
+    ON_BN_CLICKED(IDC_SERVER_CLIENT_CERT_BROWSE, OnBrowseClientCert)
+    ON_EN_CHANGE(IDC_SERVER_CLIENT_CERT, OnChangeServerProp)
+    ON_EN_CHANGE(IDC_SERVER_PINNED_CERT, OnChangeServerProp)
 	//}}AFX_MSG_MAP
 END_MESSAGE_MAP()
 
@@ -1958,7 +1963,15 @@ DWORD dwUpdateHint)
         const bool enabled = nSelServer != CB_ERR;
         const bool account = CChatServer::UsesSasl(m_nSecurity);
         EnableControlRange(IDC_SERVER_SECURITY, IDC_SRV_REMEMBER_PWD, enabled);
-        GetDlgItem(IDC_SERVER_TLS)->EnableWindow(enabled && !m_onyx && !account);
+        GetDlgItem(IDC_SERVER_TLS)->EnableWindow(enabled && !m_onyx && !account && !m_allowUnverified &&
+                                                 m_strClientCert.IsEmpty());
+        // Unverified TLS cannot protect account proofs or Onyx trust decisions.
+        GetDlgItem(IDC_SERVER_INSECURE)->EnableWindow(enabled && !m_onyx && !account);
+        GetDlgItem(IDC_SERVER_PINNED_CERT)->EnableWindow(enabled);
+        GetDlgItem(IDC_SERVER_PINNED_LABEL)->EnableWindow(enabled);
+        SetDlgItemText(IDC_NOPWD_MESSAGE, m_nSecurity == CChatServer::authtypeSaslExternal ?
+                       "Your client certificate signs in. Set it above." :
+                       "Account credentials are requested when connecting.");
         GetDlgItem(IDC_NOPWD_MESSAGE)->ShowWindow(account ? SW_SHOW : SW_HIDE);
         GetDlgItem(IDC_SRV_USERNAME_LABEL)->EnableWindow(enabled && (account || m_nSecurity == 1));
         GetDlgItem(IDC_SRV_USERNAME)->EnableWindow(enabled && (account || m_nSecurity == 1));
@@ -2140,6 +2153,9 @@ CServersPage::SwitchServer()
 		m_nPort = data.m_nPort;
         m_useTls = data.m_bUseTls;
         m_onyx = data.m_bOnyx;
+        m_strClientCert = data.m_strClientCert;
+        m_allowUnverified = data.m_bAllowUnverified;
+        m_strPinnedCert = data.m_strPinnedCert;
 		m_nSecurity = data.m_nAuthenticationType;
 		m_strUserName = data.m_strUserName;
 		m_strPassword = data.m_strPassword;
@@ -2152,6 +2168,9 @@ CServersPage::SwitchServer()
 		m_nPort = 6697;
         m_useTls = TRUE;
         m_onyx = FALSE;
+        m_strClientCert.Empty();
+        m_allowUnverified = FALSE;
+        m_strPinnedCert.Empty();
 		m_nSecurity = 0;
 		m_strUserName.Empty ();
 		m_strPassword.Empty ();
@@ -2182,6 +2201,7 @@ CDataExchange* pDX)
     method(CChatServer::authtypePlainText, "Legacy IRC password");
     method(CChatServer::authtypeSaslPlain, "Account password (SASL)");
     method(CChatServer::authtypeSaslToken, "Onyx session token (SASL)");
+    method(CChatServer::authtypeSaslExternal, "Client certificate (SASL EXTERNAL)");
     if (m_nSecurity == CChatServer::authtypeServerPackages) method(m_nSecurity, "Server security packages");
     if (m_nSecurity == CChatServer::authtypeCustomPackages) method(m_nSecurity, "Custom security packages");
 	CString strUserName, strPassword, strPackages;
@@ -2206,6 +2226,9 @@ CDataExchange* pDX)
 	DDX_Text(pDX, IDC_SERVER_PORT, m_nPort);
     DDX_Check(pDX, IDC_SERVER_TLS, m_useTls);
     DDX_Check(pDX, IDC_SERVER_ONYX, m_onyx);
+    DDX_Text(pDX, IDC_SERVER_CLIENT_CERT, m_strClientCert);
+    DDX_Check(pDX, IDC_SERVER_INSECURE, m_allowUnverified);
+    DDX_Text(pDX, IDC_SERVER_PINNED_CERT, m_strPinnedCert);
 	DDX_Check(pDX, IDC_SRV_REMEMBER_PWD, bRememberPassword);
 	m_bInDDX = bPrevDDX;
 }
@@ -2246,6 +2269,12 @@ CDataExchange* pDX)
 	DDX_Text(pDX, IDC_SERVER_PORT, m_nPort);
     DDX_Check(pDX, IDC_SERVER_TLS, m_useTls);
     DDX_Check(pDX, IDC_SERVER_ONYX, m_onyx);
+    DDX_Text(pDX, IDC_SERVER_CLIENT_CERT, m_strClientCert);
+    m_strClientCert.Trim();
+    DDX_Check(pDX, IDC_SERVER_INSECURE, m_allowUnverified);
+    if (m_onyx || CChatServer::UsesSasl(m_nSecurity)) m_allowUnverified = FALSE;
+    DDX_Text(pDX, IDC_SERVER_PINNED_CERT, m_strPinnedCert);
+    m_strPinnedCert.Trim();
 }
 
 // Accepts the currently entered settings.
@@ -2267,11 +2296,22 @@ CServersPage::AcceptServerSettings()
 
 		CDataExchange dx (this, TRUE);
 		GetServerPropsFromPage (&dx);
+        uint8_t digest[32];
+        if (!m_strPinnedCert.IsEmpty() && !CClassicIrcTransport::ParseFingerprint(m_strPinnedCert, digest)) {
+            AfxMessageBox("The trusted certificate fingerprint must be a SHA-256 fingerprint: 64 hexadecimal digits.");
+            m_strPinnedCert.Empty();
+            bError = TRUE;
+        }
 
 		CChatServiceUI::ServerProps data;
 		data.m_nPort = m_nPort;
-        data.m_bUseTls = m_useTls || m_onyx || CChatServer::UsesSasl(m_nSecurity);
+        data.m_bUseTls = m_useTls || m_onyx || CChatServer::UsesSasl(m_nSecurity) || m_allowUnverified ||
+                         !m_strClientCert.IsEmpty();
         data.m_bOnyx = m_onyx;
+        data.m_strClientCert = m_strClientCert;
+        data.m_bAllowUnverified = m_allowUnverified;
+        data.m_strPinnedCert = m_strPinnedCert;
+        if (!m_strPinnedCert.IsEmpty()) data.m_bUseTls = TRUE;
 		data.m_nAuthenticationType = m_nSecurity;
 		data.m_strUserName = m_strUserName;
 		data.m_strPassword = m_strPassword;
@@ -2387,6 +2427,8 @@ CServersPage::OnChangeAuthenticationType()
 	CComboBox* methods = static_cast<CComboBox*>(GetDlgItem(IDC_SERVER_AUTH_METHOD));
     m_nSecurity = static_cast<int>(methods->GetItemData(methods->GetCurSel()));
     if (CChatServer::UsesSasl(m_nSecurity)) {
+        CheckDlgButton(IDC_SERVER_INSECURE, BST_UNCHECKED);
+        m_allowUnverified = FALSE;
         SetDlgItemText(IDC_SRV_PASSWORD, "");
         CheckDlgButton(IDC_SRV_REMEMBER_PWD, BST_UNCHECKED);
         CheckDlgButton(IDC_SERVER_TLS, BST_CHECKED);
@@ -2400,11 +2442,49 @@ CServersPage::OnChangeAuthenticationType()
 void CServersPage::OnToggleOnyx()
 {
     const BOOL checked=IsDlgButtonChecked(IDC_SERVER_ONYX)==BST_CHECKED;
-    if (checked) CheckDlgButton(IDC_SERVER_TLS,BST_CHECKED);
+    if (checked) {
+        CheckDlgButton(IDC_SERVER_TLS,BST_CHECKED);
+        CheckDlgButton(IDC_SERVER_INSECURE,BST_UNCHECKED);
+        m_allowUnverified = FALSE;
+    }
+    GetDlgItem(IDC_SERVER_INSECURE)->EnableWindow(!checked && !CChatServer::UsesSasl(m_nSecurity));
     m_onyx = checked;
     GetDlgItem(IDC_SERVER_TLS)->EnableWindow(!checked && !CChatServer::UsesSasl(m_nSecurity));
     if (checked) OnToggleServerTls();
     else OnChangeServerProp();
+}
+
+void CServersPage::OnToggleUnverified()
+{
+    m_allowUnverified = IsDlgButtonChecked(IDC_SERVER_INSECURE) == BST_CHECKED;
+    if (m_allowUnverified) {
+        if (AfxMessageBox("Accept invalid server certificates for this server?\n\n"
+                          "The connection stays encrypted, but Comic Chat will not check who is on the other end. "
+                          "Anyone on the network path could impersonate the server. Use this only for servers you "
+                          "control, and compare the SHA-256 fingerprint shown in the status bar when connecting.",
+                          MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
+            CheckDlgButton(IDC_SERVER_INSECURE, BST_UNCHECKED);
+            m_allowUnverified = FALSE;
+            return;
+        }
+        CheckDlgButton(IDC_SERVER_TLS, BST_CHECKED);
+        OnToggleServerTls();
+    }
+    UpdateUIState(updateChangeAuthenticationType);
+    OnChangeServerProp();
+}
+
+void CServersPage::OnBrowseClientCert()
+{
+    CString current;
+    GetDlgItemText(IDC_SERVER_CLIENT_CERT, current);
+    CFileDialog dialog(TRUE, "pem", current, OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_PATHMUSTEXIST,
+                       "PEM certificate and key (*.pem;*.crt;*.key)|*.pem;*.crt;*.key|All files (*.*)|*.*||", this);
+    dialog.m_ofn.lpstrTitle = "Client certificate";
+    if (dialog.DoModal() != IDOK) return;
+    SetDlgItemText(IDC_SERVER_CLIENT_CERT, dialog.GetPathName());
+    CheckDlgButton(IDC_SERVER_TLS, BST_CHECKED);
+    OnToggleServerTls();
 }
 
 void CServersPage::OnToggleServerTls()

@@ -492,6 +492,12 @@
 #define ID_ONYX_DEVICE_POLL             32491
 #define ID_SASL_TIMEOUT                 32490
 #define IDC_SERVER_ONYX                 1602
+#define IDC_SERVER_INSECURE             1606
+#define IDC_SERVER_CLIENT_CERT          1607
+#define IDC_SERVER_CLIENT_CERT_BROWSE   1608
+#define IDC_SERVER_CLIENT_CERT_LABEL    1609
+#define IDC_SERVER_PINNED_CERT          1610
+#define IDC_SERVER_PINNED_LABEL         1611
 #define ID_ARMOR_HANDSHAKE              32489
 #define ID_ISIRCXTIMEOUT                32488
 #define ID_CANCEL_EDIT_SRVR             32769

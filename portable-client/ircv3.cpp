@@ -532,7 +532,8 @@ std::optional<Message> parse(std::string_view line) {
 }
 
 std::string Capabilities::begin(std::set<std::string> implemented, std::string mechanism) {
-    if (!mechanism.empty() && mechanism != "PLAIN" && mechanism != "SESSION-TOKEN")
+    if (!mechanism.empty() && mechanism != "PLAIN" && mechanism != "SESSION-TOKEN" &&
+        mechanism != "EXTERNAL")
         throw std::invalid_argument("unsupported SASL mechanism");
     if (!mechanism.empty()) implemented.insert("sasl");
     constexpr std::string_view allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-./";

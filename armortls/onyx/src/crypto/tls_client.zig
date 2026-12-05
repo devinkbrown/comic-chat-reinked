@@ -667,6 +667,10 @@ pub const Client = struct {
     /// CertificateVerify signature is verified). Used only by the tls_server
     /// mTLS loopback tests, whose x509_selfsign leaves carry a CN but no SAN.
     skip_cert_verify_for_test: bool = false,
+    /// Comic Chat: SHA-256 of the server's leaf certificate DER, recorded for
+    /// every handshake so a caller that accepted an unverified certificate can
+    /// show what it accepted.
+    peer_leaf_sha256: ?[32]u8 = null,
     /// Test-only: offer secp256r1 as the sole key-exchange group, so the server's
     /// P-256 fallback path can be exercised over the loopback.
     force_p256_only_for_test: bool = false,
@@ -2809,6 +2813,11 @@ pub const Client = struct {
         if (count == 0) return error.EmptyCertificateChain;
         const chain = chain_buf[0..count];
         try rejectDisallowedCerts(chain, self.disallowed_certs);
+        {
+            var leaf_digest: [32]u8 = undefined;
+            std.crypto.hash.sha2.Sha256.hash(chain[0], &leaf_digest, .{});
+            self.peer_leaf_sha256 = leaf_digest;
+        }
         // The leaf's issuer for OCSP/CRL/CT: the one on the validated path
         // (which may be out of wire order, or the external anchor itself).
         // Without verification only the wire order is available.

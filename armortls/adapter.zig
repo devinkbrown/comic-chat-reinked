@@ -10,6 +10,7 @@ fn trapInvariant(_: []const u8, _: ?usize) noreturn {
 }
 pub const panic = if (builtin.os.tag == .windows) std.debug.simple_panic else std.debug.FullPanic(trapInvariant);
 const tls = @import("onyx/src/crypto/tls_client.zig");
+const client_identity = @import("client_identity.zig");
 const mem = std.heap.page_allocator;
 const Bytes = extern struct {
     data: ?[*]const u8 = null,
@@ -39,6 +40,17 @@ const Client = struct {
     plain: List = .empty,
     failed: bool = false,
     peer_closed: bool = false,
+    started: bool = false,
+    identity: ?client_identity.Identity = null,
+    identity_arena: ?std.heap.ArenaAllocator = null,
+
+    fn dropIdentity(self: *Client) void {
+        if (self.identity) |*id| id.deinit();
+        self.identity = null;
+        if (self.identity_arena) |*arena| arena.deinit();
+        self.identity_arena = null;
+        self.engine.declineClientCertForTest();
+    }
 
     fn clear(self: *Client, out: *Output) !void {
         out.* = .{};
@@ -133,6 +145,7 @@ export fn cc_armor_create(out: *?*Client, host: Bytes, roots: ?[*]const Bytes, c
 }
 export fn cc_armor_destroy(client: ?*Client) void {
     const c = client orelse return;
+    c.dropIdentity();
     c.engine.deinit();
     c.anchors.deinit();
     c.record.deinit(mem);
@@ -142,6 +155,7 @@ export fn cc_armor_destroy(client: ?*Client) void {
 }
 export fn cc_armor_start(c: *Client, out: *Output) ErrorName {
     c.clear(out) catch |err| return c.fail(err);
+    c.started = true;
     Client.take(&c.wire, c.engine.start() catch |err| return c.fail(err)) catch |err| return c.fail(err);
     return c.result(out);
 }
@@ -160,6 +174,44 @@ export fn cc_armor_close(c: *Client, out: *Output) ErrorName {
     c.clear(out) catch |err| return c.fail(err);
     Client.take(&c.wire, c.engine.closeNotify() catch |err| return c.fail(err)) catch |err| return c.fail(err);
     return c.result(out);
+}
+/// Presents a client certificate when the server requests one. `pem` holds
+/// one certificate and its unencrypted private key. Call before start. On
+/// success `fingerprint` receives the certificate's SHA-256 (CertFP).
+export fn cc_armor_set_client_identity(c: *Client, pem: Bytes, fingerprint: ?*[32]u8) ErrorName {
+    if (c.started or c.failed) return "BadState";
+    c.dropIdentity();
+    const text = pem.slice() catch |err| return @errorName(err).ptr;
+    var arena = std.heap.ArenaAllocator.init(mem);
+    const id = client_identity.parse(arena.allocator(), text) catch |err| {
+        arena.deinit();
+        return @errorName(err).ptr;
+    };
+    c.identity_arena = arena;
+    c.identity = id;
+    const owned = &c.identity.?;
+    switch (owned.key) {
+        .ed25519 => |kp| c.engine.setClientCertForTest(owned.certificate, kp),
+        .ecdsa_p256 => |kp| c.engine.setClientCertEcdsaP256ForTest(owned.certificate, kp),
+        .rsa => |key| c.engine.setClientCertRsaForTest(owned.certificate, key),
+    }
+    if (fingerprint) |out| out.* = owned.fingerprint;
+    return null;
+}
+/// SECURITY: accepts any server certificate (no chain, name or date check).
+/// The handshake still proves the server holds the presented key, so the
+/// fingerprint from cc_armor_peer_fingerprint identifies it. Call before start.
+export fn cc_armor_allow_unverified(c: *Client) ErrorName {
+    if (c.started or c.failed) return "BadState";
+    c.engine.disableServerCertVerification();
+    c.engine.windows_chain_policy = false;
+    return null;
+}
+/// Writes the SHA-256 of the server's leaf certificate once it has arrived.
+export fn cc_armor_peer_fingerprint(c: *Client, out: *[32]u8) c_int {
+    const digest = c.engine.peer_leaf_sha256 orelse return 0;
+    out.* = digest;
+    return 1;
 }
 comptime { _ = @import("ogc.zig"); }
 comptime { _ = @import("cadence.zig"); }

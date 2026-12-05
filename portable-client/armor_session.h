@@ -19,11 +19,24 @@ public:
     ArmorSession &operator=(const ArmorSession &) = delete;
     ~ArmorSession() { reset(); }
     void reset();
-    Result start(const QString &host);
+    struct Options {
+        /// PEM holding one certificate and its unencrypted private key; empty for none.
+        QByteArray identityPem;
+        /// SECURITY: accept any server certificate. The caller must treat the
+        /// connection as unverified and identify the server by peerFingerprint().
+        bool allowUnverified = false;
+    };
+    Result start(const QString &host, const Options &options);
+    Result start(const QString &host) { return start(host, Options{}); }
+    /// SHA-256 of the client certificate set by start(), or empty.
+    QByteArray clientFingerprint() const { return clientCertFp; }
+    /// SHA-256 of the server's leaf certificate once received, or empty.
+    QByteArray peerFingerprint() const;
     Result receive(QByteArrayView ciphertext);
     Result send(QByteArrayView plaintext);
     Result close();
 private:
     Result finish(const char *error, const cc_armor_output &out);
     cc_armor_client *client = nullptr;
+    QByteArray clientCertFp;
 };

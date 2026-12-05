@@ -7,6 +7,21 @@ public:
     ~CClassicIrcTransport() override;
     BOOL QueueLine(const char* line);
     void ConfigureTransport(LPCSTR hostname, BOOL requireTls);
+    // Call after ConfigureTransport. certificatePath names a PEM file with the
+    // client certificate and its unencrypted key; allowUnverified accepts any
+    // server certificate (the connection then never counts as verified TLS).
+    // pinnedFingerprint, when set, names the SHA-256 of the only server
+    // certificate to accept in place of CA verification; a match is verified TLS.
+    void ConfigureTlsIdentity(LPCSTR certificatePath, BOOL allowUnverified, LPCSTR pinnedFingerprint = nullptr);
+    // Parses 64 hex digits, optionally separated by colons, spaces or dashes.
+    static bool ParseFingerprint(LPCSTR text, uint8_t (&digest)[32]);
+    // The certificate presented when it did not match the pinned fingerprint.
+    CString PinMismatch() const { return m_pinMismatch; }
+    bool HasClientIdentity() const { return !m_clientCertificatePath.IsEmpty(); }
+    bool UnverifiedTls() const { return m_tlsReady && m_tlsRequired && m_tlsUnverified; }
+    // SHA-256 fingerprints as colon-separated hex, empty when unknown.
+    CString ServerFingerprint() const;
+    CString ClientFingerprint() const { return m_clientFingerprint; }
     void DispatchWriteError();
     void TlsTimeout();
     void Close() override;
@@ -24,7 +39,7 @@ protected:
     UINT TransportGeneration() const { return m_transportGeneration; }
     bool HasQueuedOutput() const { return m_outputSize!=0; }
     LPCSTR TlsHostname() const { return m_tlsHostname; }
-    bool VerifiedTls() const { return m_tlsReady && m_tlsRequired; }
+    bool VerifiedTls() const { return m_tlsReady && m_tlsRequired && !m_tlsUnverified; }
     bool TlsFailed() const { return m_tlsFailure || (m_tlsRequired && !m_tlsReady && m_hSocket != INVALID_SOCKET); }
 
 private:
@@ -33,6 +48,14 @@ private:
     void FailTls();
     void ReceiveTransport();
     CString m_tlsHostname;
+    CString m_clientCertificatePath;
+    CString m_clientFingerprint;
+    bool m_tlsUnverified = false;
+    bool m_hasPin = false;
+    bool m_pinInvalid = false;
+    uint8_t m_pin[32] = {};
+    CString m_pinMismatch;
+    bool ApplyTlsIdentity();
     cc_armor_client* m_tls = nullptr;
     bool m_tlsRequired = false;
     bool m_tlsReady = false;

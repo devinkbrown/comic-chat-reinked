@@ -384,6 +384,9 @@ public:
 	int				m_nPort;
     BOOL m_useTls = TRUE;
     BOOL m_onyx = FALSE;
+    CString m_strClientCert;
+    BOOL m_allowUnverified = FALSE;
+    CString m_strPinnedCert;
 	int				m_nSecurity;
 	CString			m_strUserName;
 	CString			m_strPassword;
@@ -469,6 +472,8 @@ protected:
 	afx_msg void OnKillFocusPort();
     afx_msg void OnToggleServerTls();
     afx_msg void OnToggleOnyx();
+    afx_msg void OnToggleUnverified();
+    afx_msg void OnBrowseClientCert();
 	afx_msg void OnChangeAuthenticationType();
 	afx_msg void OnChangeServerProp();
 	//}}AFX_MSG

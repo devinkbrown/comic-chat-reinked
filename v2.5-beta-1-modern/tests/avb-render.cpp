@@ -290,7 +290,57 @@ static int corpus(int count, char** dirs) {
 }
 } // namespace hostile
 
+int AddMemberPortrait(CImageList& list, CAvatarX* avatar);
+
+// Renders the member-list portrait and counts colored pixels. Optionally saves
+// it as a 24-bit BMP for inspection.
+static int checkPortrait(const char* path, bool expectColor, const char* output) {
+    CAvatarFileStream stream(path);
+    std::unique_ptr<CAvatarX> avatar(CAvatarX::LoadAvatar(&stream));
+    if (!avatar || !avatar->GetPoseCount()) return 5;
+    for (int i = 0; i < avatar->GetPoseCount(); ++i)
+        if (!avatar->m_arrPoses.GetAt(i)->Load(&stream, &avatar->m_palette)) return 6;
+    CImageList list;
+    if (!list.Create(40, 40, ILC_COLOR32, 1, 1)) return 7;
+    const int index = AddMemberPortrait(list, avatar.get());
+    IMAGEINFO image{};
+    if (index < 0 || !list.GetImageInfo(index, &image)) return 8;
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = 40;
+    info.bmiHeader.biHeight = 40;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    std::vector<unsigned char> pixels(40 * 40 * 4);
+    CClientDC screen(nullptr);
+    if (GetDIBits(screen.GetSafeHdc(), image.hbmImage, 0, 40, pixels.data(), &info, DIB_RGB_COLORS) != 40) return 9;
+    int colored = 0, inked = 0;
+    for (size_t i = 0; i < pixels.size(); i += 4) {
+        const int b = pixels[i], g = pixels[i + 1], r = pixels[i + 2];
+        const int high = max(r, max(g, b)), low = min(r, min(g, b));
+        if (high - low > 40) ++colored;
+        if (high < 200) ++inked;
+    }
+    if (output) {
+        FILE* file = nullptr;
+        if (fopen_s(&file, output, "wb") || !file) return 10;
+        BITMAPFILEHEADER header{0x4D42, DWORD(sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER) + pixels.size()), 0, 0,
+                                DWORD(sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER))};
+        fwrite(&header, sizeof(header), 1, file);
+        fwrite(&info.bmiHeader, sizeof(info.bmiHeader), 1, file);
+        fwrite(pixels.data(), 1, pixels.size(), file);
+        fclose(file);
+    }
+    std::printf("Portrait %s: %d colored, %d inked pixels\n", path, colored, inked);
+    if (inked < 40) return 11;
+    return (colored >= 40) == expectColor ? 0 : 12;
+}
+
 int main(int argc, char** argv) {
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "--portrait")) {
+        if (!AfxWinInit(GetModuleHandle(NULL), NULL, GetCommandLineA(), SW_HIDE)) return 3;
+        return checkPortrait(argv[2], !strcmp(argv[3], "color"), argc == 5 ? argv[4] : nullptr);
+    }
     if (argc == 3 && !strcmp(argv[1], "--hostile")) {
         if (!AfxWinInit(GetModuleHandle(NULL), NULL, GetCommandLineA(), SW_HIDE)) return 3;
         return hostile::check(argv[2]);

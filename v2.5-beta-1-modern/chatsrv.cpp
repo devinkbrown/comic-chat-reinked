@@ -98,6 +98,26 @@ UINT nDataLen)
         case datatypeUseTls:
             m_bUseTls = TRUE;
             continue;
+        case datatypeAllowUnverified:
+            m_bAllowUnverified = TRUE;
+            m_bUseTls = TRUE;
+            continue;
+        case datatypePinnedCert: {
+            CString pin;
+            if (!readText(pin) || pin.GetLength() > 128) break;
+            free(m_pszPinnedCert);
+            m_pszPinnedCert = pin.IsEmpty() ? NULL : strdup(pin);
+            m_bUseTls = TRUE;
+            continue;
+        }
+        case datatypeClientCert: {
+            CString path;
+            if (!readText(path) || path.GetLength() >= MAX_PATH) break;
+            free(m_pszClientCert);
+            m_pszClientCert = path.IsEmpty() ? NULL : strdup(path);
+            m_bUseTls = TRUE;
+            continue;
+        }
         case datatypePort:
             if (nDataLen < 2) break;
             m_nPort = data[0] | (static_cast<UINT>(data[1]) << 8);
@@ -163,7 +183,8 @@ UINT * pnDataLen)
 {
 	// Allocate a safe size buffer.
 
-	PBYTE pbData = (PBYTE)malloc (512 + (m_pszUserName ? strlen(m_pszUserName) : 0) + ((m_pszSecurityPackages != NULL) ? lstrlen (m_pszSecurityPackages) : 0));
+	PBYTE pbData = (PBYTE)malloc (512 + (m_pszUserName ? strlen(m_pszUserName) : 0) + ((m_pszSecurityPackages != NULL) ? lstrlen (m_pszSecurityPackages) : 0) +
+	                              (m_pszClientCert ? strlen(m_pszClientCert) : 0) + (m_pszPinnedCert ? strlen(m_pszPinnedCert) : 0));
 	if (pbData == NULL)
 	{
 		return FALSE;
@@ -222,6 +243,19 @@ UINT * pnDataLen)
 
 	if (m_bUseTls || UsesSasl(m_nAuthenticationType)) *pbWrite++ = datatypeUseTls;
     if (m_bOnyx) *pbWrite++ = datatypeOnyx;
+    if (m_pszClientCert && *m_pszClientCert) {
+        *pbWrite++ = datatypeClientCert;
+        const size_t length = strlen(m_pszClientCert) + 1;
+        memcpy(pbWrite, m_pszClientCert, length);
+        pbWrite += length;
+    }
+    if (m_bAllowUnverified) *pbWrite++ = datatypeAllowUnverified;
+    if (m_pszPinnedCert && *m_pszPinnedCert) {
+        *pbWrite++ = datatypePinnedCert;
+        const size_t length = strlen(m_pszPinnedCert) + 1;
+        memcpy(pbWrite, m_pszPinnedCert, length);
+        pbWrite += length;
+    }
 	*pnDataLen = pbWrite - pbData;
 	if (*pnDataLen == 0)
 	{
@@ -266,6 +300,9 @@ CChatServer::SetDefaultSettings()
 	m_pszSecurityPackages = NULL;
     m_bUseTls = FALSE;
     m_bOnyx = FALSE;
+    m_pszClientCert = NULL;
+    m_bAllowUnverified = FALSE;
+    m_pszPinnedCert = NULL;
 	m_nPort 			  = 6667;
 	m_nAuthenticationType = authtypeNone;
 	m_bRememberPassword   = FALSE;
@@ -282,6 +319,8 @@ CChatServer::FreeSettings()
 	if (m_pszPassword) SecureZeroMemory(m_pszPassword, strlen(m_pszPassword));
 	free (m_pszPassword);
 	free (m_pszSecurityPackages);
+	free (m_pszClientCert);
+	free (m_pszPinnedCert);
 }
 
 // Resolve the socket address of a server. Returns whether a socket was available.
@@ -1813,6 +1852,7 @@ int nErrorCode)
         int ignoredPort;
         TranslateServerNameToServerAndPort(pServer->m_pszName, &tlsHost, &ignoredPort);
         serverConn.ConfigureTransport(tlsHost, pServer->m_bUseTls || pServer->m_bOnyx || CChatServer::UsesSasl(pServer->m_nAuthenticationType));
+        serverConn.ConfigureTlsIdentity(pServer->m_pszClientCert, pServer->AllowsUnverifiedTls(), pServer->m_pszPinnedCert);
         serverConn.ConfigureRoomPolicies(pServer->m_bOnyx || pServer->m_nAuthenticationType == CChatServer::authtypeSaslToken);
         serverConn.OnConnect (0);
 
@@ -2652,6 +2692,11 @@ CChatServiceUI::Apply()
 					pServer->m_nPort = pProps->m_nPort;
                     pServer->m_bUseTls = pProps->m_bUseTls || pProps->m_bOnyx;
                     pServer->m_bOnyx = pProps->m_bOnyx;
+                    pServer->m_pszClientCert = pProps->m_strClientCert.IsEmpty() ? NULL : strdup(pProps->m_strClientCert);
+                    pServer->m_bAllowUnverified = pProps->m_bAllowUnverified;
+                    pServer->m_pszPinnedCert = pProps->m_strPinnedCert.IsEmpty() ? NULL : strdup(pProps->m_strPinnedCert);
+                    if (pServer->m_pszClientCert || pServer->m_bAllowUnverified || pServer->m_pszPinnedCert)
+                        pServer->m_bUseTls = TRUE;
 					pServer->m_nAuthenticationType = pProps->m_nAuthenticationType;
 					pServer->m_pszUserName = pProps->m_strUserName.IsEmpty () ? NULL : strdup (pProps->m_strUserName);
 					pServer->m_pszPassword = pProps->m_strPassword.IsEmpty () ? NULL : strdup (pProps->m_strPassword);
@@ -2748,6 +2793,9 @@ const CChatServiceUI::ServerProps &data)
 		m_nPort 				= data.m_nPort;
         m_bUseTls = data.m_bUseTls;
         m_bOnyx = data.m_bOnyx;
+        m_strClientCert = data.m_strClientCert;
+        m_bAllowUnverified = data.m_bAllowUnverified;
+        m_strPinnedCert = data.m_strPinnedCert;
 		m_nAuthenticationType 	= data.m_nAuthenticationType;
 		m_strUserName 			= data.m_strUserName;
 		m_strPassword 			= data.m_strPassword;
@@ -2766,6 +2814,9 @@ const CChatServer& Server)
 	m_nPort 				= Server.m_nPort;
     m_bUseTls = Server.m_bUseTls;
     m_bOnyx = Server.m_bOnyx;
+    m_strClientCert = Server.m_pszClientCert ? Server.m_pszClientCert : "";
+    m_bAllowUnverified = Server.m_bAllowUnverified;
+    m_strPinnedCert = Server.m_pszPinnedCert ? Server.m_pszPinnedCert : "";
 	m_nAuthenticationType 	= Server.m_nAuthenticationType;
 	m_strUserName 			= Server.m_pszUserName ? Server.m_pszUserName : "";
 	m_strPassword 			= Server.m_pszPassword ? Server.m_pszPassword : "";

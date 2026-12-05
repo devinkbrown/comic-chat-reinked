@@ -40,6 +40,21 @@ const char *cc_armor_send(cc_armor_client *client, cc_armor_bytes plaintext,
                           cc_armor_output *output);
 const char *cc_armor_close(cc_armor_client *client, cc_armor_output *output);
 
+/* Call before cc_armor_start. pem holds one X.509 certificate and its
+   unencrypted private key (PKCS#8 Ed25519, ECDSA P-256 or RSA, SEC1 P-256 or
+   PKCS#1 RSA). The key must match the certificate. It is presented only when
+   the server requests a client certificate. fingerprint, when not NULL,
+   receives the certificate's SHA-256 (the CertFP IRC services register). */
+const char *cc_armor_set_client_identity(cc_armor_client *client, cc_armor_bytes pem,
+                                         uint8_t fingerprint[32]);
+/* SECURITY: call before cc_armor_start to accept any server certificate,
+   including self-signed, expired or misnamed ones. The handshake still proves
+   the server holds the presented key; read its fingerprint to identify it. */
+const char *cc_armor_allow_unverified(cc_armor_client *client);
+/* Returns 1 and writes the SHA-256 of the server's leaf certificate once it
+   has been received, otherwise 0. */
+int cc_armor_peer_fingerprint(cc_armor_client *client, uint8_t fingerprint[32]);
+
 #ifdef __cplusplus
 }
 #endif

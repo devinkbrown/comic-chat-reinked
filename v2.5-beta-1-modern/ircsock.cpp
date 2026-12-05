@@ -1336,15 +1336,19 @@ void CIrcSocket::AccountTimeout() {
 }
 
 void CIrcSocket::BeginAccountLogin(const char* nick, const char* realName) {
-    if (!VerifiedTls() || !nick || !*nick || strpbrk(nick, " :\r\n") || !m_pszUserName ||
-        !*m_pszUserName || strpbrk(m_pszUserName, " \r\n") || !realName || strpbrk(realName, "\r\n")) {
+    const bool external = m_nAuthenticationType == CChatServer::authtypeSaslExternal;
+    // SASL EXTERNAL proves the account with the TLS client certificate alone.
+    const bool account = external ? HasClientIdentity() && !ClientFingerprint().IsEmpty() :
+                                    m_pszUserName && *m_pszUserName && !strpbrk(m_pszUserName, " \r\n");
+    if (!VerifiedTls() || !nick || !*nick || strpbrk(nick, " :\r\n") || !account ||
+        !realName || strpbrk(realName, "\r\n")) {
         FailAccount();
         return;
     }
     const std::string nickLine = std::string("NICK ") + nick + "\r\n";
     const std::string userLine = std::string("USER comicchat 0 * :") + realName + "\r\n";
     if (nickLine.size() > 512 || userLine.size() > 512) { FailAccount(); return; }
-    if (!m_pszPassword || !*m_pszPassword) {
+    if (!external && (!m_pszPassword || !*m_pszPassword)) {
         const auto generation = TransportGeneration();
         auto* connecting = theApp.m_SrvConnector.GetConnectingServer();
         CChatPasswordDialog dlg(connecting ? connecting->m_pszName : GetMyPhysicalServer(), m_pszUserName, FALSE);
@@ -1362,7 +1366,8 @@ void CIrcSocket::BeginAccountLogin(const char* nick, const char* realName) {
         if (!accepted || !m_pszPassword || !*m_pszPassword) { FailAccount(); return; }
     }
 
-    const char* mechanism = m_nAuthenticationType == CChatServer::authtypeSaslPlain ? "PLAIN" : "SESSION-TOKEN";
+    const char* mechanism = external ? "EXTERNAL" :
+                            m_nAuthenticationType == CChatServer::authtypeSaslPlain ? "PLAIN" : "SESSION-TOKEN";
 #ifdef COMIC_CHAT_NATIVE_GROUP_ACCEPTANCE
     const auto start = m_capabilities->begin({"message-tags","account-tag","echo-message"},mechanism);
 #else
@@ -1400,6 +1405,8 @@ bool AppendUtf8(std::vector<BYTE>& raw, LPCSTR input) {
 }
 
 bool CIrcSocket::SendAccountProof() {
+    if (m_nAuthenticationType == CChatServer::authtypeSaslExternal)
+        return VerifiedTls() && HasClientIdentity() && CClassicIrcTransport::QueueLine("AUTHENTICATE +\r\n") != FALSE;
     if (!VerifiedTls() || !m_pszPassword) return false;
     std::vector<BYTE> raw;
     if (m_nAuthenticationType == CChatServer::authtypeSaslPlain) raw.push_back(0);
@@ -1478,8 +1485,14 @@ bool CIrcSocket::HandleAccountMessage(const ircv3::Message& m) {
     }
     if (is("900")) {
         std::vector<BYTE> account;
+        // SASL EXTERNAL without a username takes the account the certificate maps to.
+        const bool named = m_pszUserName && *m_pszUserName;
+        const bool certificateAccount = !named && m_nAuthenticationType == CChatServer::authtypeSaslExternal &&
+                                        p.size() >= 3 && !p[2].empty() && p[2] != "*" &&
+                                        (m_confirmedAccount.empty() || !_stricmp(m_confirmedAccount.c_str(), p[2].c_str()));
         if ((m_capabilities->auth() != Auth::result && !m_accountRegistered) || p.size() < 3 ||
-            !AppendUtf8(account, m_pszUserName) || _stricmp(std::string(account.begin(), account.end()).c_str(), p[2].c_str())) {
+            (!certificateAccount && (!AppendUtf8(account, m_pszUserName) ||
+                                     _stricmp(std::string(account.begin(), account.end()).c_str(), p[2].c_str())))) {
             FailAccount(); return true;
         }
         m_confirmedAccount = p[2];
@@ -1520,6 +1533,11 @@ bool CIrcSocket::HandleAccountMessage(const ircv3::Message& m) {
 }
 
 void CIrcSocket::OnTransportReady() {
+    if (UnverifiedTls()) {
+        // Encrypted but not authenticated: say so and show what identifies the server.
+        if (auto* frame = DYNAMIC_DOWNCAST(CFrameWnd, AfxGetMainWnd()))
+            frame->SetMessageText("Warning: the server certificate was not verified. SHA-256 " + ServerFingerprint());
+    }
     if (CChatServer::UsesSasl(m_nAuthenticationType)) {
         BeginAccountLogin(GetMyName(), GetMyRealName());
         return;
@@ -1545,8 +1563,11 @@ void CIrcSocket::OnClose(int nErrorCode)
     }
     if (TlsFailed()) {
         ChatServerDisconnect(TRUE);
-        if (ArmorAvailable())
-            AfxMessageBox("The secure IRC connection failed. Check the server address, TLS port and certificate.");
+        if (!PinMismatch().IsEmpty())
+            AfxMessageBox("The server presented a different certificate than the trusted fingerprint "
+                          "in its server properties, so the connection was closed.\n\nPresented SHA-256: " + PinMismatch());
+        else if (ArmorAvailable())
+            AfxMessageBox("The secure IRC connection failed. Check the server address, TLS port, server certificate and client certificate.");
         else
             AfxMessageBox("This server requires TLS. Use the 64-bit Comic Chat client for ArmorTLS.");
         return;

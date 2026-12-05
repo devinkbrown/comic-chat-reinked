@@ -17,13 +17,23 @@ For cross-compilation, pass a Zig target such as `--target x86_64-linux-musl` or
 
 Supply the expected hostname or IP address, trusted DER-encoded root certificates and the current Unix time. When using the Windows system root store, enable the additional Windows chain policy in `cc_armor_create`. A private application CA bundle defines an explicit trust store of its own.
 
+### Client certificates
+
+Before `cc_armor_start`, `cc_armor_set_client_identity` loads one PEM certificate and its unencrypted private key. Supported keys are PKCS#8 Ed25519, ECDSA P-256 and RSA, SEC1 P-256 (`EC PRIVATE KEY`) and PKCS#1 RSA (`RSA PRIVATE KEY`). The key must match the certificate. Encrypted keys are refused. The certificate is sent only when the server asks for one. The call also returns the certificate's SHA-256, the CertFP that IRC services register. The adapter wipes its copy of the key when the client is destroyed.
+
+### Unverified servers
+
+`cc_armor_allow_unverified`, also called before `cc_armor_start`, accepts any server certificate: self-signed, expired, for another name or from an unknown CA. The handshake still proves that the server holds the key for the certificate it presents. Nothing proves who that server is. After the server's certificate arrives, `cc_armor_peer_fingerprint` returns the SHA-256 of its leaf certificate, so a user can compare it with the fingerprint published by the operator. To pin a server that uses its own certificate, combine the two: allow unverified certificates, then compare the fingerprint when the handshake reports readiness and close the connection on a mismatch before sending any data. The engine still verifies the server's handshake signature with the presented certificate's key, so a match proves the server holds that certificate's private key. Both Comic Chat clients treat a pinned match as verified TLS. Both Comic Chat clients treat such a connection as unverified. On it they disable passwords, session tokens and every Onyx trust feature.
+
 Copy outgoing ciphertext and incoming plaintext before the next call on the same client. Send outgoing bytes in order, including handshake messages, post-handshake key updates and the close notification. Begin IRC registration after the authenticated handshake reports readiness. Stop using a failed client. An authenticated peer close sets `peer_closed`. A bare transport EOF has no such assurance.
 
-The adapter test uses Python's OpenSSL-backed TLS server. Provide a test chain with the `localhost` DNS SAN, its matching unencrypted key and the issuing CA certificate. For a certificate with loopback IP SANs, add `--ip-san 127.0.0.1 --ip-san ::1` to verify both identities and inspect the ClientHello SNI received by the server. The negative tests use the documentation addresses `192.0.2.1` and `2001:db8::1`.
+Both Comic Chat clients use ArmorTLS for every TLS connection; neither links OpenSSL. To check that ArmorTLS interoperates with an independent implementation, the adapter test talks to a TLS server written with Python's standard `ssl` module, which is used only as the remote peer. Provide a test chain with the `localhost` DNS SAN, its matching unencrypted key and the issuing CA certificate. For a certificate with loopback IP SANs, add `--ip-san 127.0.0.1 --ip-san ::1` to verify both identities and inspect the ClientHello SNI received by the server. The negative tests use the documentation addresses `192.0.2.1` and `2001:db8::1`.
 
 ```sh
 python3 armortls/test_adapter.py build/libcomic_chat_armor.so localhost.crt localhost.key ca.crt
 ```
+
+To test client certificates, add `--client-ca` with the CA that issued them and one `--client-identity` per PEM file. The server then requires a client certificate and checks each fingerprint. `--reject PEM ERROR` checks that a bad identity, such as an encrypted key or a key for another certificate, fails with the named error. The same run connects with unverified mode to a wrong host name, an untrusted CA and a far-future clock, and checks the reported server fingerprint.
 
 ## Onyx group cryptography
 

@@ -173,6 +173,8 @@ depend on the installed Visual Studio toolset.
 The Win32 and x64 executables embed a PerMonitorV2 manifest. On supported Windows
 versions the main window follows the monitor DPI and resizes its toolbars, tabs,
 member portraits, and expression wheel. Windows scales each dialog on its monitor.
+Member portraits use each character's neutral face from the remastered color art.
+Characters without color faces keep their original list icon.
 The comic page and its backing bitmap use the same TWIP-to-pixel mapping, and
 printing uses the printer's own resolution. The implementation and private-desktop
 regression test are described in [DPI awareness](../docs/dpi-awareness.md).
@@ -229,6 +231,14 @@ Enter your account name in **Username**. Connect to the server's TLS port, norma
 6697. After certificate verification, the client prompts for the password or issued
 Onyx session token in a masked field. The saved profile retains the account name and
 sign-in method. Each new connection requests the credential again.
+
+**Client certificate (SASL EXTERNAL)** signs in with a TLS client certificate
+instead of a password. Set the certificate under **Certificate** in the same
+server properties: a PEM file with the certificate and its unencrypted Ed25519,
+ECDSA P-256 or RSA key. The ... button opens a file browser. The client reads the
+file at each connection and sends the certificate when the server requests one,
+so services that recognize its SHA-256 fingerprint (CertFP) also work with the
+other sign-in methods.
 
 The client waits for the server to confirm the requested account, SASL success, and
 IRC registration before opening rooms. A refused login, account mismatch, logout,
@@ -326,6 +336,18 @@ rollover arithmetic and the progress dialog without writing a multi-gigabyte fil
   explicit plaintext profiles and refuses TLS-required profiles before IRC
   registration. Run `tests/test-classic-armor.ps1` from an x64 Visual Studio
   developer shell to exercise the native MFC transport independently.
+  **Accept invalid certificates** connects to a server whose certificate is
+  self-signed, expired, for another name or from an unknown CA, after a warning.
+  The connection is encrypted but not verified. The status bar shows the
+  server's SHA-256 fingerprint so it can be compared with the operator's. The
+  option is unavailable with **Onyx room policy** and with SASL sign-in, and an
+  unverified connection never counts as verified TLS for account, room-policy,
+  device-review or call features.
+  For a server that uses its own certificate instead of one from a public CA,
+  enter the certificate's SHA-256 fingerprint under **Fingerprint**. The client
+  then accepts only that certificate, whatever its issuer, name or dates, and
+  treats the connection as verified, so SASL and Onyx features stay available.
+  A different certificate closes the connection and shows its fingerprint.
 - **Balloon word-wrap** is intentionally left as-is: 2.5 already has a more
   advanced international, word-boundary-aware wrapper
   (`FindSubStringForINTLThatFits`), so the simpler `v1.0-pre-modern` fix is not

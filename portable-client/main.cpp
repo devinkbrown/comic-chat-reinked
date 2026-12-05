@@ -83,6 +83,10 @@ static void eraseBytes(QByteArray &bytes) {
 #include "text_transcript.h"
 #include <QActionGroup>
 #include <QStackedWidget>
+#include <QRegularExpression>
+#include <QStandardItemModel>
+#include <QDir>
+#include <QFile>
 
 class ArmorHandshakePool final : public QThreadPool {
 public:
@@ -299,7 +303,7 @@ private:
 #ifdef COMIC_CHAT_MULTIMEDIA
     QPointer<OnyxCallDialog> mediaCall;
     bool canCall(const QString& room) const {
-        return socket && !closing && registered && joined && secureReady && roomPolicy.active() &&
+        return socket && !closing && registered && joined && verifiedTls() && roomPolicy.active() &&
             attachmentMode != AttachmentMode::resume && room == currentChannel &&
             roomPolicy.allows_message(room.toStdString()) && !registrationServer.empty();
     }
@@ -607,6 +611,33 @@ private:
         auth->addItem("Guest", "");
         auth->addItem("Account password (SASL PLAIN)", "PLAIN");
         auth->addItem("Onyx SASL session token", "SESSION-TOKEN");
+        auth->addItem("Client certificate (SASL EXTERNAL)", "EXTERNAL");
+        auto *certificate = new QLineEdit(clientCertificatePath); certificate->setObjectName("ircClientCertificate");
+        certificate->setPlaceholderText(tr("None"));
+        certificate->setToolTip(tr("PEM file with your certificate and its unencrypted private key "
+                                   "(Ed25519, ECDSA P-256 or RSA). Sent only when the server asks for it."));
+        auto *browse = new QPushButton(tr("Browse…"));
+        auto *certificateRow = new QHBoxLayout;
+        certificateRow->addWidget(certificate, 1);
+        certificateRow->addWidget(browse);
+        connect(browse, &QPushButton::clicked, &dialog, [&dialog, certificate] {
+            const auto name = QFileDialog::getOpenFileName(&dialog, tr("Client certificate"), certificate->text(),
+                                                           tr("PEM files (*.pem *.crt *.key);;All files (*)"));
+            if (!name.isEmpty()) certificate->setText(QDir::toNativeSeparators(name));
+        });
+        auto *insecure = new QCheckBox(tr("Accept invalid server certificates (not verified)"));
+        insecure->setObjectName("ircInsecure");
+        insecure->setToolTip(tr("Connect even when the server certificate is self-signed, expired or for another name. "
+                                "The connection is encrypted but not verified: passwords, session tokens and Onyx "
+                                "security features are disabled, and the server fingerprint is shown instead."));
+        insecure->setChecked(allowUnverifiedTls);
+        auto *pinned = new QLineEdit(pinnedServerText);
+        pinned->setObjectName("ircPinnedCertificate");
+        pinned->setPlaceholderText(tr("SHA-256 fingerprint (optional)"));
+        pinned->setToolTip(tr("For a server that uses its own certificate instead of one from a public CA. "
+                              "Comic Chat accepts only the certificate with this SHA-256 fingerprint and treats "
+                              "the connection as verified. Get the fingerprint from the server operator."));
+        auto *authItems = qobject_cast<QStandardItemModel *>(auth->model());
         auto *attachment = new QComboBox;
         attachment->setObjectName("ircAttachment");
         attachment->addItem(tr("New connection"));
@@ -621,23 +652,48 @@ private:
         secret->setEchoMode(QLineEdit::Password);
         connect(auth, &QComboBox::currentIndexChanged, &dialog, [=](int index) {
             const bool required = index != 0;
-            attachment->setEnabled(required);
-            if (!required) attachment->setCurrentIndex(0);
-            account->setEnabled(required);
+            const bool secretBased = required && auth->itemData(index).toString() != "EXTERNAL";
+            if (secretBased) insecure->setChecked(false);
+            attachment->setEnabled(secretBased);
+            if (!secretBased) attachment->setCurrentIndex(0);
+            account->setEnabled(secretBased);
             secret->clear();
-            secret->setEnabled(required);
+            secret->setEnabled(secretBased);
             if (required || onyx->isChecked()) tls->setChecked(true);
             tls->setEnabled(!required && !onyx->isChecked());
         });
         connect(onyx,&QCheckBox::toggled,&dialog,[=](bool checked) {
-            if (checked) tls->setChecked(true);
+            if (checked) { tls->setChecked(true); insecure->setChecked(false); }
             tls->setEnabled(!checked && auth->currentIndex()==0);
         });
+        const auto applyInsecure = [=](bool checked) {
+            // Unverified TLS cannot protect secrets or Onyx trust decisions.
+            if (checked) {
+                onyx->setChecked(false);
+                const auto current = auth->currentData().toString();
+                if (current == "PLAIN" || current == "SESSION-TOKEN") auth->setCurrentIndex(0);
+            }
+            onyx->setEnabled(!checked);
+            for (const auto *data : {"PLAIN", "SESSION-TOKEN"})
+                if (authItems) authItems->item(auth->findData(data))->setEnabled(!checked);
+        };
+        connect(insecure, &QCheckBox::toggled, &dialog, applyInsecure);
+        connect(tls, &QCheckBox::toggled, &dialog, [=](bool checked) {
+            if (!checked) insecure->setChecked(false);
+            insecure->setEnabled(checked);
+            certificate->setEnabled(checked);
+            browse->setEnabled(checked);
+            pinned->setEnabled(checked);
+        });
+        applyInsecure(insecure->isChecked());
         form->addRow("",onyx);
         form->addRow("Server", server); form->addRow("Port", port);
         form->addRow("Nickname", nick); form->addRow("Channel", channel); form->addRow("", tls);
         form->addRow("Authentication", auth); form->addRow("Account", account); form->addRow("Password or token", secret);
         form->addRow(tr("Onyx session"), attachment);
+        form->addRow(tr("Client certificate"), certificateRow);
+        form->addRow(tr("Trusted server certificate"), pinned);
+        form->addRow("", insecure);
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
         form->addRow(buttons);
         connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -652,7 +708,7 @@ private:
         authMechanism = auth->currentData().toString().toStdString();
         eraseBytes(authSecret);
         authAccount = account->text().trimmed().toUtf8();
-        if (!authMechanism.empty()) {
+        if (!authMechanism.empty() && authMechanism != "EXTERNAL") {
             QString entry = secret->text();
             secret->clear();
             authSecret = entry.toUtf8();
@@ -663,6 +719,37 @@ private:
                 statusBar()->showMessage("Account login requires TLS, an account and a valid password or session token");
                 return;
             }
+        }
+        clientCertificatePath = certificate->text().trimmed();
+        pinnedServerText = pinned->text().trimmed();
+        pinnedServerFingerprint = useTls ? parseFingerprint(pinnedServerText) : QByteArray();
+        if (useTls && !pinnedServerText.isEmpty() && pinnedServerFingerprint.isEmpty()) {
+            eraseBytes(authSecret);
+            statusBar()->showMessage(tr("The trusted server certificate must be a SHA-256 fingerprint: 64 hex digits"));
+            return;
+        }
+        // A pinned certificate is verified, so it overrides accepting invalid ones.
+        allowUnverifiedTls = useTls && insecure->isChecked() && pinnedServerFingerprint.isEmpty();
+        eraseBytes(pendingIdentityPem);
+        if (useTls && !clientCertificatePath.isEmpty()) {
+            QFile file(clientCertificatePath);
+            if (!file.open(QIODevice::ReadOnly) || file.size() > 256 * 1024 ||
+                (pendingIdentityPem = file.readAll()).isEmpty()) {
+                eraseBytes(pendingIdentityPem);
+                eraseBytes(authSecret);
+                statusBar()->showMessage(tr("Could not read the client certificate file %1").arg(clientCertificatePath));
+                return;
+            }
+        }
+        if (authMechanism == "EXTERNAL" && pendingIdentityPem.isEmpty()) {
+            statusBar()->showMessage(tr("SASL EXTERNAL requires TLS and a client certificate"));
+            return;
+        }
+        if (allowUnverifiedTls && (authMechanism == "PLAIN" || authMechanism == "SESSION-TOKEN" || onyx->isChecked())) {
+            eraseBytes(authSecret);
+            eraseBytes(pendingIdentityPem);
+            statusBar()->showMessage(tr("Passwords, session tokens and Onyx policy need a verified server certificate"));
+            return;
         }
         attachmentMode = static_cast<AttachmentMode>(attachment->currentIndex());
         connectionPort = quint16(port->value());
@@ -692,6 +779,8 @@ private:
                 attachmentMode = AttachmentMode::none;
                 armor.reset();
                 secureReady = handshakePending = false;
+                eraseBytes(pendingIdentityPem);
+                showTlsIdentity();
                 handshakeTimer.stop();
                 authTimer.stop();
                 eraseBytes(authSecret);
@@ -720,6 +809,7 @@ private:
         roomPolicy.reset(onyx->isChecked() || authMechanism=="SESSION-TOKEN" || attachmentMode != AttachmentMode::none);
         armor = useTls ? std::make_shared<ArmorSession>() : nullptr;
         handshakePending = secureReady = false;
+        unverifiedTls = allowUnverifiedTls;
         closing = false;
         closeRequested = false;
         framer.reset();
@@ -733,7 +823,7 @@ private:
         if (!authMechanism.empty() && socket->state() != QAbstractSocket::UnconnectedState) authTimer.start(30000);
     }
     bool canReviewDevices() const {
-        return authenticatedDeviceReview && registered && secureReady && roomPolicy.active() && !registrationServer.empty() &&
+        return authenticatedDeviceReview && registered && verifiedTls() && roomPolicy.active() && !registrationServer.empty() &&
             capabilities.auth()==ircv3::Capabilities::Auth::authenticated && !authAccount.isEmpty();
     }
     void beginRegistration() {
@@ -741,7 +831,7 @@ private:
         statusBar()->showMessage("Connected to " + serverName + "; registering nickname " + nickName + "…");
         std::set<std::string> wanted{"batch", "draft/chathistory", "echo-message", "labeled-response",
                                      "message-tags", "server-time"};
-        if (secureReady && !authMechanism.empty())
+        if (verifiedTls() && !authMechanism.empty())
             wanted.insert({"account-tag", "draft/message-redaction", "draft/read-marker", "onyx/bouncer", "onyx/session-sync"});
         sendRaw(QString::fromStdString(capabilities.begin(std::move(wanted), authMechanism)));
         sendRaw("NICK " + nickName);
@@ -755,7 +845,10 @@ private:
         statusBar()->showMessage(reason);
     }
     bool sendAuthPayload() {
-        if (!socket || !useTls || !secureReady || authSecret.isEmpty()) return false;
+        if (!socket || !useTls || !secureReady) return false;
+        if (authMechanism == "EXTERNAL")  // the TLS client certificate is the credential
+            return armor && !armor->clientFingerprint().isEmpty() && sendRaw("AUTHENTICATE +");
+        if (unverifiedTls || authSecret.isEmpty()) return false;
         QByteArray raw;
         raw.reserve(authAccount.size() + authSecret.size() + 2);
         if (authMechanism == "PLAIN") raw.append('\0');
@@ -788,7 +881,7 @@ private:
     }
 
     bool beginAttachment(const ircv3::Message& welcome) {
-        if (!secureReady || capabilities.auth() != ircv3::Capabilities::Auth::authenticated ||
+        if (!verifiedTls() || capabilities.auth() != ircv3::Capabilities::Auth::authenticated ||
             welcome.prefix.empty() || welcome.prefix.find_first_of("!@") != welcome.prefix.npos ||
             welcome.parameters.empty() || QString::fromStdString(welcome.parameters.front()).compare(nickName, Qt::CaseInsensitive) != 0) {
             failAuthentication(tr("Onyx session requires authenticated TLS registration."));
@@ -872,7 +965,7 @@ private:
     bool maySendTo(std::string_view channel) {
         if (attachmentMode == AttachmentMode::resume) return false;
         if (roomPolicy.allows_message(channel)) return true;
-        const auto reason = !secureReady ? tr("A verified TLS connection is required to send to Onyx rooms") :
+        const auto reason = !verifiedTls() ? tr("A verified TLS connection is required to send to Onyx rooms") :
             roomPolicy.encryption()==ircv3::RoomEncryption::required ? tr("This room requires end-to-end encryption. Sending is unavailable.") :
             tr("Waiting for the server to verify the room encryption policy");
         statusBar()->showMessage(reason);
@@ -997,7 +1090,7 @@ private:
             return false;
         }
         if (!registered || closing || !socket || socket->state() != QAbstractSocket::ConnectedState ||
-            attachmentMode == AttachmentMode::resume || (roomPolicy.active() && !secureReady)) {
+            attachmentMode == AttachmentMode::resume || (roomPolicy.active() && !verifiedTls())) {
             privateInbox->showFeedback(tr("Connect before sending a private message. Onyx requires verified TLS."));
             return false;
         }
@@ -1030,7 +1123,7 @@ private:
             });
     }
     bool accountCapability(std::string_view name) const {
-        return secureReady && capabilities.auth() == ircv3::Capabilities::Auth::authenticated && capabilities.enabled(name);
+        return verifiedTls() && capabilities.auth() == ircv3::Capabilities::Auth::authenticated && capabilities.enabled(name);
     }
     void clearRedactionOwner() {
         history.clear_redactions();
@@ -1040,7 +1133,7 @@ private:
         redactionAccount.clear();
     }
     void observeRedactionLogin(const ircv3::Message& m) {
-        if (registered || !secureReady || capabilities.auth()!=ircv3::Capabilities::Auth::result ||
+        if (registered || !verifiedTls() || capabilities.auth()!=ircv3::Capabilities::Auth::result ||
             m.tags.contains("batch") || m.tags.contains("label") || m.prefix.empty() ||
             m.prefix.find_first_of("!@ ")!=std::string::npos || m.parameters.empty()) return;
         if (m.command=="900") {
@@ -1091,17 +1184,76 @@ private:
         promise->start();
         watcher->setFuture(promise->future());
         static ArmorHandshakePool workers;
-        workers.start([session, promise, bytes = std::move(bytes), host = serverName] {
-            promise->addResult(bytes.isEmpty() ? session->start(host) : session->receive(bytes));
+        auto options = std::make_shared<ArmorSession::Options>();
+        if (bytes.isEmpty()) {
+            options->identityPem = std::exchange(pendingIdentityPem, {});
+            // A pin replaces the CA check; consumeArmor compares the fingerprint.
+            options->allowUnverified = unverifiedTls || !pinnedServerFingerprint.isEmpty();
+        }
+        workers.start([session, promise, options, bytes = std::move(bytes), host = serverName] {
+            promise->addResult(bytes.isEmpty() ? session->start(host, *options) : session->receive(bytes));
+            eraseBytes(options->identityPem);
             promise->finish();
         });
+    }
+    static QString hexFingerprint(const QByteArray &digest) {
+        return QString::fromLatin1(digest.toHex(':').toUpper());
+    }
+    // Accepts 64 hex digits, optionally separated by colons, spaces or dashes.
+    static QByteArray parseFingerprint(QString text) {
+        text.remove(QRegularExpression(QStringLiteral("[\\s:-]")));
+        if (text.size() != 64 || text.contains(QRegularExpression(QStringLiteral("[^0-9A-Fa-f]")))) return {};
+        return QByteArray::fromHex(text.toLatin1());
+    }
+    void showTlsIdentity() {
+        if (!tlsIdentity) {
+            tlsIdentity = new QLabel(this);
+            tlsIdentity->setObjectName("tlsIdentity");
+            tlsIdentity->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            statusBar()->addPermanentWidget(tlsIdentity);
+        }
+        if (!armor || !secureReady) { tlsIdentity->clear(); tlsIdentity->setToolTip({}); tlsIdentity->hide(); return; }
+        QStringList tip;
+        const auto peer = armor->peerFingerprint();
+        const auto client = armor->clientFingerprint();
+        if (unverifiedTls) {
+            tlsIdentity->setText(tr("<b style='color:#b00020'>TLS not verified</b>"));
+            tip << tr("The server certificate was NOT checked. Anyone on the network path could be "
+                      "impersonating this server. Compare this SHA-256 fingerprint with one the server "
+                      "operator gave you:") << hexFingerprint(peer);
+        } else if (!pinnedServerFingerprint.isEmpty()) {
+            tlsIdentity->setText(tr("TLS verified (trusted certificate)"));
+            tip << tr("The server presented the trusted certificate with SHA-256:") << hexFingerprint(peer);
+        } else {
+            tlsIdentity->setText(tr("TLS verified"));
+            if (!peer.isEmpty()) tip << tr("Server certificate SHA-256:") << hexFingerprint(peer);
+        }
+        if (!client.isEmpty()) {
+            tlsIdentity->setText(tlsIdentity->text() + tr(" · client certificate"));
+            tip << tr("Client certificate SHA-256 (CertFP):") << hexFingerprint(client);
+        }
+        tlsIdentity->setToolTip(tip.join('\n'));
+        tlsIdentity->show();
+        if (unverifiedTls)
+            statusBar()->showMessage(tr("Warning: %1 presented a certificate that was not verified (SHA-256 %2). "
+                                        "Onyx security features are off for this connection. To trust this server, "
+                                        "enter the fingerprint under Trusted server certificate.")
+                                         .arg(serverName, hexFingerprint(peer)), 15000);
     }
     bool consumeArmor(const ArmorSession::Result &result) {
         if (!queueArmor(result)) return false;
         if (!secureReady && result.ready) {
+            if (!pinnedServerFingerprint.isEmpty() && armor->peerFingerprint() != pinnedServerFingerprint) {
+                const auto presented = hexFingerprint(armor->peerFingerprint());
+                socket->abort();
+                statusBar()->showMessage(tr("%1 presented a different certificate than the trusted one (SHA-256 %2). "
+                                            "The connection was closed.").arg(serverName, presented));
+                return false;
+            }
             secureReady = true;
             handshakeTimer.stop();
             if (!result.peerClosed && !closing) beginRegistration();
+            showTlsIdentity();
         }
         if (!result.plain.isEmpty() && !consumeIrc(result.plain)) return false;
         if (result.peerClosed) { closeConnection(); return false; }
@@ -1197,7 +1349,7 @@ private:
                 }
             }
             const auto oldPolicy=roomPolicy.encryption();
-            const auto policyReply=roomPolicy.receive(message,useTls && secureReady,nickName.toStdString());
+            const auto policyReply=roomPolicy.receive(message,useTls && verifiedTls(),nickName.toStdString());
             if (!socket->bytesToWrite()) queuedRoom.clear();
             if (!queuedRoom.isEmpty() && !roomPolicy.allows_message(queuedRoom.toStdString())) {
                 socket->abort();
@@ -1266,7 +1418,7 @@ private:
                 registered = true;
                 if (change.kind == SessionKind::registered) nickName = QString::fromStdString(session.nick());
                 registrationServer = message.prefix;
-                authenticatedDeviceReview = capabilities.auth()==Auth::authenticated && secureReady &&
+                authenticatedDeviceReview = capabilities.auth()==Auth::authenticated && verifiedTls() &&
                     !registrationServer.empty() && registrationServer.find_first_of("!@ ")==std::string::npos;
                 if (authenticatedDeviceReview && confirmedRedactionLogin && registrationServer==redactionServer &&
                     !message.tags.contains("label") && !message.tags.contains("batch") &&
@@ -1622,6 +1774,19 @@ private:
     QTcpSocket *socket = nullptr;
     std::shared_ptr<ArmorSession> armor;
     bool secureReady = false;
+    /// The server certificate was not verified ("Accept invalid server
+    /// certificates"). Such a connection is encrypted but not authenticated, so
+    /// it never counts as verified TLS for Onyx trust features or secrets.
+    bool unverifiedTls = false;
+    bool verifiedTls() const { return secureReady && !unverifiedTls; }
+    bool allowUnverifiedTls = false;
+    // SHA-256 of the one server certificate to accept, for servers with their
+    // own certificate. A match counts as verified TLS; anything else is refused.
+    QByteArray pinnedServerFingerprint;
+    QString pinnedServerText;
+    QString clientCertificatePath;
+    QByteArray pendingIdentityPem; // handed to the next ArmorTLS start, then wiped
+    QLabel *tlsIdentity = nullptr;
     bool handshakePending = false;
     bool closing = false;
     bool closeRequested = false;

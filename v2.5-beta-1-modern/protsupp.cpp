@@ -587,9 +587,41 @@ CUserInfo *CIUserJoin(CUserInfo *pui)
 	return pui;
 }
 
-static int AddPortrait(CImageList& list, CAvatarX* avatar)
+// True when a drawing carries color: more than 8 bits per pixel, or a color
+// table with a non-gray entry.
+static bool DibHasColor(CDIB* dib)
 {
-    CPose* pose = avatar->GetIconPose();
+    BITMAPINFO* info = dib ? dib->GetBitmapInfoAddress() : NULL;
+    if (!info) return false;
+    if (info->bmiHeader.biBitCount > 8) return true;
+    const RGBQUAD* colors = dib->GetClrTabAddress();
+    const DWORD count = info->bmiHeader.biClrUsed ? (info->bmiHeader.biClrUsed < 256 ? info->bmiHeader.biClrUsed : 256u)
+                                                  : 1u << info->bmiHeader.biBitCount;
+    for (DWORD i = 0; i < count; ++i)
+        if (colors[i].rgbRed != colors[i].rgbGreen || colors[i].rgbGreen != colors[i].rgbBlue) return true;
+    return false;
+}
+
+// The remastered characters draw their faces in color but keep the original
+// grayscale list icon. Their neutral face supplies a color portrait instead.
+static CPose* ColorPortraitPose(CAvatarX* avatar)
+{
+    CAvatarComplex* complex = dynamic_cast<CAvatarComplex*>(avatar);
+    if (!complex || !complex->fRec || complex->nFaces <= 0) return NULL;
+    int face = 0;
+    for (int i = 0; i < complex->nFaces; ++i) {
+        if (complex->fRec[i].emotion == EM_NEUTRAL && complex->fRec[i].intensity == 0.0) { face = i; break; }
+    }
+    CPose* head = NULL;
+    CPose* torso = NULL;
+    complex->GetPosesFromIDs(complex->fRec[face].poseID, 0, &head, &torso);
+    return head && DibHasColor(head->GetDrawing()) ? head : NULL;
+}
+
+int AddMemberPortrait(CImageList& list, CAvatarX* avatar)
+{
+    CPose* face = ColorPortraitPose(avatar);
+    CPose* pose = face ? face : avatar->GetIconPose();
     CDIB* dib = pose ? pose->GetDrawing() : NULL;
     if (!dib) return -1;
     int width = 0, height = 0;
@@ -603,7 +635,17 @@ static int AddPortrait(CImageList& list, CAvatarX* avatar)
     painter.FillSolidRect(0,0,width,height,RGB(255,255,255));
     painter.SetStretchBltMode(HALFTONE);
     painter.SetBrushOrg(0,0);
-    dib->Draw(&painter,0,0,MulDiv(dib->DibWidth(),width,40),MulDiv(dib->DibHeight(),height,40));
+    if (face) {
+        // Fit the whole face, centered, keeping its proportions. The drawing's
+        // white background matches the list, so it is ANDed over white.
+        const int w = max(1, dib->DibWidth()), h = max(1, dib->DibHeight());
+        const bool wide = w * height >= h * width;
+        const int drawWidth = wide ? width : MulDiv(w, height, h);
+        const int drawHeight = wide ? MulDiv(h, width, w) : height;
+        dib->Draw(&painter,(width - drawWidth) / 2,(height - drawHeight) / 2,drawWidth,drawHeight,SRCAND);
+    } else {
+        dib->Draw(&painter,0,0,MulDiv(dib->DibWidth(),width,40),MulDiv(dib->DibHeight(),height,40));
+    }
     painter.SelectObject(previous);
     return list.Add(&bitmap,static_cast<CBitmap*>(NULL));
 }
@@ -613,7 +655,7 @@ int AddToImageList(CUserInfo* pui)
     CAvatarX* avatar = GetAvatar(pui->GetAvatarID());
     CAvatarX* original = avatar->m_origID ? GetAvatar(avatar->m_origID) : avatar;
     if (original->m_iconIndex < 0)
-        original->m_iconIndex = AddPortrait(theApp.m_ImageList,avatar);
+        original->m_iconIndex = AddMemberPortrait(theApp.m_ImageList,avatar);
     return original->m_iconIndex;
 }
 
@@ -637,7 +679,7 @@ void RefreshMemberImages()
             order[avatar->m_iconIndex] = avatar;
     }
     for (int i = 0; i < count; ++i)
-        if (!order[i] || AddPortrait(portraits,order[i]) != i) return;
+        if (!order[i] || AddMemberPortrait(portraits,order[i]) != i) return;
 
     CImageList oldPortraits, oldStatuses;
     oldPortraits.Attach(theApp.m_ImageList.Detach());

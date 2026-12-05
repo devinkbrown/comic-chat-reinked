@@ -141,6 +141,84 @@ void CClassicIrcTransport::ConfigureTransport(LPCSTR hostname, BOOL requireTls) 
     m_tlsFailure = false;
     m_tlsHostname = hostname;
     m_tlsRequired = requireTls != FALSE;
+    m_clientCertificatePath.Empty();
+    m_tlsUnverified = m_hasPin = m_pinInvalid = false;
+    m_pinMismatch.Empty();
+}
+
+bool CClassicIrcTransport::ParseFingerprint(LPCSTR text, uint8_t (&digest)[32]) {
+    size_t count = 0;
+    for (; text && *text; ++text) {
+        const char c = *text;
+        if (c == ':' || c == ' ' || c == '-' || c == '\t') continue;
+        int value;
+        if (c >= '0' && c <= '9') value = c - '0';
+        else if (c >= 'a' && c <= 'f') value = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') value = c - 'A' + 10;
+        else return false;
+        if (count >= 64) return false;
+        digest[count / 2] = static_cast<uint8_t>(count % 2 ? (digest[count / 2] | value) : value << 4);
+        ++count;
+    }
+    return count == 64;
+}
+
+void CClassicIrcTransport::ConfigureTlsIdentity(LPCSTR certificatePath, BOOL allowUnverified, LPCSTR pinnedFingerprint) {
+    m_clientCertificatePath = certificatePath ? certificatePath : "";
+    m_hasPin = pinnedFingerprint && *pinnedFingerprint;
+    m_pinInvalid = m_hasPin && !ParseFingerprint(pinnedFingerprint, m_pin);
+    // A pinned certificate is verified, so it overrides accepting invalid ones.
+    m_tlsUnverified = m_tlsRequired && allowUnverified != FALSE && !m_hasPin;
+}
+
+namespace {
+CString HexFingerprint(const uint8_t (&digest)[32]) {
+    CString text;
+    for (size_t i = 0; i < sizeof(digest); ++i) {
+        CString part;
+        part.Format(i ? ":%02X" : "%02X", digest[i]);
+        text += part;
+    }
+    return text;
+}
+}
+
+CString CClassicIrcTransport::ServerFingerprint() const {
+#ifdef COMIC_CHAT_HAS_ARMORTLS
+    uint8_t digest[32];
+    if (m_tls && cc_armor_peer_fingerprint(m_tls, digest) == 1) return HexFingerprint(digest);
+#endif
+    return {};
+}
+
+// Loads the client identity and the unverified mode into a new ArmorTLS client.
+bool CClassicIrcTransport::ApplyTlsIdentity() {
+    m_clientFingerprint.Empty();
+#ifdef COMIC_CHAT_HAS_ARMORTLS
+    if (m_pinInvalid) return false;
+    // A pin replaces the CA check; ReceiveTransport compares the fingerprint.
+    if ((m_tlsUnverified || m_hasPin) && cc_armor_allow_unverified(m_tls)) return false;
+    if (m_clientCertificatePath.IsEmpty()) return true;
+    HANDLE file = CreateFileA(m_clientCertificatePath, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER size{};
+    std::vector<uint8_t> pem;
+    DWORD read = 0;
+    bool ok = GetFileSizeEx(file, &size) && size.QuadPart > 0 && size.QuadPart <= 256 * 1024;
+    if (ok) {
+        pem.resize(static_cast<size_t>(size.QuadPart));
+        ok = ReadFile(file, pem.data(), static_cast<DWORD>(pem.size()), &read, nullptr) && read == pem.size();
+    }
+    CloseHandle(file);
+    uint8_t digest[32];
+    ok = ok && !cc_armor_set_client_identity(m_tls, {pem.data(), pem.size()}, digest);
+    if (!pem.empty()) SecureZeroMemory(pem.data(), pem.size());
+    if (ok) m_clientFingerprint = HexFingerprint(digest);
+    return ok;
+#else
+    return false;
+#endif
 }
 
 void CClassicIrcTransport::ResetTls() {
@@ -210,6 +288,13 @@ void CClassicIrcTransport::ReceiveTransport() {
     if (out.plain.size) plain.assign(out.plain.data, out.plain.data + out.plain.size);
     const UINT generation = m_transportGeneration;
     if (out.ready && !m_tlsReady) {
+        uint8_t presented[32];
+        if (m_hasPin && (cc_armor_peer_fingerprint(m_tls, presented) != 1 || memcmp(presented, m_pin, sizeof(m_pin)))) {
+            m_pinMismatch = ServerFingerprint();
+            if (m_pinMismatch.IsEmpty()) m_pinMismatch = "unknown";
+            FailTls();
+            return;
+        }
         m_tlsReady = true;
         if (CWnd* wnd = AfxGetMainWnd()) wnd->KillTimer(ID_ARMOR_HANDSHAKE);
         OnTransportReady();
@@ -240,7 +325,7 @@ void CClassicIrcTransport::OnReceive(int error) {
 void CClassicIrcTransport::BeginTransport() {
     if (m_tlsRequired) {
 #ifdef COMIC_CHAT_HAS_ARMORTLS
-        if (CreateTlsClient(&m_tls, m_tlsHostname)) { FailTls(); return; }
+        if (CreateTlsClient(&m_tls, m_tlsHostname) || !ApplyTlsIdentity()) { FailTls(); return; }
         cc_armor_output out{};
         if (cc_armor_start(m_tls, &out)) { FailTls(); return; }
         if (!QueueWire(out.wire.data, out.wire.size)) return;

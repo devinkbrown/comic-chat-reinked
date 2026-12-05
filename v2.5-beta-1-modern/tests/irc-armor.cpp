@@ -59,6 +59,8 @@ public:
     std::string accountMode;
     bool accountBound = false, sawPeerNotice = false, sawOwnerChange = false;
     bool ready = false;
+    bool unverified = false, verified = false;
+    std::string serverFingerprint, clientFingerprint;
     int error = 0;
     bool queued = false;
     bool backpressure = false, roomPolicy = false, revokePending = false, holdWrites = false;
@@ -144,6 +146,10 @@ public:
 #endif
     void OnTransportReady() override {
         ready = true;
+        unverified = UnverifiedTls() && !VerifiedTls();
+        verified = VerifiedTls();
+        serverFingerprint = ServerFingerprint();
+        clientFingerprint = ClientFingerprint();
 #ifdef COMIC_CHAT_FULL_CLIENT_TEST
         if (!accountMode.empty()) {
             CIrcSocket::OnTransportReady();
@@ -209,6 +215,7 @@ int main(int argc, char** argv) {
         SetMyRealName("Comic Chat");
         client.accountMode = argv[4];
         const bool token = client.accountMode.ends_with("-token");
+        const bool external = client.accountMode == "sasl-external";
         const char* secret = getenv("NATIVE_SASL_TEST_SECRET");
         std::string sample = "fixture-secret";
         if (client.accountMode == "sasl-framing") sample.assign(289, 'x'); // 300 PLAIN bytes -> exactly 400 Base64.
@@ -224,7 +231,8 @@ int main(int argc, char** argv) {
             dialog.secret = secret ? secret : "fixture-secret";
             if (!SetTimer(nullptr, 0, 50, inspectDialog)) return 17;
         }
-        client.SetAuthentication(token ? 5 : 4, "stageacct", interactive ? nullptr : (secret ? secret : sample.c_str()));
+        if (external) client.SetAuthentication(6, nullptr, nullptr);
+        else client.SetAuthentication(token ? 5 : 4, "stageacct", interactive ? nullptr : (secret ? secret : sample.c_str()));
     }
 #endif
     if (!client.Create()) return 3;
@@ -236,6 +244,20 @@ int main(int argc, char** argv) {
         if (!client.SetSockOpt(SO_SNDBUF, &bytes, sizeof(bytes))) return 9;
     }
     client.ConfigureTransport(argv[3], TRUE);
+    // A PEM client identity; "insecure" also accepts an untrusted, misnamed server.
+    const bool insecure = strcmp(argv[4], "insecure") == 0;
+    // "pinned" trusts the untrusted, misnamed server by its fingerprint; "pinned-wrong" must refuse it.
+    const bool pinned = strcmp(argv[4], "pinned") == 0;
+    if (pinned || strcmp(argv[4], "pinned-wrong") == 0) {
+        const char* pin = getenv("IRC_ARMOR_PIN");
+        if (!pin) return 18;
+        client.ConfigureTlsIdentity(nullptr, FALSE, pin);
+    }
+    if (insecure || strcmp(argv[4], "sasl-external") == 0) {
+        const char* identity = getenv("IRC_ARMOR_CLIENT_IDENTITY");
+        if (!identity) return 18;
+        client.ConfigureTlsIdentity(identity, insecure);
+    }
     if (client.QueueLine("PASS early-secret\r\n")) return 4;
     if (client.Connect("127.0.0.1", atoi(argv[1]))) client.OnConnect(0);
     else if (WSAGetLastError() != WSAEWOULDBLOCK) return 5;
@@ -271,6 +293,15 @@ int main(int argc, char** argv) {
     if (client.roomPolicy)
         return client.ready && client.queued && client.transcript.find("[Encrypted room message]")!=std::string::npos &&
             client.transcript.find("secret-cipher")==std::string::npos ? 0 : 11;
+    if (pinned)
+        return client.ready && client.queued && client.verified && !client.unverified &&
+               client.transcript == "PING :one\r\nPING :two\r\n" ? 0 : 8;
+    if (strcmp(argv[4], "pinned-wrong") == 0)
+        return client.error && !client.ready && client.transcript.empty() && !client.PinMismatch().IsEmpty() ? 0 : 7;
+    if (insecure) {
+        printf("server=%s client=%s\n", client.serverFingerprint.c_str(), client.clientFingerprint.c_str());
+        return client.ready && client.queued && client.unverified && client.transcript == "PING :one\r\nPING :two\r\n" ? 0 : 8;
+    }
     if (strcmp(argv[4], "accept") == 0 || client.backpressure)
         return client.ready && client.queued && (!client.backpressure || client.blocked) &&
                client.transcript == "PING :one\r\nPING :two\r\n" ? 0 : 6;
