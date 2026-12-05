@@ -378,13 +378,13 @@ END
 
 IDD_ABOUTBOX DIALOG DISCARDABLE  34, 22, 278, 186
 STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "About Microsoft Comic Chat"
+CAPTION "About Comic Chat: Reinked"
 FONT 8, "Comic Sans MS"
 BEGIN
     CONTROL         "Comic Chat Version %1.%2.%3.%4",IDC_VERSION,"Static",
                     SS_LEFTNOWORDWRAP | WS_GROUP,7,4,105,8
     DEFPUSHBUTTON   "OK",IDOK,226,168,47,14,WS_GROUP
-    LTEXT           "Warning:  This computer program is protected by copyright law and international treaties.  Unauthorized reproduction or distribution of this program, or any portion of it, may result in severe civil and criminal penalties.",
+    LTEXT           "This release is dedicated, with thanks, to all of the former MSN staff, and especially to Koach and Stormy.",
                     IDC_WARNING,7,132,131,50,NOT WS_GROUP
     LTEXT           "Microsoft Corporation",IDC_CORP,159,20,103,8
     LTEXT           "Beta user",IDC_USER,159,12,103,8

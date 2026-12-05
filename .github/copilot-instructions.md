@@ -1,32 +1,43 @@
-# Copilot Instructions for Microsoft Comic Chat
+# Copilot Instructions for Comic Chat: Reinked
 
 ## Repository Layout
 
-This is a historical source archive. Each top-level folder is a standalone snapshot — files are not shared between versions.
+Comic Chat: Reinked 3.0 continues Microsoft Comic Chat. Five clients share the
+original comic engine and art:
 
-| Folder | Version | Toolchain |
+| Folder | Client | Toolchain |
 |---|---|---|
-| `v1.0-pre/` | 1.0 prerelease (internal) | Visual C++ 4.x |
-| `v1.0/client/` | Comic Chat 1.0 (Aug 1996, shipped with IE 3.0) | Visual C++ 4.x |
-| `v2.1b/cchat/` | Comic Chat 2.1 beta (Feb 1998) | Visual C++ 5.x |
-| `v2.5-beta-1/` | Comic Chat 2.5 beta 1 (Jun 1998) | Visual C++ 5.x |
-| `artifacts/` | Companion tools: avatar editor, Java client, SDK | various |
+| `v2.5-beta-1-modern/` | Windows `CChat.exe` (x86, x64): the 2.5 MFC client, modernized | Visual Studio 2022, Meson/Ninja or NMAKE |
+| `portable-client/` | Qt 6 client for Windows, macOS, Linux, FreeBSD | C++26, CMake or Meson |
+| `portable-client/native/macos/` | Native AppKit `Comic Chat.app` | Objective-C++ (C++23), CMake |
+| `portable-client/native/gtk/` | Native GTK 4 `comic-chat-gtk` | C++26, CMake |
+| `v1.0-pre-modern/` | Classic 1.0 client | Visual Studio 2022, NMAKE |
+| `armortls/` | TLS 1.3 adapter (Onyx TLS, post-quantum hybrid) | Zig 0.17.0 |
+| `artifacts/` | Headers and libraries for the Windows builds; SDK and companion tools | various |
 
-`file dates.txt` records original file modification timestamps from the archive.
+The untouched 1996–1998 source snapshots were removed for 3.0 and remain in git
+history. The original art lives in `v2.5-beta-1-modern/assets/original/`; the
+remasters in `v2.5-beta-1-modern/assets/remastered/`.
+
+Shared portable code: `portable-client/native/irc_session.*` (IRC session used
+by the Mac and GTK apps), `portable-client/native/comic_engine.*` (off-screen
+comic page), `portable-client/sysinfo.*` (`/sysinfo`, also compiled into
+`CChat.exe`) and `portable-client/version.h` (product name, version and the
+About-box dedication).
 
 ## Build System
 
-No modern build system exists. All versions use NMAKE makefiles targeting Win32 x86.
-
-**v1.0** (from `v1.0/client/`):
+**Windows client** (repository root, VS developer prompt):
 ```bat
-NMAKE /f "chat.mak" CFG="chat - Win32 Release"
-NMAKE /f "chat.mak" CFG="chat - Win32 Debug"
+meson setup build-mfc-x64 v2.5-beta-1-modern --buildtype=release "-Dzlib_lib=..." "-Darmor_zig=..."
+meson compile -C build-mfc-x64
 ```
-Open `chat.mdp` in Visual C++ 4.x for IDE use.
+`chat.mak` (NMAKE) lists the same sources; `meson_inputs.py` reads it.
 
-**v2.5-beta-1** (from `v2.5-beta-1/`):
-Open `chat.dsp` in Visual C++ 5.x. The `.dsp`/`.dsw` project format replaced `.mdp` in VC5.
+**Portable clients:**
+```sh
+cmake -S portable-client -B build -G Ninja && cmake --build build && ctest --test-dir build
+```
 
 ## Architecture
 
@@ -36,7 +47,7 @@ The core of the application is a rule-based expert system that turns IRC message
 
 1. **`semantic.cpp`** — Central expert system. Given an incoming message, it decides: which characters appear, their gestures/expressions, balloon type and shape, panel zoom, and whether to advance to a new panel. This is the largest and most complex file.
 2. **`traj.cpp/h`**, **`vector2d.cpp/h`** — 2D character positioning and trajectory math.
-3. **`avatar.cpp/h`**, **`avatario.cpp/h`** — Character sprite loading and rendering. In v2.5, `avbfile.cpp/h` adds direct `.avb` binary format parsing (shared with `artifacts/avtools/`).
+3. **`avatar.cpp/h`**, **`avatario.cpp/h`** — Character sprite loading and rendering. `avbfile.cpp/h` parses the `.avb` binary format (shared with `artifacts/avtools/`).
 4. **`balloon.cpp/h`** — Word balloon generation: outline splines, tail geometry, and text layout.
 5. **`spline.cpp/h`**, **`splinutl.cpp`** — Spline math used for balloon outlines.
 6. **`panel.cpp/h`**, **`pageview.cpp/h`** — Comic panel layout and page composition.

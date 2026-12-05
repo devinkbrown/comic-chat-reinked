@@ -1,143 +1,138 @@
 # Comic Chat: Reinked
 
-**Comic Chat: Reinked** is an unofficial, community-maintained continuation of
-Microsoft Comic Chat. It is not affiliated with, endorsed by or supported by
-Microsoft. Microsoft released the original Comic Chat source under the MIT
-license; this repository preserves those historical snapshots and modernizes
-the 2.5 client, its comic engine and its art for current systems.
+**Comic Chat: Reinked 3.0** is an unofficial, community-maintained continuation
+of Microsoft Comic Chat, the 1996 IRC client that turns a conversation into a
+comic strip as it happens. Reinked keeps the original comic engine and
+characters, redraws the art, and brings the client to today's systems and
+networks: Windows, macOS, Linux and FreeBSD, TLS 1.3 with post-quantum key
+exchange, and modern IRC.
 
-Microsoft Comic Chat is a Microsoft-developed Internet Relay Chat (IRC) client released in 1996 that rendered conversations as automatically generated comic strips. Instead of plain text, users communicated through cartoon avatars with messages displayed in speech bubbles inside dynamically composed comic panels. The application used an expert system to determine character placement, gestures, facial expressions, balloon shape, and panel layout in real time. It shipped as part of Internet Explorer 3.0 and was later bundled with Windows 98 and MSN before being discontinued in the early 2000s.
+It is not affiliated with, endorsed by or supported by Microsoft. Microsoft
+released the original Comic Chat source under the MIT license.
 
-![Comic Chat](v1.0-pre/client/readme.gif)
+![Comic Chat](v2.5-beta-1-modern/readme.gif)
 
-## About This Repository
+## Dedication
 
-This repository contains three kinds of code:
+This release is dedicated, with thanks, to all of the former MSN staff, and
+especially to **Koach** and **Stormy**. The dedication appears in the About box
+of every Comic Chat: Reinked client.
 
-- **Historical snapshots** (`v1.0-pre/`, `v1.0/`, `v2.1b/`, `v2.5-beta-1/`, `artifacts/`) exactly as Microsoft published them.
-- **The original 2.5 Windows client under modernization** (`v2.5-beta-1-modern/`): Win32 and x64 builds, per-monitor DPI awareness, verified TLS through ArmorTLS, IRCv3 and Onyx account and protected-room support.
-- **A portable Qt 6 client** (`portable-client/`) for Windows, macOS, Linux and FreeBSD that reuses the original comic engine and original-format art, with Onyx accounts, protected rooms and room voice and video calls.
-- **Native front ends** on the same core: a Cocoa/AppKit `Comic Chat.app` for macOS and a GTK 4 `comic-chat-gtk` for Linux and FreeBSD, with the original layout and the remastered icons.
+## Contents
 
-All modern code is preview quality. See the release notes and verification reports for what has and has not been tested.
+- [The clients](#the-clients)
+- [What's new in 3.0](#whats-new-in-30)
+- [How Comic Chat works](#how-comic-chat-works)
+- [Download](#download)
+- [Servers](#servers)
+- [Building](#building)
+- [Repository layout](#repository-layout)
+- [Documentation](#documentation)
+- [History](#history)
+- [License](#license)
+- [Contributing](#contributing)
+- [Trademarks](#trademarks)
 
-## Table of Contents
+## The clients
 
-- [Comic Chat: Reinked](#comic-chat-reinked)
-  - [About This Repository](#about-this-repository)
-  - [Table of Contents](#table-of-contents)
-  - [How Comic Chat Works](#how-comic-chat-works)
-  - [Download Comic Chat](#download-comic-chat)
-  - [IRC servers](#irc-servers)
-  - [Repository Structure](#repository-structure)
-    - [Version notes](#version-notes)
-  - [Building](#building)
-    - [Original build (Visual C++ 4.x)](#original-build-visual-c-4x)
-    - [Modernized build (Visual Studio 2022)](#modernized-build-visual-studio-2022)
-    - [Portable Qt client](#portable-qt-client)
-    - [Cloud builds](#cloud-builds)
-    - [A note on the modernized folders](#a-note-on-the-modernized-folders)
-    - [Original build requirements](#original-build-requirements)
-  - [History](#history)
-  - [License](#license)
-  - [Contributing](#contributing)
-  - [Trademarks](#trademarks)
+All of them speak the same wire format, so a room can mix them freely, along
+with ordinary text-only IRC clients.
 
-## How Comic Chat Works
+| Client | Platforms | Source | Notes |
+|---|---|---|---|
+| **Comic Chat: Reinked** (`CChat.exe`) | Windows x64 and x86 | [`v2.5-beta-1-modern/`](v2.5-beta-1-modern/) | The original 2.5 MFC client, modernized. The x64 build adds verified TLS 1.3, IRCv3, Onyx accounts, protected rooms and room calls. |
+| **Comic Chat Qt** (`comic-chat-portable`) | Windows, macOS, Linux, FreeBSD | [`portable-client/`](portable-client/) | Qt 6 client with the original comic engine and art formats, Onyx accounts, protected rooms and voice and video calls. |
+| **Comic Chat.app** | macOS | [`portable-client/native/macos/`](portable-client/native/macos/) | Native AppKit app: sidebar, comic page, inspector with the people in the room, your character and the emotion wheel; Network.framework networking. |
+| **comic-chat-gtk** | Linux, FreeBSD | [`portable-client/native/gtk/`](portable-client/native/gtk/) | Native GTK 4 app with the original layout. |
+| **Comic Chat 1.0 classic** | Windows x86 | [`v1.0-pre-modern/`](v1.0-pre-modern/) | The 1996 client, building with today's Visual Studio, DPI-aware. Kept for those who want the first version. |
 
-As users type messages, each Comic Chat client automatically determines:
+The Mac and GTK apps share one core with the Qt client: the IRC session
+(`portable-client/native/irc_session.cpp`) and an off-screen comic engine
+(`portable-client/native/comic_engine.cpp`) that runs the same page, balloon and
+pose code.
 
-- Which characters to place in each panel
-- Gestures and facial expressions based on message content
-- Character placement and orientation
-- Word balloon shape, outline, and layout
-- When to advance to a new panel
-- Zoom factor for each panel
+## What's new in 3.0
 
-The application connects to standard IRC servers and is fully interoperable with text-based IRC clients. Non-Comic Chat users are automatically assigned characters so the entire conversation is rendered graphically.
+The full list is in the [3.0 release notes](docs/RELEASE-NOTES.md). In short:
 
-## Download Comic Chat
+- **Every platform.** Windows (x64 and x86), macOS (native AppKit and Qt), Linux and FreeBSD (GTK 4 and Qt).
+- **Remastered art.** Colour remasters of the characters, backdrops, toolbar glyphs, emotion wheel and member-list heads, with the 1996 art still loadable.
+- **Secure by default.** TLS 1.3 through ArmorTLS, preferring the post-quantum hybrid X25519MLKEM768 key exchange and AES-256-GCM; certificate verification, pinning and client certificates; SCRAM sign-in with two-factor codes.
+- **Modern IRC.** IRCv3 capabilities, server-time, message tags, echo-message, replies, reactions, typing, edits and room history; one connection per server, titled *Network - Room*; current default servers.
+- **Faster connections.** Happy Eyeballs (IPv6 and IPv4 raced), TCP_NODELAY and keepalive, and Multipath TCP on macOS.
+- **Your comic, your way.** Light and dark themes, four balloon styles (Classic, Rounded, Square, Soft), and **Panels per Row**: automatic, or 1 to 6 panels across, with Small, Classic or Large panels.
+- **Onyx.** Accounts, protected (end-to-end encrypted) rooms, device review and room voice and video calls.
+- **`/sysinfo`.** Share your system and client statistics in a room, like mIRC's moo.dll. See [below](#sysinfo).
+- **Older code removed.** The untouched 1996–1998 source snapshots are gone from the tree; see [History](#history).
 
-- **Reinked preview builds** of the portable Qt client for Windows x64, Ubuntu 24.04, Alpine Linux and FreeBSD 15 are on this repository's [Releases](https://github.com/devinkbrown/comic-chat-reinked/releases) page, each with its matching source archive and a verification report.
-- **The original Microsoft Comic Chat 2.5** is available from [Mermaid Elizabeth's Microsoft Chat Resources Link Page](https://mermeliz.com/). This is the version that shipped in the early 2000s.
-- **Microsoft's unofficial modern builds** of versions 1.0 and 2.5b1 are published in the [microsoft/comic-chat releases](https://github.com/microsoft/comic-chat/releases/tag/unofficial-modern-builds-2026-07).
+### /sysinfo
 
-## IRC servers
+Type **/sysinfo** in a room to say your operating system, processor, memory,
+disk, graphics, screen, network traffic, uptime and client statistics.
+**/sysinfo cpu** (or `os`, `mem`, `disk`, `gpu`, `screen`, `net`, `uptime`,
+`client`) says one part, **/uptime** is short for `/sysinfo uptime`, and **-l**
+shows the lines only to you. Nothing is sent unless you type the command, and it
+never includes the computer's name, your user name, addresses or serial numbers.
 
-Mermaid Elizabeth maintains a list of [IRC servers](https://mermeliz.com/srvr_rms.htm) that work with Comic Chat.
+## How Comic Chat works
 
-## Repository Structure
+As people type, each Comic Chat client decides, on its own:
 
-This repository contains source snapshots spanning the development history of Comic Chat, from a 1996 pre-release through the 2.5 beta. The **`*-modern`** folders build on those snapshots for current Windows systems; the portable Qt preview reuses parts of the original 2.5 comic engine and original-format art.
+- which characters appear in each panel, and where they stand and face;
+- their gestures and facial expressions, from the words and the emotion wheel;
+- the balloon's shape, outline and layout (say, think, whisper or action);
+- when to start a new panel, and how far to zoom.
 
-| Folder | Date | Description |
-|--------|------|-------------|
-| [`v1.0-pre/`](v1.0-pre/) | August 1996 | Pre-release source snapshot (rup 206 "Beta 2") — [README](docs/v1.0-pre/README.md) |
-| [`v1.0/`](v1.0/) | August 1996 | Comic Chat 1.0 release source — [README](docs/v1.0/README.md) |
-| [`v2.1b/`](v2.1b/) | February 1998 | Comic Chat 2.1 beta source — [README](docs/v2.1b/README.md) |
-| [`v2.5-beta-1/`](v2.5-beta-1/) | June 1998 | Comic Chat 2.5 beta 1 source — [README](docs/v2.5-beta-1/README.md) |
-| [`artifacts/`](artifacts/) | January 1998 | SDK, companion tools, JChat, documentation |
-| [`v1.0-pre-modern/`](v1.0-pre-modern/) | 2026 | Modernized v1.0-pre: builds with current Visual Studio, DPI-aware UI scaling, native TLS |
-| [`v2.5-beta-1-modern/`](v2.5-beta-1-modern/) | 2026 | Original 2.5 MFC client under modernization: Win32 and x64 builds, per-monitor DPI awareness, remastered art and modern IRC support |
-| [`portable-client/`](portable-client/) | 2026 | Qt-based Windows, macOS, Linux and FreeBSD preview using original comic-engine components and art formats |
-| [`docs/`](docs/) | — | Modernization write-ups and documentation |
+Every client draws the strip itself from the plain IRC text, so people using
+ordinary IRC clients appear as characters too.
 
-See [`file dates.txt`](file%20dates.txt) for the original file modification timestamps from each archive.
+## Download
 
-### Version notes
+- **Comic Chat: Reinked 3.0** builds are on this repository's
+  [Releases](https://github.com/devinkbrown/comic-chat-reinked/releases) page.
+  Each comes with its source archive and SHA-256 hashes. Windows ZIPs are
+  portable: extract the whole folder and run `CChat.exe`. The macOS DMG holds
+  both `Comic Chat.app` and `Comic Chat Qt.app`.
+- **The original Microsoft Comic Chat 2.5** is available from
+  [Mermaid Elizabeth's Microsoft Chat Resources](https://mermeliz.com/).
+- **Microsoft's own unofficial modern builds** of 1.0 and 2.5 beta 1 are in the
+  [microsoft/comic-chat releases](https://github.com/microsoft/comic-chat/releases/tag/unofficial-modern-builds-2026-07).
 
-- **v1.0-pre** and **v1.0** share the same internal version number (`rup 206, "Beta 2"`) but differ in ~99 of 111 shared source files. `v1.0` adds build infrastructure (`build/`, `help/`, `setup/`, `shared/`).
-- **v2.1b** and **v2.5-beta-1** include an IRC protocol layer with multi-server support, OLE automation for scripting, and the Art Pack 1 character set in addition to the original characters.
-- **artifacts/** contains the Comic Chat SDK, JChat (a Java client), the Betty Bot sample, xcchat, and internal design documents.
+Builds are unsigned. Windows SmartScreen and macOS Gatekeeper may ask you to
+confirm the first launch.
+
+## Servers
+
+Comic Chat: Reinked ships with current servers in its Connect dialog, and you
+can add your own. Mermaid Elizabeth keeps a list of
+[servers that work with Comic Chat](https://mermeliz.com/srvr_rms.htm).
 
 ## Building
 
-### Original build (Visual C++ 4.x)
+### Windows client (`v2.5-beta-1-modern/`)
 
-All versions target Win32 (x86) using Visual C++ 4.x with MFC and NMAKE makefiles.
-
-**v1.0-pre and v1.0:**
-```batch
-cd v1.0/client
-NMAKE /f "chat.mak" CFG="chat - Win32 Release"
-```
-
-**v2.5-beta-1:**
-```batch
-cd v2.5-beta-1
-NMAKE /f "chat.mak" CFG="chat - Win32 Release"
-```
-
-A `.mdp` (Visual C++ 4.x) project file is included in `v1.0-pre/client/` and `v1.0/client/` for IDE use.
-
-### Modernized build (Visual Studio 2022)
-
-`v1.0-pre-modern/` builds with a current Visual Studio C++/MFC toolchain and runs on modern high-DPI Windows:
+Visual Studio 2022 with the Windows SDK and MFC (including its
+Spectre-mitigated libraries), Python 3, Meson 1.8+ and Ninja. The x64 build
+also needs a static x64 zlib and Zig 0.17.0 for ArmorTLS. From the repository
+root, in an x64 developer prompt:
 
 ```bat
-call "<VisualStudio>\VC\Auxiliary\Build\vcvars32.bat"
-cd v1.0-pre-modern
-nmake /f chat.mak CFG="chat - Win32 Debug"
+meson setup build-mfc-x64 v2.5-beta-1-modern --buildtype=release "-Dzlib_lib=C:\deps\zlib\libzs.lib" "-Darmor_zig=C:\deps\zig\zig.exe"
+meson compile -C build-mfc-x64
+meson test -C build-mfc-x64 --print-errorlogs
 ```
 
-The modernization covers build fixes (legacy C++, MFC/OLE macro clashes, linker libs), **DPI-aware rendering and UI scaling**, several **UX fixes** (mouse-wheel scrolling, panels-per-row auto-fit, balloon word-wrap), and optional **native TLS** for connecting to modern IRC networks. See [`docs/MODERNIZATION.md`](docs/MODERNIZATION.md) for details.
+For 32-bit Windows, use an x86 prompt and `meson setup build-mfc-x86 v2.5-beta-1-modern --buildtype=release`.
 
-`v2.5-beta-1-modern/` brings the more advanced **Comic Chat 2.5 beta-1** (June 1998) client — which originally built with the Windows NT DDK `BUILD.EXE` system — up on the modern toolchain with its own clean `nmake` makefile:
+The original NMAKE makefile still works (`nmake /f chat.mak CFG="chat - Win32 Release"`
+from a `vcvars32` prompt). [`v2.5-beta-1-modern/README.md`](v2.5-beta-1-modern/README.md)
+covers both builds, the tests and the remaining limitations.
 
-The Win32 build uses Visual Studio's x86 C++ and static MFC components and the bundled x86 zlib. The x64 build uses the x64 C++ and static MFC components, a static x64 zlib, Python 3, and Zig 0.17.0 on `PATH` to build and link the ArmorTLS adapter. Both targets use MSVC's latest available C++ language mode through `/std:c++latest`.
+### Qt, Mac and GTK clients (`portable-client/`)
 
-```bat
-call "<VisualStudio>\VC\Auxiliary\Build\vcvars32.bat"
-cd v2.5-beta-1-modern
-nmake /f chat.mak CFG="chat - Win32 Release"    REM everyday use
-nmake /f chat.mak CFG="chat - Win32 Debug"      REM asserts + TRACE for DebugView
-```
-
-The 2.5 client declares **PerMonitorV2 DPI awareness** and scales its original comic view and controls, including the refreshed toolbar and expression wheel. It also supports mouse-wheel scrolling and automatic panel fitting. See [`v2.5-beta-1-modern/README.md`](v2.5-beta-1-modern/README.md) for build instructions and current limitations.
-
-### Portable Qt client
-
-The portable client needs a C++26 compiler, Qt 6 (Widgets, Network, PrintSupport, Multimedia), libsecret on Linux and FreeBSD, Python 3, Ninja, Zig 0.17.0 and either CMake 3.25+ or Meson 1.8+.
+A C++26 compiler, Qt 6 (Widgets, Network, PrintSupport, Multimedia), Python 3,
+Ninja, Zig 0.17.0 and CMake 3.25+ or Meson 1.8+. GTK 4 builds the GTK app on
+Linux and FreeBSD; Xcode's command-line tools build `Comic Chat.app` on macOS.
 
 ```sh
 cmake -S portable-client -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -145,50 +140,87 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-See [`portable-client/README.md`](portable-client/README.md) for features, Onyx protocol details, call privacy, macOS build steps and per-platform package names.
+[`portable-client/README.md`](portable-client/README.md) has per-platform
+packages, the Mac bundles, Onyx details and call privacy.
 
-### Cloud builds
+### Classic 1.0 client (`v1.0-pre-modern/`)
 
-The manually triggered **Build unofficial modern clients** GitHub Actions
-workflow builds both modernized clients on a pinned Windows runner, including an
-x64 preview of the 2.5 client. It packages the executables with their art and
-documentation, smoke-tests the extracted ZIPs from random folders, and uploads
-the unofficial builds with SHA-256 hashes.
-Fork owners can enable Actions and run the workflow without any secrets. See
-[`docs/UNOFFICIAL-RELEASE.md`](docs/UNOFFICIAL-RELEASE.md) for the packaging and
-manual release process.
+```bat
+call "<VisualStudio>\VC\Auxiliary\Build\vcvars32.bat"
+cd v1.0-pre-modern
+nmake /f chat.mak CFG="chat - Win32 Release"
+```
 
-### A note on the modernized folders
+### Continuous integration
 
-The original historical sources remain available for reference. The `*-modern` folders are ongoing unofficial builds, and the portable client is a preview; feature parity and testing are still in progress. Their changes include:
+GitHub Actions build every client on every push: the Windows client with Meson
+for x86 and x64 (with and without the Onyx features), the Qt, GTK and Mac
+clients on Linux, FreeBSD and macOS, and packaged Windows ZIPs that are
+smoke-tested from random folders. The Mac and GTK jobs run each app against a
+scripted IRC server and save screenshots. See
+[`docs/UNOFFICIAL-RELEASE.md`](docs/UNOFFICIAL-RELEASE.md) for packaging and
+releases.
 
-- Getting it to **build with a current Visual Studio / MFC toolchain** on a normal developer machine (the original Visual C++ 4.x and NT DDK `BUILD.EXE` systems are long gone).
-- **Display scaling** so the window and its controls are legible on today's high-DPI monitors.
-- A handful of modern-Windows compatibility fixes — Common Controls v6 for the toolbar, modern RichEdit/CRT behavior, IRC parsing that works with present-day servers, and short-circuiting the long-dead Microsoft art-download servers in favor of the bundled art.
+## Repository layout
 
-The work is still in progress. The 2.5 Windows client supports per-monitor DPI awareness and verified TLS in its x64 build; see its README for the remaining limitations. Portable feature parity and physical-device testing are ongoing.
+| Folder | What it holds |
+|---|---|
+| [`v2.5-beta-1-modern/`](v2.5-beta-1-modern/) | The Windows client: the 2.5 MFC source, modernized, with its tests, help, remastered art (`assets/remastered/`) and the original 1996–1998 art it was remastered from (`assets/original/`). |
+| [`portable-client/`](portable-client/) | The Qt client, the native Mac and GTK apps, their shared core (`native/`), `/sysinfo` (`sysinfo.cpp`) and the version (`version.h`). |
+| [`v1.0-pre-modern/`](v1.0-pre-modern/) | The classic 1.0 client, building with current tools. |
+| [`armortls/`](armortls/) | ArmorTLS, the TLS 1.3 adapter built from the Onyx TLS code, with its own license. |
+| [`artifacts/`](artifacts/) | Headers and libraries the Windows builds link against, and Microsoft's companion material: the Comic Chat SDK, JChat, Betty Bot and design notes. |
+| [`artifacts-modern/`](artifacts-modern/) | Modernized pieces of the companion material. |
+| [`scripts/`](scripts/) | Art extraction and remastering, native UI art, packaging and smoke tests. |
+| [`docs/`](docs/) | Documentation and the project web page. |
 
-### Original build requirements
+## Documentation
 
-- Visual C++ 4.x (or compatible NMAKE toolchain)
-- MFC 4.x libraries
-- Windows 95 or Windows NT 4.0
-- 486 processor, 8 MB RAM, 256-color video (minimum)
+| Document | Covers |
+|---|---|
+| [docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md) | What's in Comic Chat: Reinked 3.0. |
+| [portable-client/README.md](portable-client/README.md) | The Qt, Mac and GTK clients: features, building, Onyx, calls. |
+| [v2.5-beta-1-modern/README.md](v2.5-beta-1-modern/README.md) | The Windows client: features, building, tests, limitations. |
+| [docs/MODERNIZATION.md](docs/MODERNIZATION.md) | How the classic 1.0 client was brought to current Windows. |
+| [docs/CHARACTER-ART.md](docs/CHARACTER-ART.md) | Character file format and the remastering tools. |
+| [docs/tls.md](docs/tls.md) | TLS, ArmorTLS and post-quantum key exchange. |
+| [docs/dpi-awareness.md](docs/dpi-awareness.md) | High-DPI support in the Windows clients. |
+| [docs/UNOFFICIAL-RELEASE.md](docs/UNOFFICIAL-RELEASE.md) | Packaging and publishing a release. |
 
 ## History
 
-Comic Chat was originally a Microsoft Research project developed by DJ Kurlander. The 1.0 release shipped in June 1996 bundled with Internet Explorer 3.0 and could run standalone or embedded as an OLE server within the browser. Version 2.0 shipped with Internet Explorer 4.0 and Windows 98 in 1997–1998, adding multi-server support, OLE scripting, and the Comic Chat SDK for third-party bots and extensions. The application was discontinued in the early 2000s as graphical chat gave way to instant messaging.
+Comic Chat began as a Microsoft Research project by David Kurlander. Version 1.0
+shipped in 1996 with Internet Explorer 3.0, running on its own or inside the
+browser; version 2 followed with Internet Explorer 4.0 and Windows 98, adding
+multi-server support, scripting and the Comic Chat SDK. It was discontinued in
+the early 2000s. Microsoft later published the source of four versions under
+the MIT license.
+
+Reinked started from those snapshots. Through 2.x they lived in this tree; for
+3.0 the untouched copies (1.0 pre-release, 1.0, 2.1 beta and 2.5 beta 1) have
+been removed, since the modernized clients and their original art now carry
+everything that is used. They remain in this repository's git history and in
+Microsoft's [microsoft/comic-chat](https://github.com/microsoft/comic-chat)
+repository.
 
 ## License
 
-Microsoft's original source is licensed under the [MIT License](LICENSE). Added
-components retain their own licenses, including the AGPL-3.0-or-later Onyx code
-used by the ArmorTLS adapter; see [`armortls/README.md`](armortls/README.md).
+Microsoft's original source and Reinked's own code are under the
+[MIT License](LICENSE). Added components keep their own licenses, including the
+AGPL-3.0-or-later Onyx code used by ArmorTLS; see
+[`armortls/README.md`](armortls/README.md).
 
 ## Contributing
 
-Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately as described in [SECURITY.md](SECURITY.md).
+Issues and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
+Report security problems privately as described in [SECURITY.md](SECURITY.md).
 
 ## Trademarks
 
-Microsoft and Microsoft product names and logos, which may include Comic Chat, may be trademarks of Microsoft Corporation. This project is an independent, unofficial continuation and is not sponsored or endorsed by Microsoft. Use of Microsoft trademarks or logos must follow [Microsoft's Trademark & Brand Guidelines](https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks/usage/general). Any use of third-party trademarks or logos is subject to those third parties' policies.
+Microsoft and Microsoft product names and logos, which may include Comic Chat,
+may be trademarks of Microsoft Corporation. This project is an independent,
+unofficial continuation and is not sponsored or endorsed by Microsoft. Use of
+Microsoft trademarks or logos must follow
+[Microsoft's Trademark & Brand Guidelines](https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks/usage/general).
+Any use of third-party trademarks or logos is subject to those third parties'
+policies.

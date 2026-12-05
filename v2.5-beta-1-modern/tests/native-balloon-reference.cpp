@@ -79,7 +79,7 @@ bool reference(CWnd &owner, const char *sample, int wrap, int anchor, Pixels &ou
         return false;
     if (rest) {
 #ifdef COMIC_CHAT_NATIVE_CONTINUATION_TEST
-        // Independent plain-speech transcription of v2.5-beta-1/balloon.cpp's
+        // Independent plain-speech transcription of the original 2.5 beta-1 balloon.cpp's
         // SplitHeight boundary, before the modern ContinuationCut extraction.
         // The original Woodring constructor capitalizes its private label.
         std::string expectedLabel(balloon.m_str), expectedRest;

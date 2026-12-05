@@ -1,10 +1,21 @@
-# Microsoft Chat 2.5 beta-1 — Modern build (`v2.5-beta-1-modern`)
+# Comic Chat: Reinked for Windows (`v2.5-beta-1-modern`)
 
-This folder is a **modernized port of Microsoft Chat 2.5 beta-1** (the June 1998
-"Microsoft Chat" client — the most advanced single-client version in this
-repository). The goal of this folder is to be **easy to build and run on a
-current Windows + Visual Studio machine**, while leaving the original
-[`v2.5-beta-1/`](../v2.5-beta-1) tree untouched as the historical reference.
+*Comic Chat: Reinked 3.0 is dedicated, with thanks, to all of the former MSN
+staff, and especially to Koach and Stormy. The dedication is in this client's
+**Help > About** box.*
+
+This folder is the Windows client of Comic Chat: Reinked: a **modernized port
+of Microsoft Chat 2.5 beta-1**, the June 1998 client and the most advanced
+version Microsoft released the source of. It builds with current Visual Studio
+for x86 and x64 and reports itself as *Comic Chat: Reinked 3.0* in its About
+box, file properties and CTCP VERSION reply (`chatver.h`).
+
+The untouched 2.5 beta-1 source is no longer kept beside it; it is in this
+repository's git history and in Microsoft's
+[microsoft/comic-chat](https://github.com/microsoft/comic-chat). The original
+characters, backdrops and resources it shipped with are kept in
+[`assets/original/`](assets/original), and the remastered art built from them
+in [`assets/remastered/`](assets/remastered).
 
 The original 2.5 source built with the **Windows NT DDK `BUILD.EXE`** system
 (`sources` / `dirs` / `makefile.def`). This folder replaces that with a clean,
@@ -227,6 +238,21 @@ regression test are described in [DPI awareness](../docs/dpi-awareness.md).
   Classic (the original Woodring balloons), Rounded, Square, or Soft (outlined
   and tinted with the theme's accent colour). High-contrast mode always uses
   Classic.
+
+## System information: /sysinfo
+
+Like mIRC's moo.dll, **/sysinfo** says your system and client statistics in the
+room: Windows version and architecture, processor, cores, clock and load,
+memory, free space on the system disk, graphics, screen, network traffic since
+boot, uptime, and the client's network, encryption, time connected and people
+in the room. **/sysinfo os** (or **cpu**, **mem**, **disk**, **gpu**,
+**screen**, **net**, **uptime**, **client**) says one part, and **/uptime** is
+**/sysinfo uptime**. Add **-l** to show the lines only in the status window.
+Outside a room the lines are only shown to you.
+
+The code is shared with the other clients (`../portable-client/sysinfo.cpp`).
+Nothing is sent unless you type the command, and the lines never include the
+computer's name, your user name, addresses, serial numbers or file paths.
 
 ## Plain-text view
 

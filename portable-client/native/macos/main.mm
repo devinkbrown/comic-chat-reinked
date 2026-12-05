@@ -1480,7 +1480,8 @@ static NSMenuItem* Chosen(id sender) {
         NSAboutPanelOptionApplicationName: @COMIC_CHAT_PRODUCT,
         NSAboutPanelOptionApplicationVersion: @COMIC_CHAT_VERSION,
         NSAboutPanelOptionCredits: [[NSAttributedString alloc] initWithString:
-            @"The comic-strip chat client, native on macOS.\nTLS 1.3 with post-quantum key exchange when the server offers it."],
+            @"The comic-strip chat client, native on macOS.\nTLS 1.3 with post-quantum key exchange when the server offers it.\n\n"
+            @COMIC_CHAT_DEDICATION],
     }];
 }
 @end

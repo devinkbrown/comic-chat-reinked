@@ -792,7 +792,7 @@ END
 
 IDD_ABOUTBOX DIALOG DISCARDABLE  34, 22, 279, 137
 STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "About Microsoft Chat"
+CAPTION "About Comic Chat: Reinked"
 FONT 8, "Comic Sans MS"
 BEGIN
     CONTROL         "%1 %2 (%3)",IDC_VERSION,"Static",SS_LEFTNOWORDWRAP | 
@@ -2655,7 +2655,9 @@ BEGIN
     ID_ERR_LOGIN            "Server login error (%1)."
     ID_ERR_SERVERISFULL     "The server is full and is not accepting additional chatters."
     ID_JOIN_OFFER           "%1 invites you to join: %2"
-    IDS_WARNING_TEXT        "Warning:  This computer program is protected by copyright law and international treaties.  Unauthorized reproduction or distribution of this program, or any portion of it, may result in severe civil and criminal penalties and will be prosecuted to the maximum extent possible under the law."
+    IDS_WARNING_TEXT        "This release is dedicated, with thanks, to all of the former MSN staff, and especially to Koach and Stormy.
+
+Comic Chat: Reinked is free software under the MIT license."
     IDS_SPECTATEONLY        "You are a spectator in this room, and not allowed to communicate."
     IDS_DEFAULT_CHANNEL     "#Microsoft_Chat"
     IDS_DEFAULT_REALNAME    "Your Full Name"

@@ -1,5 +1,10 @@
 # Native TLS (SSL) support for Comic Chat over IRC
 
+> This describes the SChannel transport of the classic 1.0 client
+> (`v1.0-pre-modern/tlssock.cpp`). The 2.5 Windows client and the Qt, Mac and
+> GTK clients use ArmorTLS instead: TLS 1.3 with the post-quantum X25519MLKEM768
+> key exchange; see [`../armortls/README.md`](../armortls/README.md).
+
 Comic Chat (1996) spoke plaintext IRC over an MFC `CAsyncSocket`. Modern IRC
 networks expose TLS-only ports (e.g. `irc.libera.chat:6697`). This change adds
 **native** TLS using Windows' built-in **SChannel** (SSPI) provider — no

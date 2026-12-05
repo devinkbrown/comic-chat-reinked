@@ -1,0 +1,117 @@
+# Comic Chat: Reinked 3.0
+
+*This release is dedicated, with thanks, to all of the former MSN staff, and
+especially to Koach and Stormy.*
+
+Comic Chat: Reinked 3.0 is the first release under one name and one version
+across every client. It brings the 1996 comic-strip chat client to Windows,
+macOS, Linux and FreeBSD, with remastered art, modern secure IRC and native
+interfaces.
+
+## Clients
+
+| Client | Platforms | What it is |
+|---|---|---|
+| `CChat.exe` | Windows x64, x86 | The original 2.5 MFC client, modernized. |
+| Comic Chat Qt | Windows, macOS, Linux, FreeBSD | Qt 6 client on the original engine. |
+| `Comic Chat.app` | macOS | Native AppKit app. **New.** |
+| `comic-chat-gtk` | Linux, FreeBSD | Native GTK 4 app. **New.** |
+| Classic 1.0 | Windows x86 | The 1996 client on current Windows. |
+
+Every client reports itself as **Comic Chat: Reinked 3.0** in its About box,
+its IRC real name and, for the Windows client, its CTCP VERSION reply and file
+properties.
+
+## New in 3.0
+
+### Native Mac and GTK apps
+
+- **`Comic Chat.app`** is built with AppKit and laid out the macOS way: a
+  source-list sidebar with the server status and the room, the comic page and
+  compose bar in the middle, and an inspector with the people in the room, your
+  character and the emotion wheel. It has a unified toolbar with the sidebar and
+  inspector toggles and a Comic/Text switch, a Connect sheet, a Settings window
+  (⌘,), the system About panel and light and dark appearance. It connects
+  through Network.framework.
+- **`comic-chat-gtk`** brings the original layout to GTK 4: icon toolbar,
+  Status and room tabs, comic or plain-text transcript, member list with
+  character heads, your character and the emotion wheel.
+- Both share one core with the Qt client: the IRC session and an off-screen
+  comic engine that runs the same page, balloon and pose code.
+- The macOS download is a DMG holding both `Comic Chat.app` and
+  `Comic Chat Qt.app`.
+
+### Comic page
+
+- **Panels per Row** in every client (View menu, and Settings on the Mac):
+  Automatic fits as many whole panels as the window allows, as the original
+  did, or choose 1 to 6. **Small**, **Classic** and **Large** panels set how
+  small an automatic panel may get. A fixed count is reduced only when panels
+  would become too narrow to read.
+- **Chat bubble styles**: Classic (the original Woodring balloons), Rounded,
+  Square and Soft.
+- **Remastered heads everywhere**: member lists and title-panel casts use the
+  remastered colour faces.
+
+### Look and feel
+
+- Light and dark themes, following the system or forced either way, with theme
+  colours in every window and dialog.
+- Modernized dialogs, a redesigned Connect dialog with saved servers, and one
+  window per server, titled *Network - Room*.
+- Remastered toolbar glyphs, emotion wheel and app icons in every interface.
+
+### Networking and security
+
+- TLS 1.3 through ArmorTLS, preferring the post-quantum hybrid
+  **X25519MLKEM768** key exchange and AES-256-GCM. The status bar says when a
+  connection is post-quantum.
+- Certificate verification, pinning and client certificates (CertFP); a
+  server whose certificate cannot be checked can still be used, encrypted but
+  clearly marked *TLS not verified*.
+- Happy Eyeballs (IPv6 and IPv4 raced), TCP_NODELAY and keepalive tuning, and
+  Multipath TCP on macOS.
+- Current default servers.
+- IRCv3: capabilities, server-time, message tags, echo-message, replies,
+  reactions, typing, edits and room history; SCRAM sign-in with two-factor
+  codes; member prefixes and modes read from the server's 005.
+
+### /sysinfo
+
+In the spirit of mIRC's moo.dll, **/sysinfo** says your system and client
+statistics in the room: operating system, processor, memory, disk, graphics,
+screen, network traffic since boot, uptime, and the client's network,
+encryption, time connected, people and traffic.
+
+- `/sysinfo os` (or `cpu`, `mem`, `disk`, `gpu`, `screen`, `net`, `uptime`,
+  `client`) says one part; `/uptime` is `/sysinfo uptime`.
+- `-l` shows the lines only to you. Outside a room, and in encrypted rooms,
+  they are only shown to you.
+- Nothing is sent unless you type the command, and the lines never include the
+  computer's name, your user name, addresses, serial numbers or file paths.
+
+### Onyx
+
+Accounts, protected (end-to-end encrypted) rooms with device review, and room
+voice and video calls with a device picker, in the Qt client and the x64
+Windows client.
+
+## Removed
+
+- The untouched source snapshots of Comic Chat 1.0 pre-release, 1.0, 2.1 beta
+  and 2.5 beta 1, and the `file dates.txt` listing. Nothing built from them; the
+  original art the remasters come from moved to
+  `v2.5-beta-1-modern/assets/original/`. The snapshots remain in this
+  repository's git history and in Microsoft's
+  [microsoft/comic-chat](https://github.com/microsoft/comic-chat).
+- The 1998 anti-piracy warning in the About boxes, which no longer applies to
+  MIT-licensed code; the dedication takes its place.
+
+## Known limitations
+
+- Builds are unsigned; Windows SmartScreen and macOS Gatekeeper may ask you to
+  confirm the first launch.
+- The Mac and GTK apps do not yet have Onyx accounts, protected rooms or calls.
+- `/sysinfo` reports graphics on Windows and Linux only; on macOS and FreeBSD
+  that part is left out.
+- See each client's README for its remaining differences from the original.

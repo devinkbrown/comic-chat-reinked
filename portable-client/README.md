@@ -1,4 +1,12 @@
-# Portable client core (experimental)
+# Comic Chat: Reinked: Qt, Mac and GTK clients
+
+*Comic Chat: Reinked 3.0 is dedicated, with thanks, to all of the former MSN
+staff, and especially to Koach and Stormy; every client's About box says so.*
+
+This folder holds the clients beyond Windows: the Qt 6 client for Windows,
+macOS, Linux and FreeBSD, the native Mac app (`native/macos`) and the native
+GTK 4 app (`native/gtk`). The product name, version and dedication all of them
+show come from [`version.h`](version.h).
 
 The Qt 6 client combines the portable IRC backend with graphics and dialogue code shared with the original 2.5 Windows application. The native MFC application and Qt executable have separate UI and networking entry points. The sections below describe the shared engine and the features currently available in each client.
 

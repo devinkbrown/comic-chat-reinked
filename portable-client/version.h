@@ -6,3 +6,5 @@
 #define COMIC_CHAT_PRODUCT "Comic Chat: Reinked"
 #define COMIC_CHAT_VERSION "3.0"
 #define COMIC_CHAT_PRODUCT_VERSION COMIC_CHAT_PRODUCT " " COMIC_CHAT_VERSION
+// Shown in every About box.
+#define COMIC_CHAT_DEDICATION     "This release is dedicated, with thanks, to all of the former MSN staff, and especially to Koach and Stormy."

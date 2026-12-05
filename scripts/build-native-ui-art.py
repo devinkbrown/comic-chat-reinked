@@ -10,7 +10,7 @@ import struct
 from PIL import Image, ImageChops, ImageOps
 
 ROOT = Path(__file__).resolve().parents[1]
-ARCHIVE = ROOT / 'v2.5-beta-1' / 'res'
+ARCHIVE = ROOT / 'v2.5-beta-1-modern' / 'assets' / 'original' / 'res'
 CLIENT = ROOT / 'v2.5-beta-1-modern'
 MODERN = CLIENT / 'assets' / 'remastered'
 ART = MODERN / 'ui'

@@ -20,7 +20,7 @@ legacy_probe = None
 
 class RegisteredLayerTests(unittest.TestCase):
     def test_backdrop_keeps_camera_crop_and_legacy_fallback(self):
-        source = ROOT / "v2.5-beta-1/comicart/yellow.bgb"
+        source = ROOT / "v2.5-beta-1-modern/assets/original/comicart/yellow.bgb"
         original, old_record, base = art["read_backdrop"](source)
         with tempfile.TemporaryDirectory() as tmp:
             edit = Path(tmp) / "painting.png"
@@ -142,16 +142,16 @@ class RegisteredLayerTests(unittest.TestCase):
                             subprocess.run([native_probe, str(updated), offset, "2", str(2*x), str(2*y), color], check=True)
 
     def test_native_masked_monochrome(self):
-        self.check_pack(ROOT / "v2.5-beta-1/comicart/anna.avb")
+        self.check_pack(ROOT / "v2.5-beta-1-modern/assets/original/comicart/anna.avb")
 
     def test_native_dual_mask(self):
-        self.check_pack(ROOT / "v2.5-beta-1/comicart/bolo.avb")
+        self.check_pack(ROOT / "v2.5-beta-1-modern/assets/original/comicart/bolo.avb")
 
     def test_raw_detail_backward_compatibility(self):
-        self.check_pack(ROOT / "v2.5-beta-1/comicart/bolo.avb", compress=False)
+        self.check_pack(ROOT / "v2.5-beta-1-modern/assets/original/comicart/bolo.avb", compress=False)
 
     def test_color_inside_nimbus_only_pose(self):
-        source = ROOT / "v2.5-beta-1/comicart/cro.avb"
+        source = ROOT / "v2.5-beta-1-modern/assets/original/comicart/cro.avb"
         data, original, palette = art["read_avatar"](source)
         record = original["pose_records"][-1]
         layer, mask, aura = art["extract_pose"](data, record, palette)
@@ -178,7 +178,7 @@ class RegisteredLayerTests(unittest.TestCase):
             self.assertEqual(new_aura.tobytes(), aura.tobytes())
 
     def test_sparse_edit_follows_exact_source_aliases(self):
-        source = ROOT / "v2.5-beta-1/comicart/bolo.avb"
+        source = ROOT / "v2.5-beta-1-modern/assets/original/comicart/bolo.avb"
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp) / "layers"
             art["export_layers"](source, directory)
@@ -202,7 +202,7 @@ class RegisteredLayerTests(unittest.TestCase):
                     self.assertEqual(old[field], new[field])
 
     def test_legacy_separate_bitmaps(self):
-        self.check_pack(ROOT / "v2.5-beta-1/artpack1/archive/bolo.avb")
+        self.check_pack(ROOT / "v2.5-beta-1-modern/assets/original/artpack1/archive/bolo.avb")
 
     def test_rebuild_alternate_edition_with_exclusive_pose(self):
         builder = runpy.run_path(str(HERE / "build-artpack-variants.py"))
@@ -228,7 +228,7 @@ class RegisteredLayerTests(unittest.TestCase):
                     self.assertEqual(old[key], new[key])
 
     def test_named_silhouette_extension_preserves_masks_and_aliases(self):
-        source = ROOT / "v2.5-beta-1/artpack1/kevin.avb"
+        source = ROOT / "v2.5-beta-1-modern/assets/original/artpack1/kevin.avb"
         data, report, palette = art["read_avatar"](source)
         old, mask, aura = art["extract_pose"](data, report["pose_records"][0], palette)
         with tempfile.TemporaryDirectory() as tmp:
@@ -269,7 +269,7 @@ class RegisteredLayerTests(unittest.TestCase):
                                 bytes(base_pixel[:3]).hex()], check=True)
 
     def test_edited_alpha_moves_native_mask_and_white_nimbus(self):
-        source = ROOT / "v2.5-beta-1/comicart/pedagog.avb"
+        source = ROOT / "v2.5-beta-1-modern/assets/original/comicart/pedagog.avb"
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp) / "layers"
             art["export_layers"](source, directory)
