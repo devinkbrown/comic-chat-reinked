@@ -15,6 +15,11 @@
 #include <QListWidget>
 #include <QTreeWidget>
 #include <QTextEdit>
+#include <QElapsedTimer>
+#include <QHash>
+#include <QMenu>
+#include <QMessageBox>
+#include <optional>
 #include "private_inbox.h"
 #include <QPushButton>
 #include <QToolBar>
@@ -150,6 +155,8 @@ public:
         canvas->appended = [this](const ComicMessage& m) { textView->append(m); };
         canvas->prepended = [this](const QVector<ComicMessage>& page) { textView->prepend(page); };
         canvas->redacted = [this](const QString& id) { textView->redact(id); };
+        canvas->edited = [this](const ComicMessage& m) { textView->edit(m); };
+        textView->messageMenu = [this](QMenu& menu, const TextTranscript::Entry& e) { messageMenu(menu, e); };
         textView->notify = [this](const QString& text) { statusBar()->showMessage(text); };
         views->addWidget(textView);
         layout->addWidget(views, 1);
@@ -166,6 +173,7 @@ public:
                        && !roomPolicy.allows_message(currentChannel.toStdString())) {
                 protectedDraft = true;
             }
+            updateTyping();
         });
         input->setPlaceholderText("Write a message…");
         input->setFixedHeight(72);
@@ -180,6 +188,12 @@ public:
         sendButton->setDefault(true);
         composeLayout->addWidget(input, 1);
         composeLayout->addWidget(sendButton);
+        composeContext = new QLabel;
+        composeContext->setObjectName("composeContext");
+        composeContext->setContentsMargins(14, 4, 14, 0);
+        composeContext->setStyleSheet("color: #5f6f52; font-style: italic;");
+        composeContext->hide();
+        layout->addWidget(composeContext);
         layout->addWidget(compose);
         connect(sendButton, &QPushButton::clicked, this, [this, scroll] { sendMessage(scroll); });
         transcriptScroll = scroll;
@@ -188,6 +202,10 @@ public:
         splitter->setSizes({235, 945});
         setCentralWidget(splitter);
         createToolbar();
+        typingLabel = new QLabel;
+        typingLabel->setObjectName("typingIndicator");
+        statusBar()->addPermanentWidget(typingLabel);
+        connect(&typingTimer, &QTimer::timeout, this, [this] { refreshTyping(); });
         attachmentTimer.setSingleShot(true);
         connect(&attachmentTimer, &QTimer::timeout, this, [this] {
             failAuthentication(tr("Onyx session request timed out. Reconnect to retry."));
@@ -590,6 +608,10 @@ private:
                 sendMessage(transcriptScroll);
                 return true;
             }
+            if (key->key() == Qt::Key_Escape && (!replyToId.isEmpty() || !editingId.isEmpty())) {
+                cancelCompose(true);
+                return true;
+            }
         }
         return QMainWindow::eventFilter(watched, event);
     }
@@ -695,6 +717,10 @@ private:
         form->addRow(tr("Client certificate"), certificateRow);
         form->addRow(tr("Trusted server certificate"), pinned);
         form->addRow("", insecure);
+        auto *typing = new QCheckBox(tr("Let others see when I am typing"));
+        typing->setObjectName("ircTyping");
+        typing->setChecked(shareTyping);
+        form->addRow("", typing);
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
         form->addRow(buttons);
         connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -705,6 +731,7 @@ private:
         if (serverName.isEmpty() || nickName.isEmpty()) { statusBar()->showMessage("Server and nickname are required"); return; }
         if (!pendingChannel.isEmpty() && !pendingChannel.startsWith('#') && !pendingChannel.startsWith('&')) pendingChannel.prepend('#');
         useTls = tls->isChecked(); registered = false; joined = false;
+        shareTyping = typing->isChecked();
         session.reset(nickName.toStdString());
         authMechanism = auth->currentData().toString().toStdString();
         eraseBytes(authSecret);
@@ -848,8 +875,8 @@ private:
     void beginRegistration() {
         if (!socket || registered) return;
         statusBar()->showMessage("Connected to " + serverName + "; registering nickname " + nickName + "…");
-        std::set<std::string> wanted{"batch", "draft/chathistory", "echo-message", "labeled-response",
-                                     "message-tags", "server-time"};
+        std::set<std::string> wanted{"batch", "draft/chathistory", "draft/message-editing", "echo-message",
+                                     "labeled-response", "message-tags", "server-time"};
         if (verifiedTls() && !authMechanism.empty())
             wanted.insert({"account-tag", "draft/message-redaction", "draft/read-marker", "onyx/bouncer", "onyx/session-sync"});
         // Passwords try SCRAM first. PLAIN stays as the fallback because Onyx only
@@ -1193,6 +1220,7 @@ private:
     void closeConnection() {
         if (closing) return;
         retireCall();
+        resetMessaging();
         closing = true;
         if (useTls && secureReady && !queueArmor(armor->close())) return;
         socket->disconnectFromHost();
@@ -1622,6 +1650,14 @@ private:
                         timestamp = QDateTime::fromString(QString::fromStdString(*time->second), Qt::ISODateWithMs);
                     recordRoomTime(timestamp);
                     const auto id = message.tags.find("msgid");
+                    noteTyping(who, QStringLiteral("done"));
+                    // Onyx delivers an edit as the new text under the original msgid.
+                    const auto editOf = message.tags.find("+draft/edit");
+                    if (editOf != message.tags.end() && editOf->second && capabilities.enabled("message-tags")) {
+                        if (!ircv3::encrypted_room_message(message) && !groupRequired())
+                            canvas->editMessage(QString::fromStdString(*editOf->second), who, message.parameters[1]);
+                        continue;
+                    }
                     if(id!=message.tags.end() && id->second && history.redacted(*id->second))continue;
                     const QString msgid = capabilities.enabled("message-tags") && id != message.tags.end() && id->second
                         ? QString::fromStdString(*id->second) : QString{};
@@ -1642,8 +1678,15 @@ private:
                     }
                     const auto displayed=groupRequired()?std::string("[Encrypted room message]"):ircv3::display_room_message(message);
                     canvas->addWireMessage(who,displayed,timestamp,msgid,edition);
+                    const auto replyTo = message.tags.find("+draft/reply");
+                    if (!msgid.isEmpty() && replyTo != message.tags.end() && replyTo->second)
+                        textView->setReply(msgid, QString::fromStdString(*replyTo->second));
                     scrollTranscript();
                 }
+            } else if (command == "TAGMSG") {
+                if (message.parameters.empty() || currentChannel.isEmpty() || !capabilities.enabled("message-tags") ||
+                    parameter(0).compare(currentChannel, Qt::CaseInsensitive) != 0) continue;
+                receiveRoomTags(QString::fromStdString(message.prefix).section('!', 0, 0), message);
             } else if (command == "JOIN") {
                 if (change.kind == SessionKind::joined) {
                     const QString channel = QString::fromStdString(session.channel());
@@ -1660,6 +1703,7 @@ private:
                         textView->begin(channel, nickName);
                         announcedSelf.clear();
                         poseEchoes.clear();
+                        resetMessaging();
                         historyTimer.stop();
                         history.select(channel.toStdString());
                         requestHistory();
@@ -1853,6 +1897,147 @@ private:
         if (mode.currentIndex()!=0) input->clear();
         scrollTranscript();
     }
+    // IRCv3 typing, replies, reactions and edits for the current room. None of
+    // them is offered where the room requires end-to-end encryption.
+    static bool tagSafeId(const QString& id) {
+        return !id.isEmpty() && id.size() <= 256 && std::all_of(id.begin(), id.end(), [](QChar c) {
+            return c.unicode() > 0x20 && c.unicode() < 0x7f && c != ';' && c != '\\';
+        });
+    }
+    bool roomTagsAvailable() {
+        return registered && joined && !currentChannel.isEmpty() && capabilities.enabled("message-tags") &&
+               attachmentMode != AttachmentMode::resume && !groupRequired() &&
+               roomPolicy.allows_message(currentChannel.toStdString());
+    }
+    bool canRemoveMessages() const {
+        return joined && authenticatedDeviceReview && accountCapability("draft/message-redaction") &&
+               capabilities.enabled("message-tags");
+    }
+    void messageMenu(QMenu& menu, const TextTranscript::Entry& entry) {
+        if (!roomTagsAvailable() || !tagSafeId(entry.id)) return;
+        const QString id = entry.id;
+        connect(menu.addAction(tr("Reply")), &QAction::triggered, this, [this, id] { startReply(id); });
+        auto* react = menu.addMenu(tr("React"));
+        for (const char* utf8 : {"\xF0\x9F\x91\x8D", "\xE2\x9D\xA4\xEF\xB8\x8F", "\xF0\x9F\x98\x82", "\xF0\x9F\x98\xAE", "\xF0\x9F\x98\xA2", "\xF0\x9F\x8E\x89"}) {
+            const QString emoji = QString::fromUtf8(utf8);
+            const bool mine = entry.reactions.value(emoji).contains(nickName, Qt::CaseInsensitive);
+            connect(react->addAction(mine ? tr("Remove %1").arg(emoji) : emoji), &QAction::triggered, this,
+                    [this, id, emoji, mine] { sendReaction(id, emoji, !mine); });
+        }
+        const bool own = entry.who.compare(nickName, Qt::CaseInsensitive) == 0;
+        if (own && capabilities.enabled("draft/message-editing") && entry.mode == classic_wire::Mode::say)
+            connect(menu.addAction(tr("Edit")), &QAction::triggered, this, [this, id] { startEdit(id); });
+        if (canRemoveMessages())
+            connect(menu.addAction(tr("Remove for everyone…")), &QAction::triggered, this, [this, id] { removeMessage(id); });
+    }
+    void showComposeContext(const QString& text) {
+        composeContext->setText(text);
+        composeContext->setVisible(!text.isEmpty());
+        sendButton->setText(editingId.isEmpty() ? tr("Send") : tr("Save"));
+    }
+    void startReply(const QString& id) {
+        if (!roomTagsAvailable() || !tagSafeId(id)) return;
+        if (!editingId.isEmpty()) cancelCompose(true);
+        replyToId = id;
+        showComposeContext(tr("Replying to %1 · Esc cancels").arg(textView->quoteOf(id)));
+        input->setFocus();
+    }
+    void startEdit(const QString& id) {
+        const auto* entry = textView->entryFor(id);
+        if (!entry || !tagSafeId(id) || !roomTagsAvailable() || !capabilities.enabled("draft/message-editing")) return;
+        replyToId.clear();
+        editingId = id;
+        input->setPlainText(entry->text);
+        input->moveCursor(QTextCursor::End);
+        showComposeContext(tr("Editing your message · Esc cancels"));
+        input->setFocus();
+    }
+    void cancelCompose(bool clearEdit) {
+        const bool wasEditing = !editingId.isEmpty();
+        replyToId.clear();
+        editingId.clear();
+        showComposeContext({});
+        if (wasEditing && clearEdit) input->clear();
+    }
+    void sendReaction(const QString& id, const QString& emoji, bool add) {
+        if (!roomTagsAvailable() || !tagSafeId(id)) return;
+        const QString line = QStringLiteral("@%1=%2;+draft/reply=%3 TAGMSG %4")
+            .arg(add ? QStringLiteral("+draft/react") : QStringLiteral("+draft/unreact"), emoji, id, currentChannel);
+        if (sendRaw(line) && !capabilities.enabled("echo-message")) textView->react(id, nickName, emoji, add);
+    }
+    void removeMessage(const QString& id) {
+        if (!canRemoveMessages() || !tagSafeId(id)) return;
+        if (QMessageBox::question(this, tr("Remove message"),
+                tr("Remove this message for everyone in %1? Only channel operators can remove messages.").arg(currentChannel))
+            != QMessageBox::Yes) return;
+        if (canRemoveMessages()) sendRaw("REDACT " + currentChannel + " " + id);
+    }
+    void receiveRoomTags(const QString& sender, const ircv3::Message& message) {
+        auto tag = [&](const char* name) -> std::optional<QString> {
+            const auto it = message.tags.find(name);
+            if (it == message.tags.end()) return std::nullopt;
+            return it->second ? QString::fromStdString(*it->second) : QString{};
+        };
+        auto typing = tag("+typing");
+        if (!typing) typing = tag("+draft/typing");
+        if (typing) noteTyping(sender, *typing);
+        const auto parent = tag("+draft/reply");
+        const auto added = tag("+draft/react"), removed = tag("+draft/unreact");
+        if (!parent || !(added || removed)) return;
+        const QString emoji = (added ? *added : *removed).trimmed();
+        if (emoji.isEmpty() || emoji.size() > 32) return;
+        if (textView->react(*parent, sender, emoji, bool(added)) && added &&
+            sender.compare(nickName, Qt::CaseInsensitive) != 0)
+            statusBar()->showMessage(tr("%1 reacted %2 to %3").arg(sender, emoji, textView->quoteOf(*parent)));
+    }
+    void noteTyping(const QString& who, const QString& state) {
+        const auto key = who.toCaseFolded();
+        if (who.isEmpty() || key == nickName.toCaseFolded()) return;
+        if (state == "active") {
+            if (typists.size() < 64 || typists.contains(key))
+                typists.insert(key, {QDateTime::currentDateTimeUtc().addSecs(6), who});
+        } else if (!typists.remove(key)) return;
+        refreshTyping();
+    }
+    void refreshTyping() {
+        const auto now = QDateTime::currentDateTimeUtc();
+        for (auto it = typists.begin(); it != typists.end();) {
+            if (it->first < now) it = typists.erase(it); else ++it;
+        }
+        QStringList names;
+        for (const auto& item : std::as_const(typists)) names << item.second;
+        names.sort(Qt::CaseInsensitive);
+        typingLabel->setText(names.isEmpty() ? QString{}
+            : names.size() == 1 ? tr("%1 is typing…").arg(names[0])
+            : names.size() == 2 ? tr("%1 and %2 are typing…").arg(names[0], names[1])
+            : tr("Several people are typing…"));
+        if (names.isEmpty()) typingTimer.stop();
+        else if (!typingTimer.isActive()) typingTimer.start(1000);
+    }
+    // Tells the room when this user starts or stops writing, at most every 3 seconds.
+    void updateTyping() {
+        if (!shareTyping || !roomTagsAvailable()) { typingActive = false; return; }
+        const bool typing = !input->toPlainText().trimmed().isEmpty();
+        if (typing && (!typingActive || typingSent.hasExpired(3000))) {
+            if (sendRaw("@+typing=active TAGMSG " + currentChannel)) { typingActive = true; typingSent.start(); }
+        } else if (!typing && typingActive) {
+            typingActive = false;
+            sendRaw("@+typing=done TAGMSG " + currentChannel);
+        }
+    }
+    void resetMessaging() {
+        cancelCompose(true);
+        typists.clear();
+        refreshTyping();
+        typingActive = false;
+    }
+    QString replyToId, editingId;
+    QLabel* composeContext = nullptr;
+    QLabel* typingLabel = nullptr;
+    QHash<QString, std::pair<QDateTime, QString>> typists;
+    QTimer typingTimer;
+    QElapsedTimer typingSent;
+    bool typingActive{}, shareTyping{true};
     QString lastPoseAvatar,announcedSelf;
     QList<std::pair<QByteArray,QString>> poseEchoes;
     int lastFace{},lastGesture{};
@@ -1885,11 +2070,24 @@ private:
             statusBar()->showMessage(tr("This draft was written for an encrypted room. Clear it before sending an unencrypted message."));
             return;
         }
-        if (encoded.contains('\r') || encoded.contains('\n') || encoded.size() > 510 - currentChannel.toUtf8().size() - 10) {
+        const bool editing = !editingId.isEmpty();
+        if (editing && !capabilities.enabled("draft/message-editing")) {
+            cancelCompose(false);
+            statusBar()->showMessage(tr("This server does not accept message edits"));
+            return;
+        }
+        const QByteArray head = editing ? "EDIT " + currentChannel.toUtf8() + " " + editingId.toUtf8() + " :"
+                                        : "PRIVMSG " + currentChannel.toUtf8() + " :";
+        if (encoded.contains('\r') || encoded.contains('\n') || encoded.size() > 510 - head.size()) {
             statusBar()->showMessage("Message must fit on one IRC line (510 bytes maximum)"); return;
         }
-        if (!sendRawBytes("PRIVMSG " + currentChannel.toUtf8() + " :" + encoded)) return;
-        if (!capabilities.enabled("echo-message")) canvas->addWireMessage(nickName,encoded.toStdString());
+        QByteArray line = head + encoded;
+        if (!editing && !replyToId.isEmpty() && capabilities.enabled("message-tags"))
+            line.prepend("@+draft/reply=" + replyToId.toUtf8() + " ");
+        if (!sendRawBytes(line)) return;
+        typingActive = false;
+        if (!editing && !capabilities.enabled("echo-message")) canvas->addWireMessage(nickName,encoded.toStdString());
+        cancelCompose(false);
         input->clear();
         scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());
     }

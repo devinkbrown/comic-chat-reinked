@@ -16,6 +16,8 @@
 #include <QPasswordDigestor>
 #include <QMessageAuthenticationCode>
 #include <QInputDialog>
+#include <QMenu>
+#include <QPointer>
 
 #include <functional>
 #include <iostream>
@@ -368,6 +370,117 @@ static bool scramFlow(QApplication &app, bool twoFactor) {
     peer->write(":s NOTICE Guest :You are now identified as alice\r\n");
     if (!waitFor(app, [&] { return received.contains("JOIN #account\r\n"); })) return false;
     return window.statusBar()->currentMessage().contains("two-factor");
+}
+
+// Typing status, replies, reactions and edits in an ordinary room.
+static bool messagingFlow(QApplication& app) {
+    QTcpServer server;
+    if (!server.listen(QHostAddress::LocalHost, 0)) return false;
+    QByteArray received;
+    QPointer<QTcpSocket> peer;
+    QObject::connect(&server, &QTcpServer::newConnection, &app, [&] {
+        peer = server.nextPendingConnection();
+        QObject::connect(peer, &QTcpSocket::readyRead, &app, [&] { received += peer->readAll(); });
+    });
+    ChatWindow window;
+    window.show();
+    QTimer::singleShot(0, &window, [&] {
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        dialog->findChild<QLineEdit*>("ircServer")->setText("127.0.0.1");
+        dialog->findChild<QSpinBox*>("ircPort")->setValue(server.serverPort());
+        dialog->findChild<QLineEdit*>("ircNickname")->setText("Guest");
+        dialog->findChild<QLineEdit*>("ircChannel")->setText("#room");
+        dialog->findChild<QCheckBox*>("ircTls")->setChecked(false);
+        dialog->accept();
+    });
+    for (auto* action : window.findChildren<QAction*>())
+        if (action->text() == "Connect") { action->trigger(); break; }
+    auto step = [](const char* what) { std::cerr << "Messaging: " << what << std::endl; return false; };
+    if (!waitFor(app, [&] { return peer && received.contains("CAP LS 302\r\n"); })) return step("no CAP LS");
+    const QByteArray caps = "draft/message-editing echo-message message-tags server-time";
+    peer->write(":s CAP * LS :" + caps + "\r\n");
+    if (!waitFor(app, [&] { return received.contains("CAP REQ :" + caps + "\r\n"); })) return step("caps not requested");
+    peer->write(":s CAP * ACK :" + caps + "\r\n:s 001 Guest :welcome\r\n");
+    if (!waitFor(app, [&] { return received.contains("JOIN #room\r\n"); })) return step("no JOIN");
+    peer->write(":Guest!u@h JOIN #room\r\n");
+    auto* canvas = dynamic_cast<ComicCanvas*>(window.findChild<QWidget*>("transcriptCanvas"));
+    auto* text = dynamic_cast<TextTranscript*>(window.findChild<QWidget*>("textTranscript"));
+    auto* composer = window.findChild<QTextEdit*>("ircComposer");
+    auto* typing = window.findChild<QLabel*>("typingIndicator");
+    auto* context = window.findChild<QLabel*>("composeContext");
+    if (!canvas || !text || !composer || !typing || !context) return step("widgets missing");
+    if (!waitFor(app, [&] { return composer->isEnabled(); })) return step("composer disabled");
+    auto entry = [&](const char* id) { return text->entryFor(QString::fromLatin1(id)); };
+    auto act = [&](const char* id, const QString& label) {
+        const auto* e = entry(id);
+        if (!e) return false;
+        QMenu menu;
+        text->messageMenu(menu, *e);
+        for (auto* a : menu.findChildren<QAction*>())
+            if (a->text() == label) { a->trigger(); return true; }
+        return false;
+    };
+    auto send = [&](const QString& label) {
+        for (auto* button : window.findChildren<QPushButton*>())
+            if (button->text() == label) { button->click(); return true; }
+        return false;
+    };
+    const QString thumbs = QString::fromUtf8("\xF0\x9F\x91\x8D");
+
+    peer->write("@+typing=active :bob!u@h TAGMSG #room\r\n");
+    if (!waitFor(app, [&] { return typing->text().startsWith("bob is typing"); })) return step("typing not shown");
+    const auto start = canvas->messageCount();
+    peer->write("@msgid=m1 :bob!u@h PRIVMSG #room :first words\r\n");
+    if (!waitFor(app, [&] { return canvas->messageCount() == start + 1 && typing->text().isEmpty(); }))
+        return step("message did not end typing");
+    peer->write("@msgid=m2;+draft/reply=m1 :carol!u@h PRIVMSG #room :answer\r\n");
+    if (!waitFor(app, [&] { return entry("m2") && entry("m2")->replyTo == "bob: first words"; })) return step("reply context");
+    peer->write("@+draft/react=" + thumbs.toUtf8() + ";+draft/reply=m1 :carol!u@h TAGMSG #room\r\n");
+    if (!waitFor(app, [&] { return entry("m1")->reactions.value(thumbs) == QStringList{"carol"}; })) return step("reaction");
+    if (!text->plainText().contains(thumbs + " 1")) return step("reaction not rendered");
+    // Only the author's edit applies.
+    peer->write("@msgid=m1;+draft/edit=m1;+draft/revision=1 :mallory!u@h PRIVMSG #room :forged\r\n");
+    peer->write("@msgid=m1;+draft/edit=m1;+draft/revision=1 :bob!u@h PRIVMSG #room :better words\r\n");
+    if (!waitFor(app, [&] { return entry("m1")->text == "better words" && entry("m1")->edited; })) return step("edit");
+    if (canvas->messageCount() != start + 2 || canvas->messageAt(start).text != "better words") return step("canvas edit");
+    if (!text->plainText().contains("better words (edited)") || text->plainText().contains("forged")) return step("edit render");
+
+    composer->setPlainText("drafting");
+    if (!waitFor(app, [&] { return received.contains("@+typing=active TAGMSG #room\r\n"); })) return step("typing not sent");
+    composer->clear();
+    if (!waitFor(app, [&] { return received.contains("@+typing=done TAGMSG #room\r\n"); })) return step("typing done not sent");
+
+    if (!act("m1", "Reply") || !context->isVisible() || !context->text().contains("bob: better words")) return step("reply start");
+    composer->setPlainText("agreed");
+    if (!send("Send") || !waitFor(app, [&] { return received.contains("@+draft/reply=m1 PRIVMSG #room :agreed\r\n"); }))
+        return step("reply send");
+    if (context->isVisible()) return step("reply context stayed");
+    if (!act("m1", "Reply")) return step("second reply");
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(composer, &escape);
+    if (context->isVisible()) return step("Esc did not cancel the reply");
+
+    if (!act("m2", thumbs) || !waitFor(app, [&] {
+            return received.contains("@+draft/react=" + thumbs.toUtf8() + ";+draft/reply=m2 TAGMSG #room\r\n"); }))
+        return step("react send");
+    peer->write("@+draft/react=" + thumbs.toUtf8() + ";+draft/reply=m2 :Guest!u@h TAGMSG #room\r\n");
+    if (!waitFor(app, [&] { return entry("m2")->reactions.value(thumbs) == QStringList{"Guest"}; })) return step("own reaction");
+    if (!act("m2", "Remove " + thumbs) || !waitFor(app, [&] {
+            return received.contains("@+draft/unreact=" + thumbs.toUtf8() + ";+draft/reply=m2 TAGMSG #room\r\n"); }))
+        return step("unreact send");
+
+    peer->write("@msgid=m3 :Guest!u@h PRIVMSG #room :tpyo\r\n");
+    if (!waitFor(app, [&] { return entry("m3") != nullptr; })) return step("own message");
+    if (act("m1", "Edit")) return step("edit offered for another user's message");
+    if (!act("m3", "Edit") || composer->toPlainText() != "tpyo") return step("edit start");
+    composer->setPlainText("typo");
+    if (!send("Save") || !waitFor(app, [&] { return received.contains("EDIT #room m3 :typo\r\n"); })) return step("edit send");
+    peer->write("@msgid=m3;+draft/edit=m3;+draft/revision=1 :Guest!u@h PRIVMSG #room :typo\r\n");
+    if (!waitFor(app, [&] { return entry("m3")->text == "typo" && entry("m3")->edited; })) return step("own edit");
+    // Removal needs an authenticated account with draft/message-redaction.
+    if (act("m3", QString::fromUtf8("Remove for everyone\xE2\x80\xA6"))) return step("removal offered to a guest");
+    return true;
 }
 
 static bool onyxRoomFlow(QApplication& app) {
@@ -1123,6 +1236,7 @@ int main(int argc, char **argv) {
     if (!accountFlow(app, "PLAIN", true, false)) { std::cerr << "Rejected SASL login test failed\n"; return 25; }
     if (!scramFlow(app, false)) { std::cerr << "SCRAM-SHA-256 login test failed" << std::endl; return 35; }
     if (!scramFlow(app, true)) { std::cerr << "Onyx two-factor login test failed" << std::endl; return 36; }
+    if (!messagingFlow(app)) { std::cerr << "Typing, reply, reaction and edit test failed" << std::endl; return 81; }
     std::cout << "Qt IRC, TLS certificate verification and SASL account flows passed\n";
     return 0;
 }

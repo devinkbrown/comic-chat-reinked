@@ -52,6 +52,7 @@ public:
     std::function<void(const ComicMessage&)> appended;
     std::function<void(const QVector<ComicMessage>&)> prepended;
     std::function<void(const QString&)> redacted;
+    std::function<void(const ComicMessage&)> edited;
     explicit ComicCanvas(QWidget *parent = nullptr) : QWidget(parent) {
         setObjectName("transcriptCanvas");
         if (parent) parent->installEventFilter(this);
@@ -161,6 +162,35 @@ public:
     void redactMessage(const QString& id) {
         if (messages.removeIf([&](const ComicMessage& m){return m.msgid==id;})) rebuildCast();
         if (redacted) redacted(id);
+    }
+    // Replaces the words of a message its author edited. The pose stays, and a
+    // pose-only line or a message from someone else is left alone.
+    bool editMessage(const QString& id,const QString& who,std::string_view wire) {
+        if (id.isEmpty()) return false;
+        const auto found=std::find_if(messages.begin(),messages.end(),[&](const ComicMessage& m){return m.msgid==id;});
+        if (found==messages.end() || found->reaction || found->who.compare(who,Qt::CaseInsensitive)!=0) return false;
+        if (wire.starts_with("(#")) {
+            const auto end=wire.find(") ");
+            if (end!=wire.npos && classic_wire::display(wire.substr(1,end-1))) wire.remove_prefix(end+2);
+        }
+        bool action=false;
+        if (wire.starts_with(char(1)) && wire.ends_with(char(1))) {
+            constexpr std::string_view prefix="\001ACTION ";
+            if (!wire.starts_with(prefix)) return false;
+            wire.remove_prefix(prefix.size()); wire.remove_suffix(1);
+            action=true;
+        }
+        QString text=QString::fromUtf8(wire.data(),qsizetype(wire.size()));
+        if (text.isEmpty() || text=="<Chr>") return false;
+        if (action) text=found->who+" "+text;
+        found->formats=comic_text::parse(text);
+        found->text=text;
+        found->parsed=true;
+        if (action) found->mode=classic_wire::Mode::action;
+        else if (found->mode==classic_wire::Mode::action) found->mode=classic_wire::Mode::say;
+        reflow();
+        if (edited) edited(*found);
+        return true;
     }
     void prependHistory(const std::vector<ircv3::HistoryEntry> &entries) {
         QVector<ComicMessage> page;

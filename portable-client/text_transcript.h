@@ -14,6 +14,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMap>
 #include <QMenu>
 #include <QSaveFile>
 #include <QScrollBar>
@@ -36,11 +37,16 @@ public:
         classic_wire::Mode mode{classic_wire::Mode::say};
         comic_text::Formats formats;
         QString addressees;
+        QString replyTo;                       // "who: words" of the message this one answers
+        bool edited{};
+        QMap<QString, QStringList> reactions;  // emoji -> people who reacted
     };
     static constexpr int maxEntries = 5000;
     // Sends typed characters to the composer, as the original text view did.
     std::function<void(QKeyEvent*)> forwardKey;
     std::function<void(const QString&)> notify;
+    // Adds reply, reaction, edit and removal actions for one message.
+    std::function<void(QMenu&, const Entry&)> messageMenu;
 
     explicit TextTranscript(QWidget* parent = nullptr) : QWidget(parent) {
         setObjectName("textTranscript");
@@ -148,6 +154,47 @@ public:
         if (id.isEmpty()) return;
         if (entries.removeIf([&](const Entry& e) { return e.id == id; })) rebuild(false);
     }
+    // Applies an edit the server confirmed. Only the author's own message changes.
+    void edit(const ComicMessage& message) {
+        auto* e = find(message.msgid);
+        if (!e || e->kind != Kind::message || e->who.compare(message.who, Qt::CaseInsensitive) != 0) return;
+        const auto fresh = fromMessage(message);
+        e->text = fresh.text;
+        e->formats = fresh.formats;
+        e->mode = fresh.mode;
+        e->edited = true;
+        rebuild(false);
+    }
+    void setReply(const QString& id, const QString& parent) {
+        auto* e = find(id);
+        if (!e || parent.isEmpty() || parent == id) return;
+        const auto* p = find(parent);
+        e->replyTo = p ? quote(*p) : tr("an earlier message");
+        rebuild(false);
+    }
+    // Returns true when the reaction changed what the message shows.
+    bool react(const QString& id, const QString& who, const QString& emoji, bool add) {
+        auto* e = find(id);
+        if (!e || e->kind != Kind::message || emoji.isEmpty() || who.isEmpty()) return false;
+        auto names = e->reactions.value(emoji);
+        const bool had = names.contains(who, Qt::CaseInsensitive);
+        if (add == had || (add && e->reactions.size() >= 24 && !e->reactions.contains(emoji))) return false;
+        if (add) names.append(who);
+        else names.removeIf([&](const QString& n) { return n.compare(who, Qt::CaseInsensitive) == 0; });
+        if (names.isEmpty()) e->reactions.remove(emoji); else e->reactions.insert(emoji, names);
+        rebuild(false);
+        return true;
+    }
+    const Entry* entryFor(const QString& id) const { return const_cast<TextTranscript*>(this)->find(id); }
+    QString quoteOf(const QString& id) const {
+        const auto* e = entryFor(id);
+        return e ? quote(*e) : QString{};
+    }
+    // The entry under a point in the transcript view's viewport, or -1.
+    int entryAt(const QPoint& at) const {
+        const int block = view->cursorForPosition(at).blockNumber();
+        return block >= 0 && block < entries.size() ? block : -1;
+    }
     void event(Kind kind, const QString& who, const QString& text = {}, const QString& other = {}) {
         add({kind, who, text, other, QDateTime::currentDateTime()});
     }
@@ -220,6 +267,17 @@ private:
     QString local, room;
     int matches{};
 
+    Entry* find(const QString& id) {
+        if (id.isEmpty()) return nullptr;
+        for (auto it = entries.rbegin(); it != entries.rend(); ++it)
+            if (it->id == id) return &*it;
+        return nullptr;
+    }
+    static QString quote(const Entry& e) {
+        QString words = e.text.simplified();
+        if (words.size() > 60) words = words.left(57) + QStringLiteral("…");
+        return e.who.isEmpty() ? words : e.who + ": " + words;
+    }
     static Entry fromMessage(const ComicMessage& m) {
         Entry e{Kind::message, m.who, m.text, {}, m.timestamp, m.msgid, m.mode, m.formats};
         if (m.display) e.addressees = QString::fromStdString(m.display->addressees);
@@ -307,6 +365,20 @@ private:
             return;
         case Kind::info: cursor.insertText(e.text, status); return;
         }
+        if (!e.replyTo.isEmpty()) {
+            cursor.insertText(QStringLiteral("↪ ") + tr("Reply to %1").arg(e.replyTo), status);
+            cursor.insertText(QString(QChar::LineSeparator), plain);
+        }
+        messageBody(cursor, e, name, status);
+        if (e.edited) cursor.insertText(tr(" (edited)"), status);
+        for (auto it = e.reactions.cbegin(); it != e.reactions.cend(); ++it) {
+            QTextCharFormat chip = status;
+            chip.setFontItalic(false);
+            chip.setToolTip(it.value().join(", "));
+            cursor.insertText(QStringLiteral("  %1 %2").arg(it.key()).arg(it.value().size()), chip);
+        }
+    }
+    void messageBody(QTextCursor& cursor, const Entry& e, const QTextCharFormat& name, const QTextCharFormat& status) const {
         QTextCharFormat text;
         switch (e.mode) {
         case classic_wire::Mode::action: {
@@ -385,6 +457,11 @@ private:
     }
     void contextMenu(const QPoint& at) {
         QMenu menu(this);
+        const int index = entryAt(at);
+        if (messageMenu && index >= 0 && entries[index].kind == Kind::message && !entries[index].id.isEmpty()) {
+            messageMenu(menu, entries[index]);
+            if (!menu.isEmpty()) menu.addSeparator();
+        }
         const QString link = view->anchorAt(at);
         if (!link.isEmpty())
             connect(menu.addAction(tr("Copy link address")), &QAction::triggered, this,
