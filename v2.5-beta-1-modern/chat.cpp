@@ -120,6 +120,8 @@ BEGIN_MESSAGE_MAP(CChatApp, CWinApp)
 	ON_COMMAND_RANGE(ID_PRESET_FIRST, ID_PRESET_LAST, OnPreset)
 	ON_UPDATE_COMMAND_UI_RANGE(ID_PRESET_FIRST, ID_PRESET_LAST, OnUpdatePreset)
 	ON_UPDATE_COMMAND_UI_RANGE(ID_THEME_SYSTEM, ID_THEME_DARK, OnUpdateTheme)
+	ON_COMMAND_RANGE(ID_PANELS_AUTO, ID_PANELSIZE_LARGE, OnPanelsPerRow)
+	ON_UPDATE_COMMAND_UI_RANGE(ID_PANELS_AUTO, ID_PANELSIZE_LARGE, OnUpdatePanelsPerRow)
 	ON_COMMAND_RANGE(ID_ACCENT_WINDOWS, ID_ACCENT_LAST, OnAccent)
 	ON_UPDATE_COMMAND_UI_RANGE(ID_ACCENT_WINDOWS, ID_ACCENT_LAST, OnUpdateAccent)
 	ON_UPDATE_COMMAND_UI(ID_VIEW_TABBAR, OnUpdateViewTabbar)
@@ -1492,6 +1494,29 @@ void CChatApp::OnUpdatePreset(CCmdUI* pCmdUI)
 void CChatApp::OnTheme(UINT nID)
 {
 	ui::SetTheme(static_cast<ui::ThemeMode>(nID - ID_THEME_SYSTEM), ui::AccentChoice());
+}
+
+// View > Panels per Row: automatic (as many as fit) or a fixed count, and
+// how small an automatic panel may get. Stored per user; every window reflows.
+int PanelsPerRowSetting();
+int PanelSizeSetting();
+void ApplyPanelsPerRowEverywhere();
+
+void CChatApp::OnPanelsPerRow(UINT nID)
+{
+	if (nID <= ID_PANELS_6)
+		WriteProfileInt("Comics", "PanelsPerRow", int(nID - ID_PANELS_AUTO));
+	else
+		WriteProfileInt("Comics", "PanelSize", int(nID - ID_PANELSIZE_SMALL));
+	ApplyPanelsPerRowEverywhere();
+}
+
+void CChatApp::OnUpdatePanelsPerRow(CCmdUI* pCmdUI)
+{
+	if (pCmdUI->m_nID <= ID_PANELS_6)
+		pCmdUI->SetRadio(PanelsPerRowSetting() == int(pCmdUI->m_nID - ID_PANELS_AUTO));
+	else
+		pCmdUI->SetRadio(PanelSizeSetting() == int(pCmdUI->m_nID - ID_PANELSIZE_SMALL));
 }
 
 void CChatApp::OnUpdateTheme(CCmdUI* pCmdUI)

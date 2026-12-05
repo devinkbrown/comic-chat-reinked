@@ -988,6 +988,10 @@
 #define ID_THEME_SYSTEM                 42845
 #define ID_THEME_LIGHT                  42846
 #define ID_THEME_DARK                   42847
+#define ID_PANELS_AUTO                  42880
+#define ID_PANELS_6                     42886
+#define ID_PANELSIZE_SMALL              42887
+#define ID_PANELSIZE_LARGE              42889
 #define ID_ACCENT_WINDOWS               42848
 #define ID_ACCENT_FIRST                 42849
 #define ID_ACCENT_LAST                  42856

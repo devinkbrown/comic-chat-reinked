@@ -185,6 +185,9 @@ if(COMIC_CHAT_BUILD_QT_APP)
                 "-framework Cocoa" "-framework Network" "-framework Security" "-framework UniformTypeIdentifiers")
             set_target_properties(comic-chat-mac PROPERTIES
                 OUTPUT_NAME "Comic Chat"
+                # The macOS SDK headers use enum arithmetic that C++26 rejects.
+                CXX_STANDARD 23
+                OBJCXX_STANDARD 23
                 MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/macos/Info.plist.in"
                 MACOSX_BUNDLE_GUI_IDENTIFIER io.github.comic-chat.mac
                 MACOSX_BUNDLE_ICON_FILE comic-chat.icns

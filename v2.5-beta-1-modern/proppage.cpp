@@ -1644,6 +1644,8 @@ void CComicsPropPage::OnOK()
 			}
 		}
 		
+		// Keep the choice when the window is resized.
+		AfxGetApp()->WriteProfileInt("Comics", "PanelsPerRow", m_nPanelsSel + 1);
 		m_bPanelClicked = FALSE;
 	}
 

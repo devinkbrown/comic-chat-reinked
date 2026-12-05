@@ -124,6 +124,8 @@ static void ApplyTheme(NSString* theme) {
 - (void)drawWheelIn:(NSRect)bounds;
 - (void)wheelClickedAt:(NSPoint)point inBounds:(NSRect)bounds;
 - (void)setBubbles:(int)style;
+- (void)setPanelColumns:(int)columns;
+- (void)setPanelSize:(int)size;
 - (void)quitServer;
 - (void)selfTest;
 @end
@@ -340,6 +342,8 @@ static NSMutableArray<CCChatWindow*>* gWindows;
     _dark = DarkAppearance();
     _engine->setDark(_dark);
     _engine->setBubbleStyle(int([Defaults() integerForKey:@"bubbles"]));
+    _engine->setPanelSize([Defaults() objectForKey:@"panelSize"] ? int([Defaults() integerForKey:@"panelSize"]) : 1);
+    _engine->setPanelColumns(int([Defaults() integerForKey:@"panelColumns"]));
     if (NSString* character = [Defaults() stringForKey:@"character"]) _engine->selectLocalAvatar(STD(character));
     window.title = @"Comic Chat";
     window.delegate = self;
@@ -937,6 +941,8 @@ static NSString* const kToolItems[][3] = {
     }];
 }
 - (void)setBubbles:(int)style { _engine->setBubbleStyle(style); _pageDirty = true; }
+- (void)setPanelColumns:(int)columns { _engine->setPanelColumns(columns); _pageDirty = true; }
+- (void)setPanelSize:(int)size { _engine->setPanelSize(size); _pageDirty = true; }
 
 // --- self test: screenshots of each view, then quit
 - (void)snapshot:(NSString*)name of:(NSWindow*)window {
@@ -955,11 +961,12 @@ static NSString* const kToolItems[][3] = {
         if (!w) { [timer invalidate]; return; }
         switch (step++) {
         case 0: [w snapshot:@"mac-room.png" of:w.window]; [w setBubbles:1]; break;
-        case 1: [w snapshot:@"mac-rounded.png" of:w.window]; [w setTextMode:true]; break;
-        case 2: [w snapshot:@"mac-text.png" of:w.window]; [w setTextMode:false]; [w setBubbles:0]; ApplyTheme(@"dark"); break;
-        case 3: [w snapshot:@"mac-dark.png" of:w.window]; ApplyTheme(@"light"); [w statusTabAction:nil]; break;
-        case 4: [w snapshot:@"mac-status.png" of:w.window]; [w connectAction:nil]; break;
-        case 5: if (w.window.attachedSheet) [w snapshot:@"mac-connect.png" of:w.window.attachedSheet]; break;
+        case 1: [w snapshot:@"mac-rounded.png" of:w.window]; [w setBubbles:0]; [w setPanelColumns:2]; break;
+        case 2: [w snapshot:@"mac-two-per-row.png" of:w.window]; [w setPanelColumns:0]; [w setTextMode:true]; break;
+        case 3: [w snapshot:@"mac-text.png" of:w.window]; [w setTextMode:false]; [w setBubbles:0]; ApplyTheme(@"dark"); break;
+        case 4: [w snapshot:@"mac-dark.png" of:w.window]; ApplyTheme(@"light"); [w statusTabAction:nil]; break;
+        case 5: [w snapshot:@"mac-status.png" of:w.window]; [w connectAction:nil]; break;
+        case 6: if (w.window.attachedSheet) [w snapshot:@"mac-connect.png" of:w.window.attachedSheet]; break;
         default:
             [timer invalidate];
             printf("self-test screenshots written to %s\n", gSelfTestDir.UTF8String);
@@ -1028,9 +1035,27 @@ static NSString* const kToolItems[][3] = {
     themeItem.submenu = [self menu:@"Theme" items:themes];
     NSMenuItem* bubbleItem = [self item:@"Chat Bubbles" action:nil key:nil];
     bubbleItem.submenu = [self menu:@"Chat Bubbles" items:bubbles];
+    NSMutableArray* columns = [NSMutableArray array];
+    for (NSInteger i = 0; i <= 6; ++i) {
+        NSMenuItem* item = [self item:i == 0 ? @"Automatic (fit the window)" : [NSString stringWithFormat:@"%ld per row", (long)i]
+                               action:@selector(panelColumns:) key:nil];
+        item.tag = i;
+        [columns addObject:item];
+        if (i == 0) [columns addObject:NSMenuItem.separatorItem];
+    }
+    [columns addObject:NSMenuItem.separatorItem];
+    NSArray* sizeNames = @[@"Small Panels (more per row)", @"Classic Panels", @"Large Panels (fewer per row)"];
+    for (NSInteger i = 0; i < 3; ++i) {
+        NSMenuItem* item = [self item:sizeNames[i] action:@selector(panelSize:) key:nil];
+        item.tag = i;
+        item.toolTip = @"How small a panel may get when the row count is automatic";
+        [columns addObject:item];
+    }
+    NSMenuItem* columnItem = [self item:@"Panels per Row" action:nil key:nil];
+    columnItem.submenu = [self menu:@"Panels per Row" items:columns];
     NSMenuItem* comic = [self item:@"Comic Strip" action:@selector(comicAction:) key:@"C"];
     NSMenuItem* text = [self item:@"Plain Text" action:@selector(textAction:) key:@"T"];
-    top([self menu:@"View" items:@[comic, text, NSMenuItem.separatorItem, themeItem, bubbleItem,
+    top([self menu:@"View" items:@[comic, text, NSMenuItem.separatorItem, themeItem, bubbleItem, columnItem,
         [self item:@"Choose Character…" action:@selector(characterAction:) key:nil],
         [self item:@"Choose Backdrop…" action:@selector(backdropAction:) key:nil]]]);
     top([self menu:@"Room" items:@[
@@ -1086,7 +1111,18 @@ static NSString* const kToolItems[][3] = {
     [Defaults() setInteger:sender.tag forKey:@"bubbles"];
     for (CCChatWindow* w in gWindows) [w setBubbles:int(sender.tag)];
 }
+- (IBAction)panelColumns:(NSMenuItem*)sender {
+    [Defaults() setInteger:sender.tag forKey:@"panelColumns"];
+    for (CCChatWindow* w in gWindows) [w setPanelColumns:int(sender.tag)];
+}
+- (IBAction)panelSize:(NSMenuItem*)sender {
+    [Defaults() setInteger:sender.tag forKey:@"panelSize"];
+    for (CCChatWindow* w in gWindows) [w setPanelSize:int(sender.tag)];
+}
 - (BOOL)validateMenuItem:(NSMenuItem*)item {
+    if (item.action == @selector(panelColumns:)) item.state = [Defaults() integerForKey:@"panelColumns"] == item.tag;
+    if (item.action == @selector(panelSize:))
+        item.state = ([Defaults() objectForKey:@"panelSize"] ? [Defaults() integerForKey:@"panelSize"] : 1) == item.tag;
     if (item.action == @selector(theme:))
         item.state = [([Defaults() stringForKey:@"theme"] ?: @"system") isEqualToString:item.representedObject];
     if (item.action == @selector(bubbles:)) item.state = [Defaults() integerForKey:@"bubbles"] == item.tag;

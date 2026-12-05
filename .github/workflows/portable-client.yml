@@ -86,7 +86,7 @@ jobs:
           sleep 1
           GSK_RENDERER=cairo timeout 120 xvfb-run -a -s '-screen 0 1280x900x24'             build/portable-cmake/comic-chat-gtk --self-test "$RUNNER_TEMP/gtk-shots" 127.0.0.1 16667
           rm -rf "$RUNNER_TEMP/gtk-shots/config"
-          for shot in room rounded text dark status connect; do test -s "$RUNNER_TEMP/gtk-shots/gtk-$shot.png"; done
+          for shot in room rounded two-per-row text dark status connect; do test -s "$RUNNER_TEMP/gtk-shots/gtk-$shot.png"; done
 
       - name: Upload the GTK 4 screenshots
         if: always()
@@ -219,7 +219,7 @@ jobs:
           python3 .github/scripts/native-fixture-server.py 16667 120 &
           sleep 1
           "build/portable-macos/Comic Chat.app/Contents/MacOS/Comic Chat" --self-test "$RUNNER_TEMP/mac-shots" 127.0.0.1 16667
-          for shot in room rounded text dark status connect; do test -s "$RUNNER_TEMP/mac-shots/mac-$shot.png"; done
+          for shot in room rounded two-per-row text dark status connect; do test -s "$RUNNER_TEMP/mac-shots/mac-$shot.png"; done
 
       - name: Upload the native app screenshots
         if: always()

@@ -1415,12 +1415,39 @@ void CPageView::OnSize(UINT nType, int cx, int cy)
 //	if (m_bAtBottom) ScrollToBottom();		// So that we don't lose autoscrolling on sizing	
 }
 
-// Pick the largest column count whose resulting panel width is still comfortable.
+void GetAllDocs(CPtrList& docs);
+int PanelsPerRowSetting() { return max(0, min(6, (int) AfxGetApp()->GetProfileInt("Comics", "PanelsPerRow", 0))); }
+int PanelSizeSetting() { return max(0, min(2, (int) AfxGetApp()->GetProfileInt("Comics", "PanelSize", 1))); }
+
+// Reflow every comic window after View > Panels per Row changes.
+void ApplyPanelsPerRowEverywhere()
+{
+	CPtrList docs;
+	GetAllDocs(docs);
+	for (POSITION pos = docs.GetHeadPosition(); pos; ) {
+		CChatDoc* doc = (CChatDoc*) docs.GetNext(pos);
+		if (doc && doc->m_bComicView && doc->m_view && ::IsWindow(doc->m_view->GetSafeHwnd()))
+			doc->m_view->PostMessage(WM_AUTOFITPANELS, 0, 0);
+	}
+}
+
+// Panels per row: a fixed count from View > Panels per Row, reduced only when
+// panels would get narrower than the smallest readable size; otherwise the
+// largest count whose panels stay at least the chosen automatic size.
 int CPageView::FitPanelsWide()
 {
+	const int fixed = PanelsPerRowSetting();
+	if (fixed > 0) {
+		int n = fixed;
+		while (n > 1 && GetProspectivePanelWidth(n) < MINUNITPANELWIDTH) --n;
+		return n;
+	}
+	static const int smallest[] = { MINUNITPANELWIDTH, COMFORTABLEPANELWIDTH, 4200 };
+	const int size = PanelSizeSetting();
+	const int most = size == 1 ? 5 : 8;
 	int best = 1;
-	for (int n = 1; n <= 5; n++) {
-		if (GetProspectivePanelWidth(n) >= COMFORTABLEPANELWIDTH)
+	for (int n = 1; n <= most; n++) {
+		if (GetProspectivePanelWidth(n) >= smallest[size])
 			best = n;
 		else
 			break;

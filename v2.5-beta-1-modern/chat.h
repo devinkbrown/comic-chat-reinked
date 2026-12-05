@@ -203,6 +203,8 @@ public:
 	afx_msg void OnPreset(UINT nID);
 	afx_msg void OnUpdatePreset(CCmdUI* pCmdUI);
 	afx_msg void OnUpdateTheme(CCmdUI* pCmdUI);
+	afx_msg void OnPanelsPerRow(UINT nID);
+	afx_msg void OnUpdatePanelsPerRow(CCmdUI* pCmdUI);
 	afx_msg void OnAccent(UINT nID);
 	afx_msg void OnUpdateAccent(CCmdUI* pCmdUI);
 	afx_msg void OnUpdateViewTabbar(CCmdUI* pCmdUI);

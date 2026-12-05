@@ -157,6 +157,8 @@ public:
         }), this);
         addActions();
         engine.setBubbleStyle(std::atoi(configString("view", "bubbles", "0").c_str()));
+        engine.setPanelSize(std::atoi(configString("view", "panel-size", "1").c_str()));
+        engine.setPanelColumns(std::atoi(configString("view", "panel-columns", "0").c_str()));
         engine.setDark(darkTheme());
 
         GtkWidget* outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -702,6 +704,8 @@ private:
     void chooseFromList(const char* title, const std::vector<std::string>& choices, void (*apply)(ChatWindow*, const std::string&));
 public:
     void setBubbles(int style) { engine.setBubbleStyle(style); pageDirty = true; }
+    void setPanelColumns(int columns) { engine.setPanelColumns(columns); pageDirty = true; }
+    void setPanelSize(int size) { engine.setPanelSize(size); pageDirty = true; }
     void setDark(bool dark) { engine.setDark(dark); pageDirty = true; refreshPreview(); }
     void selfTestShots();
 };
@@ -1029,13 +1033,14 @@ void ChatWindow::selfTestShots() {
         const std::string dir = g_selfTest.dir + "/";
         switch (s->n++) {
         case 0: savePng(w->window, dir + "gtk-room.png"); w->setBubbles(1); return G_SOURCE_CONTINUE;
-        case 1: savePng(w->window, dir + "gtk-rounded.png"); w->setTextMode(true); return G_SOURCE_CONTINUE;
-        case 2: savePng(w->window, dir + "gtk-text.png"); w->setTextMode(false); w->setBubbles(0);
+        case 1: savePng(w->window, dir + "gtk-rounded.png"); w->setBubbles(0); w->setPanelColumns(2); return G_SOURCE_CONTINUE;
+        case 2: savePng(w->window, dir + "gtk-two-per-row.png"); w->setPanelColumns(0); w->setTextMode(true); return G_SOURCE_CONTINUE;
+        case 3: savePng(w->window, dir + "gtk-text.png"); w->setTextMode(false); w->setBubbles(0);
                 applyTheme("dark"); w->setDark(true); return G_SOURCE_CONTINUE;
-        case 3: savePng(w->window, dir + "gtk-dark.png"); applyTheme("light"); w->setDark(false);
+        case 4: savePng(w->window, dir + "gtk-dark.png"); applyTheme("light"); w->setDark(false);
                 gtk_notebook_set_current_page(GTK_NOTEBOOK(w->tabs), 0); return G_SOURCE_CONTINUE;
-        case 4: savePng(w->window, dir + "gtk-status.png"); w->showConnectDialog(); return G_SOURCE_CONTINUE;
-        case 5: {
+        case 5: savePng(w->window, dir + "gtk-status.png"); w->showConnectDialog(); return G_SOURCE_CONTINUE;
+        case 6: {
             for (GList* l = gtk_window_list_toplevels(); l; l = g_list_delete_link(l, l))
                 if (l->data != w->window && gtk_widget_get_visible(GTK_WIDGET(l->data)))
                     savePng(GTK_WIDGET(l->data), dir + "gtk-connect.png");
@@ -1100,14 +1105,35 @@ GMenu* buildMenu() {
     g_menu_append(bubbles, "_Rounded", "app.bubbles::1");
     g_menu_append(bubbles, "S_quare", "app.bubbles::2");
     g_menu_append(bubbles, "_Soft", "app.bubbles::3");
+    GMenu* columns = g_menu_new();
+    GMenu* counts = g_menu_new();
+    g_menu_append(counts, "_Automatic (fit the window)", "app.panel-columns::0");
+    GMenu* fixed = g_menu_new();
+    for (int i = 1; i <= 6; ++i) {
+        const std::string label = "_" + std::to_string(i) + " per row";
+        const std::string action = "app.panel-columns::" + std::to_string(i);
+        g_menu_append(fixed, label.c_str(), action.c_str());
+    }
+    GMenu* sizes = g_menu_new();
+    g_menu_append(sizes, "_Small Panels (more per row)", "app.panel-size::0");
+    g_menu_append(sizes, "_Classic Panels", "app.panel-size::1");
+    g_menu_append(sizes, "_Large Panels (fewer per row)", "app.panel-size::2");
+    g_menu_append_section(columns, nullptr, G_MENU_MODEL(counts));
+    g_menu_append_section(columns, nullptr, G_MENU_MODEL(fixed));
+    g_menu_append_section(columns, nullptr, G_MENU_MODEL(sizes));
+    g_object_unref(counts);
+    g_object_unref(fixed);
+    g_object_unref(sizes);
     GMenu* looks = g_menu_new();
     g_menu_append_submenu(looks, "T_heme", G_MENU_MODEL(theme));
     g_menu_append_submenu(looks, "Chat _Bubbles", G_MENU_MODEL(bubbles));
+    g_menu_append_submenu(looks, "_Panels per Row", G_MENU_MODEL(columns));
     g_menu_append(looks, "Choose C_haracter…", "win.character");
     g_menu_append(looks, "Choose _Backdrop…", "win.backdrop");
     g_menu_append_section(view, nullptr, G_MENU_MODEL(looks));
     g_object_unref(theme);
     g_object_unref(bubbles);
+    g_object_unref(columns);
     g_object_unref(looks);
     submenu("_View", view);
     GMenu* room = g_menu_new();
@@ -1180,8 +1206,24 @@ void activate(GtkApplication* app, gpointer) {
                 setConfigString("view", "bubbles", style);
                 for (auto* w : g_windows) w->setBubbles(std::atoi(style.c_str()));
             }, {}},
+            {"panel-columns", nullptr, "s", "'0'", +[](GSimpleAction* action, GVariant* value, gpointer) {
+                g_simple_action_set_state(action, value);
+                const std::string columns = g_variant_get_string(value, nullptr);
+                setConfigString("view", "panel-columns", columns);
+                for (auto* w : g_windows) w->setPanelColumns(std::atoi(columns.c_str()));
+            }, {}},
+            {"panel-size", nullptr, "s", "'1'", +[](GSimpleAction* action, GVariant* value, gpointer) {
+                g_simple_action_set_state(action, value);
+                const std::string size = g_variant_get_string(value, nullptr);
+                setConfigString("view", "panel-size", size);
+                for (auto* w : g_windows) w->setPanelSize(std::atoi(size.c_str()));
+            }, {}},
         };
         g_action_map_add_action_entries(G_ACTION_MAP(app), entries, G_N_ELEMENTS(entries), app);
+        g_simple_action_set_state(G_SIMPLE_ACTION(g_action_map_lookup_action(G_ACTION_MAP(app), "panel-columns")),
+                                  g_variant_new_string(configString("view", "panel-columns", "0").c_str()));
+        g_simple_action_set_state(G_SIMPLE_ACTION(g_action_map_lookup_action(G_ACTION_MAP(app), "panel-size")),
+                                  g_variant_new_string(configString("view", "panel-size", "1").c_str()));
         g_action_change_state(g_action_map_lookup_action(G_ACTION_MAP(app), "theme"),
                               g_variant_new_string(configString("view", "theme", "system").c_str()));
         g_simple_action_set_state(G_SIMPLE_ACTION(g_action_map_lookup_action(G_ACTION_MAP(app), "bubbles")),

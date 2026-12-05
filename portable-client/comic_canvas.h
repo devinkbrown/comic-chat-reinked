@@ -261,6 +261,15 @@ public:
     // Speech balloons: 0 classic, 1 rounded, 2 square, 3 soft.
     int bubbleStyle() const { return bubbles; }
     void setBubbleStyle(int style) { bubbles=std::clamp(style,0,3); update(); }
+    // Panels per row: 0 picks as many as fit (the original rule, with the
+    // smallest panel set by panelSize), or a fixed count from 1 to 8.
+    int panelColumns() const { return fixedColumns; }
+    void setPanelColumns(int columns) { fixedColumns=std::clamp(columns,0,8); reflow(); }
+    // Smallest automatic panel: 0 small, 1 classic, 2 large.
+    int panelSize() const { return autoPanelSize; }
+    void setPanelSize(int size) { autoPanelSize=std::clamp(size,0,2); reflow(); }
+    // Columns the current width gives.
+    int columnsInUse() const { return columnsNow; }
     const QStringList& backdrops() const { return art.backdrops; }
     void setBackdrop(const QString& name) { if (art.backdrops.contains(name)) { backdrop = name; update(); } }
     int panelCount() const { return panels.size(); }
@@ -513,6 +522,7 @@ private:
     }
     QString localAvatar;
     int bubbles{0};
+    int fixedColumns{0}, autoPanelSize{1}, columnsNow{1};
     QString starAvatar(const QString& key) const {
         if (key==self && !localAvatar.isEmpty()) return localAvatar;
         const QString choice=announced.value(key);
@@ -805,8 +815,16 @@ private:
     void reflow(bool appended=false) {
         if (parentWidget()) layoutViewportHeight=std::max(154,parentWidget()->height());
         int columns=1;
-        for (int n=2;n<=5 && pageWidth(n)>=3000;++n) columns=n;
-        const int w=std::max(154,pageWidth(columns)/twips);
+        if (fixedColumns>0) {
+            // Keep a fixed count readable: no panel narrower than 100 pixels.
+            columns=fixedColumns;
+            while (columns>1 && pageWidth(columns)/twips<100) --columns;
+        } else {
+            static constexpr int smallest[]={2000,3000,4200};
+            for (int n=2;n<=(autoPanelSize==1?5:8) && pageWidth(n)>=smallest[autoPanelSize];++n) columns=n;
+        }
+        columnsNow=columns;
+        const int w=std::max(fixedColumns>0?100:154,pageWidth(columns)/twips);
         cellSize=w;
         const int gap=classic_panel::rounded(144./twips);
         int start=0;

@@ -125,6 +125,8 @@ void ComicEngine::setDark(bool dark) {
 
 void ComicEngine::setBubbleStyle(int style) { d->canvas->setBubbleStyle(style); }
 int ComicEngine::bubbleStyle() const { return d->canvas->bubbleStyle(); }
+void ComicEngine::setPanelColumns(int columns) { d->canvas->setPanelColumns(columns); }
+void ComicEngine::setPanelSize(int size) { d->canvas->setPanelSize(size); }
 void ComicEngine::setBackdrop(const std::string& name) { d->canvas->setBackdrop(q(name)); }
 std::vector<std::string> ComicEngine::backdrops() const {
     std::vector<std::string> out;

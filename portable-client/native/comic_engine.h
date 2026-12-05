@@ -46,6 +46,10 @@ public:
     void setDark(bool dark);
     void setBubbleStyle(int style); // 0 classic, 1 rounded, 2 square, 3 soft
     int bubbleStyle() const;
+    // Panels per row: 0 automatic (as many as fit), or 1 to 8.
+    void setPanelColumns(int columns);
+    // Smallest automatic panel: 0 small, 1 classic, 2 large.
+    void setPanelSize(int size);
     void setBackdrop(const std::string& name);
     std::vector<std::string> backdrops() const;
 

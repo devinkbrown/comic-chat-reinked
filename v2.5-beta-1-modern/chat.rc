@@ -198,6 +198,21 @@ BEGIN
         MENUITEM SEPARATOR
         MENUITEM "Comic Stri&p",                ID_VIEW_COMICS
         MENUITEM "Plain Te&xt",                 ID_VIEW_TEXT
+        POPUP "&Panels per Row"
+        BEGIN
+            MENUITEM "&Automatic (fit the window)", ID_PANELS_AUTO
+            MENUITEM SEPARATOR
+            MENUITEM "&1 per row",                  42881
+            MENUITEM "&2 per row",                  42882
+            MENUITEM "&3 per row",                  42883
+            MENUITEM "&4 per row",                  42884
+            MENUITEM "&5 per row",                  42885
+            MENUITEM "&6 per row",                  ID_PANELS_6
+            MENUITEM SEPARATOR
+            MENUITEM "&Small Panels (more per row)", ID_PANELSIZE_SMALL
+            MENUITEM "&Classic Panels",             42888
+            MENUITEM "&Large Panels (fewer per row)", ID_PANELSIZE_LARGE
+        END
         POPUP "T&heme"
         BEGIN
             MENUITEM "&Match Windows",              ID_THEME_SYSTEM
@@ -358,6 +373,21 @@ BEGIN
         MENUITEM SEPARATOR
         MENUITEM "Comic Stri&p",                ID_VIEW_COMICS
         MENUITEM "Plain Te&xt",                 ID_VIEW_TEXT
+        POPUP "&Panels per Row"
+        BEGIN
+            MENUITEM "&Automatic (fit the window)", ID_PANELS_AUTO
+            MENUITEM SEPARATOR
+            MENUITEM "&1 per row",                  42881
+            MENUITEM "&2 per row",                  42882
+            MENUITEM "&3 per row",                  42883
+            MENUITEM "&4 per row",                  42884
+            MENUITEM "&5 per row",                  42885
+            MENUITEM "&6 per row",                  ID_PANELS_6
+            MENUITEM SEPARATOR
+            MENUITEM "&Small Panels (more per row)", ID_PANELSIZE_SMALL
+            MENUITEM "&Classic Panels",             42888
+            MENUITEM "&Large Panels (fewer per row)", ID_PANELSIZE_LARGE
+        END
         POPUP "T&heme"
         BEGIN
             MENUITEM "&Match Windows",              ID_THEME_SYSTEM

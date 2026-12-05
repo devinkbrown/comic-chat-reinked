@@ -345,6 +345,8 @@ public:
         canvas->castChanged = [this] { refreshMembers(); };
         applyScheme(QSettings().value("theme", 0).toInt());
         canvas->setBubbleStyle(QSettings().value("bubbles", 0).toInt());
+        canvas->setPanelSize(QSettings().value("panelSize", 1).toInt());
+        canvas->setPanelColumns(QSettings().value("panelColumns", 0).toInt());
         updateTabs();
         connect(&typingTimer, &QTimer::timeout, this, [this] { refreshTyping(); });
         attachmentTimer.setSingleShot(true);
@@ -1001,6 +1003,33 @@ private:
             choice->setChecked(QSettings().value("bubbles", 0).toInt() == i);
             bubbleGroup->addAction(choice);
             connect(choice, &QAction::triggered, this, [this, i] { QSettings().setValue("bubbles", i); canvas->setBubbleStyle(i); });
+        }
+        // Panels per row: automatic (as many as fit, the original rule) or a
+        // fixed count; the automatic rule's smallest panel is adjustable.
+        auto* columns = view->addMenu(tr("&Panels per Row"));
+        auto* columnGroup = new QActionGroup(this);
+        for (int i = 0; i <= 6; ++i) {
+            auto* choice = columns->addAction(i == 0 ? tr("&Automatic (fit the window)") : tr("&%1 per row").arg(i));
+            choice->setCheckable(true);
+            choice->setChecked(QSettings().value("panelColumns", 0).toInt() == i);
+            columnGroup->addAction(choice);
+            connect(choice, &QAction::triggered, this, [this, i] { QSettings().setValue("panelColumns", i); canvas->setPanelColumns(i); });
+            if (i == 0) columns->addSeparator();
+        }
+        columns->addSeparator();
+        auto* sizeGroup = new QActionGroup(this);
+        const QStringList sizeNames{tr("&Small Panels (more per row)"), tr("&Classic Panels"), tr("&Large Panels (fewer per row)")};
+        for (int i = 0; i < sizeNames.size(); ++i) {
+            auto* choice = columns->addAction(sizeNames[i]);
+            choice->setCheckable(true);
+            choice->setChecked(QSettings().value("panelSize", 1).toInt() == i);
+            choice->setToolTip(tr("How small a panel may get when the row count is automatic"));
+            sizeGroup->addAction(choice);
+            connect(choice, &QAction::triggered, this, [this, i] {
+                QSettings().setValue("panelSize", i);
+                canvas->setPanelSize(i);
+                if (canvas->panelColumns() != 0) statusBar()->showMessage(tr("Panel size applies when Panels per Row is Automatic"), 4000);
+            });
         }
         view->addAction(a.fonts);
 
