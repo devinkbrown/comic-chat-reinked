@@ -142,19 +142,28 @@ int main(int argc, char** argv) {
         0x4833b9e5,0x13d7e9ab,0x43c52cd3,0x093e7083,0x1f81cc8d,
         0x59619050,0x10c3cabb,0x32b817e4,0x0a4fe759,0x9764a7b5,
         0x3a71e8a0};
-    int poses=0;
+    int poses=0, remasteredHeads=0;
     for (int index=0;index<art.avatars.size();++index) {
         const auto& name=art.avatars.at(index);
         ArtActor last;
         QImage icon(40,40,QImage::Format_RGB32);
         icon.fill(Qt::magenta);
         QPainter painter(&icon);
-        art.drawIcon(painter,name,icon.rect());
+        art.drawOriginalIcon(painter,name,icon.rect());
         painter.end();
         unsigned checksum=2166136261u;
         for (int y=0;y<icon.height();++y) for (int x=0;x<icon.width();++x)
             checksum=(checksum^(icon.pixel(x,y)&0xffffff))*16777619u;
         if (checksum!=nativeIcons[index]) return 25;
+        // The list and cast head is the remastered face, in colour.
+        icon.fill(Qt::white);
+        QPainter head(&icon); art.drawIcon(head,name,icon.rect()); head.end();
+        int coloured=0;
+        for (int y=0;y<icon.height();++y) for (int x=0;x<icon.width();++x) {
+            const QRgb p=icon.pixel(x,y);
+            coloured+=std::abs(qRed(p)-qGreen(p))>12 || std::abs(qGreen(p)-qBlue(p))>12;
+        }
+        if (coloured>40) ++remasteredHeads;
         for (const auto* line : {"", "Hello!", "i will", "LOL", ":-)", ":(", ";)", "!!!", "You will"}) {
             const auto actor=art.select(name,classicExpressions(line),last);
             if (!actor.pack || actor.body<0) return 7;
@@ -168,6 +177,7 @@ int main(int argc, char** argv) {
         }
     }
     if (avatarHashes.size()!=31) return 9;
+    if (remasteredHeads<25) { std::fprintf(stderr,"remastered heads: %d\n",remasteredHeads); return 26; }
     const QStringList editions{"artpack1/bolo","artpack1/cro","artpack1/denise","artpack1/lynnea"};
     if (art.alternateAvatars!=editions) return 40;
     const int expectedRecords[]{30,30,32,40};
@@ -179,7 +189,7 @@ int main(int argc, char** argv) {
         if (!alternate || !base || base==alternate || alternate->wireName!=base->wireName ||
             alternate->faces.size()+alternate->bodies.size()!=expectedRecords[i]) return 41;
         QImage icon(40,40,QImage::Format_RGB32); icon.fill(Qt::magenta);
-        QPainter painter(&icon); art.drawIcon(painter,edition,icon.rect()); painter.end();
+        QPainter painter(&icon); art.drawOriginalIcon(painter,edition,icon.rect()); painter.end();
         unsigned checksum=2166136261u;
         for (int y=0;y<icon.height();++y) for (int x=0;x<icon.width();++x)
             checksum=(checksum^(icon.pixel(x,y)&0xffffff))*16777619u;

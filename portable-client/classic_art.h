@@ -41,7 +41,11 @@ public:
     bool ready() const { return !avatars.isEmpty() && !backdrops.isEmpty(); }
     ArtActor select(const QString& avatar, const std::vector<ClassicExpression>& emotions, ArtActor previous = {}) const;
     const ArtPack* avatarPack(const QString& name) const;
+    // The head for member lists and the title cast: the remastered face
+    // when the character has one, otherwise the original icon.
     void drawIcon(QPainter& painter,const QString& avatar,QRectF bounds);
+    // The original registered AVB icon, as the 1996 client drew it.
+    void drawOriginalIcon(QPainter& painter,const QString& avatar,QRectF bounds);
     ArtActor directed(const QString& avatar, const classic_wire::Display& display, bool matchingAvatar, ArtActor previous) const;
     void drawActor(QPainter& painter, const ArtActor& actor, classic_panel::Rect target, bool facingLeft = false);
     void drawBackdrop(QPainter& painter, const QString& name, QRect target, classic_panel::Camera camera);

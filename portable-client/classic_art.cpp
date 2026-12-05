@@ -227,6 +227,12 @@ void ClassicArt::drawIcon(QPainter& painter,const QString& avatar,QRectF bounds)
         painter.restore();
         return;
     }
+    drawOriginalIcon(painter,avatar,bounds);
+}
+
+void ClassicArt::drawOriginalIcon(QPainter& painter,const QString& avatar,QRectF bounds) {
+    const auto* pack=avatarPack(avatar);
+    if (!pack) return;
     if (const auto* icon=image(pack->icon)) {
         const auto size=icon->size().scaled(bounds.size().toSize(),Qt::KeepAspectRatio);
         painter.drawImage(QRectF(bounds.center()-QPointF(size.width()/2.,size.height()/2.),size),*icon);
