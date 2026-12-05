@@ -1897,9 +1897,9 @@ private:
         if (pacedCommand(bytes) && flood.settings().pace && !roomPolicy.active() &&
             (!pacedLines.empty() || flood.sendDelay(std::size_t(bytes.size()) + 2).count() > 0)) {
             if (pacedLines.size() >= 200) { statusBar()->showMessage(tr("Too many lines are waiting to be sent")); return false; }
+            // No status message: the status bar carries sign-in and room state,
+            // and paced lines show up as they go out.
             pacedLines.push_back(bytes);
-            if (pacedLines.size() == 1)
-                statusBar()->showMessage(tr("Sending at a safe pace so the server does not disconnect you for flooding"), 4000);
             if (!paceTimer.isActive()) drainPaced();
             return true;
         }

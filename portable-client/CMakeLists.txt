@@ -19,6 +19,13 @@ add_library(comic_chat_flood STATIC floodguard.cpp)
 target_include_directories(comic_chat_flood PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(comic_chat_sysinfo PUBLIC comic_chat_flood)
 
+# Scripting: mIRC scripts run inside the client; Python, JavaScript, Java and
+# Rust scripts run as their own processes.
+find_package(Threads REQUIRED)
+add_library(comic_chat_script STATIC scripting.cpp msl.cpp script_process.cpp script_api.cpp)
+target_include_directories(comic_chat_script PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(comic_chat_script PUBLIC comic_chat_ircv3 Threads::Threads)
+
 add_library(comic_chat_woodring STATIC woodring.cpp
     ../v2.5-beta-1-modern/spline.cpp ../v2.5-beta-1-modern/splinutl.cpp ../v2.5-beta-1-modern/vector2d.cpp)
 target_compile_definitions(comic_chat_woodring PRIVATE COMIC_CHAT_PORTABLE_SPLINE)
@@ -248,6 +255,9 @@ if(BUILD_TESTING)
     add_executable(floodguard_test tests/floodguard_test.cpp)
     target_link_libraries(floodguard_test PRIVATE comic_chat_flood)
     add_test(NAME floodguard COMMAND floodguard_test)
+    add_executable(scripting_test tests/scripting_test.cpp)
+    target_link_libraries(scripting_test PRIVATE comic_chat_script)
+    add_test(NAME scripting COMMAND scripting_test)
     if(TARGET comic_chat_textpose)
         add_executable(classic_pose_test tests/classic_pose_test.cpp)
         target_link_libraries(classic_pose_test PRIVATE comic_chat_textpose)

@@ -35,6 +35,11 @@ sysinfo = static_library('comic_chat_sysinfo', 'sysinfo.cpp', dependencies: sysi
 flood = static_library('comic_chat_flood', 'floodguard.cpp', install: false)
 flood_test = executable('floodguard_test', 'tests/floodguard_test.cpp', link_with: flood)
 test('floodguard', flood_test)
+# Scripting: mIRC inside the client; Python, JavaScript, Java and Rust as processes.
+script = static_library('comic_chat_script', 'scripting.cpp', 'msl.cpp', 'script_process.cpp', 'script_api.cpp',
+  dependencies: [ircv3_dep, dependency('threads')], install: false)
+script_dep = declare_dependency(link_with: script, dependencies: [ircv3_dep, dependency('threads')], include_directories: include_directories('.'))
+test('scripting', executable('scripting_test', 'tests/scripting_test.cpp', dependencies: script_dep), timeout: 300)
 sysinfo_dep = declare_dependency(link_with: [sysinfo, flood], dependencies: sysinfo_deps, include_directories: include_directories('.'))
 sysinfo_test = executable('sysinfo_test', 'tests/sysinfo_test.cpp', dependencies: sysinfo_dep)
 test('sysinfo', sysinfo_test)
