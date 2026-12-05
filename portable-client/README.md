@@ -26,7 +26,7 @@ The window follows the original client's layout. The menu bar has File, Edit, Vi
 
 **View > Chat Bubbles** picks the balloon style: **Classic** (the original Woodring balloons), **Rounded**, **Square** or **Soft** (tinted with the theme's accent colour). **View > Theme** follows the system's light or dark setting, or forces either one. **View > Panels per Row** sets how many comic squares sit side by side: **Automatic** fits as many as the window allows (the original rule), or pick a fixed 1 to 6; a fixed count is reduced only when panels would become too narrow to read. With **Automatic**, **Small**, **Classic** or **Large Panels** sets how small a panel may get, and so how many columns a given width gives. These choices are remembered.
 
-On macOS the Qt app is a regular `Comic Chat (Qt).app` bundle: the menu bar sits at the top of the screen, About and Quit are in the application menu, the toolbar merges with the title bar, and Cmd replaces Ctrl in shortcuts.
+On macOS the Qt app is a regular `Comic Chat Qt.app` bundle: the menu bar sits at the top of the screen, About and Quit are in the application menu, the toolbar merges with the title bar, and Cmd replaces Ctrl in shortcuts.
 
 ## Native interfaces: macOS (AppKit) and GTK 4
 
@@ -209,7 +209,7 @@ Xcode command-line tools' compiler:
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"
 cmake --build build
 open "build/Comic Chat.app"         # native AppKit app
-open "build/Comic Chat (Qt).app"    # Qt app
+open "build/Comic Chat Qt.app"    # Qt app
 ```
 
 Each bundle carries its icon and the artwork in `Contents/Resources`. To give

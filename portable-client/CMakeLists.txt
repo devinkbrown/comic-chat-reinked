@@ -139,7 +139,7 @@ if(COMIC_CHAT_BUILD_QT_APP)
             set_source_files_properties("${app_icns}" "${art_bundle}" PROPERTIES
                 MACOSX_PACKAGE_LOCATION Resources GENERATED TRUE)
             set_target_properties(comic-chat-portable PROPERTIES
-                OUTPUT_NAME "Comic Chat (Qt)"
+                OUTPUT_NAME "Comic Chat Qt"
                 MACOSX_BUNDLE TRUE
                 MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/macos/Info.plist.in"
                 MACOSX_BUNDLE_GUI_IDENTIFIER io.github.comic-chat.portable
