@@ -3644,34 +3644,29 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 
 					m_bJustSentModeIsIrcX = FALSE;
 
-					// Create the SvrSecuPack string array
-					// Are there any secu packages?
-					if (pParse->nArgs >= 7)
+					// 800 <nick> <state> <version> <packages> <maxmsg> [<options>]. The
+					// legacy parser drops a trailing options parameter, so read the
+					// full parameter list. A package list of "*" (Onyx) or none means
+					// no security packages: an anonymous IRC login is expected.
+					const auto message = ircv3::parse(szLine);
+					const std::vector<std::string> noParams;
+					const auto& params = message ? message->parameters : noParams;
+					const std::string packages = params.size() > 3 ? params[3] : std::string();
+					size_t start = 0;
+					while (start <= packages.size())
 					{
-						BOOL bEnd;
-						CHAR *szHeadTmp, *szTmp;
-						szHeadTmp = szTmp = pParse->args[4];
-						ASSERT('\0' != *szHeadTmp);
-						do
-						{
-							if ((',' == *szTmp) || (bEnd = ('\0' == *szTmp)))
-							{
-								*szTmp = '\0';
-								if (stricmp(g_szAnon, szHeadTmp))
-									m_rgszSvrSecuPack.Add(szHeadTmp);
-								else
-									m_bAnonAllowed = TRUE;
-								if (!bEnd) 
-									szHeadTmp = ++szTmp;
-							}
-							else
-								szTmp++;
-						}
-						while (!bEnd);
+						size_t end = packages.find(',', start);
+						if (end == std::string::npos) end = packages.size();
+						const std::string pack = packages.substr(start, end - start);
+						if (pack.empty() || pack == "*" || !stricmp(g_szAnon, pack.c_str()))
+							m_bAnonAllowed = TRUE;
+						else
+							m_rgszSvrSecuPack.Add(pack.c_str());
+						start = end + 1;
 					}
 
 					// Read the max message length
-					SHORT nMaxMsgLength = atoi(pParse->args[pParse->nArgs-2]);
+					SHORT nMaxMsgLength = params.size() > 4 ? (SHORT) atoi(params[4].c_str()) : 0;
 
 					// Is the max length bigger than our current buffers?
 					if (m_nMaxMsgLength < nMaxMsgLength)
