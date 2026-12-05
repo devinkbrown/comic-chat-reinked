@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 60 880 840" width="1760" height="1680">
+  <!-- SPDX-License-Identifier: MIT -->
+  <!-- The butterfly beside the Comic Chat: Reinked dedication to the former
+       MSN staff, after the MSN butterfly of 2000-2010: glass wings in blue,
+       orange, yellow and green around a slanted blue body. -->
+  <defs>
+    <linearGradient id="blue" gradientUnits="userSpaceOnUse" x1="60" y1="270" x2="470" y2="640">
+      <stop offset="0" stop-color="#9fd6ff"/>
+      <stop offset="0.45" stop-color="#3f8de6"/>
+      <stop offset="1" stop-color="#1840a8"/>
+    </linearGradient>
+    <linearGradient id="orange" gradientUnits="userSpaceOnUse" x1="800" y1="130" x2="500" y2="600">
+      <stop offset="0" stop-color="#ffd9ae"/>
+      <stop offset="0.35" stop-color="#f7934e"/>
+      <stop offset="0.75" stop-color="#e2521c"/>
+      <stop offset="1" stop-color="#b3300d"/>
+    </linearGradient>
+    <linearGradient id="yellow" gradientUnits="userSpaceOnUse" x1="540" y1="570" x2="760" y2="760">
+      <stop offset="0" stop-color="#f5a516"/>
+      <stop offset="0.55" stop-color="#ffd935"/>
+      <stop offset="1" stop-color="#fff38a"/>
+    </linearGradient>
+    <linearGradient id="green" gradientUnits="userSpaceOnUse" x1="330" y1="620" x2="500" y2="830">
+      <stop offset="0" stop-color="#e2f8a8"/>
+      <stop offset="0.45" stop-color="#8fd14f"/>
+      <stop offset="1" stop-color="#2e8f2b"/>
+    </linearGradient>
+    <linearGradient id="body" gradientUnits="userSpaceOnUse" x1="0" y1="-30" x2="0" y2="30">
+      <stop offset="0" stop-color="#0d1f7d"/>
+      <stop offset="0.45" stop-color="#2e4fd0"/>
+      <stop offset="0.62" stop-color="#e9f0ff"/>
+      <stop offset="0.8" stop-color="#3a5ad8"/>
+      <stop offset="1" stop-color="#0d1f7d"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.75"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#1a2440" flood-opacity="0.22"/>
+    </filter>
+
+    <path id="w-yellow" d="M505,565 C600,522 765,505 805,565 C842,640 765,762 672,792 C612,810 560,742 532,684 C512,642 498,592 505,565 Z"/>
+    <path id="w-green" d="M300,612 C380,580 500,600 530,662 C552,722 532,802 486,832 C440,852 380,782 330,712 C300,672 284,632 300,612 Z"/>
+    <path id="w-orange" d="M432,380 C470,252 650,135 786,124 C832,122 842,230 817,370 C792,500 702,612 576,617 C490,620 424,522 432,380 Z"/>
+    <ellipse id="w-blue" cx="258" cy="456" rx="276" ry="94" transform="rotate(42 258 456)"/>
+    <clipPath id="c-yellow"><use href="#w-yellow"/></clipPath>
+    <clipPath id="c-green"><use href="#w-green"/></clipPath>
+    <clipPath id="c-orange"><use href="#w-orange"/></clipPath>
+    <clipPath id="c-blue"><use href="#w-blue"/></clipPath>
+  </defs>
+
+  <g filter="url(#shadow)">
+    <!-- Lower wings, then upper wings, so each overlap shows through the glass. -->
+    <g>
+      <use href="#w-yellow" fill="url(#yellow)" fill-opacity="0.92"/>
+      <ellipse cx="720" cy="600" rx="70" ry="30" transform="rotate(-20 720 600)" fill="url(#gloss)" clip-path="url(#c-yellow)" opacity="0.8"/>
+      <use href="#w-yellow" fill="none" stroke="#d9901a" stroke-width="5" stroke-opacity="0.9"/>
+    </g>
+    <g>
+      <use href="#w-green" fill="url(#green)" fill-opacity="0.92"/>
+      <ellipse cx="400" cy="650" rx="70" ry="24" transform="rotate(18 400 650)" fill="url(#gloss)" clip-path="url(#c-green)" opacity="0.7"/>
+      <use href="#w-green" fill="none" stroke="#2a7d26" stroke-width="5" stroke-opacity="0.9"/>
+    </g>
+    <g>
+      <use href="#w-orange" fill="url(#orange)" fill-opacity="0.9"/>
+      <path d="M560,300 C600,220 700,150 790,140 C815,160 815,215 805,260 C730,250 640,270 560,300 Z" fill="url(#gloss)" clip-path="url(#c-orange)" opacity="0.85"/>
+      <use href="#w-orange" fill="none" stroke="#9e3414" stroke-width="5" stroke-opacity="0.85"/>
+    </g>
+    <g>
+      <use href="#w-blue" fill="url(#blue)" fill-opacity="0.9"/>
+      <ellipse cx="190" cy="372" rx="150" ry="34" transform="rotate(42 190 372)" fill="url(#gloss)" clip-path="url(#c-blue)" opacity="0.85"/>
+      <use href="#w-blue" fill="none" stroke="#173f9e" stroke-width="5" stroke-opacity="0.85"/>
+    </g>
+    <!-- The body: a slanted glass lens with a bright stripe. -->
+    <g transform="translate(458 526) rotate(67.7)">
+      <path d="M-186,0 C-96,-38 96,-38 186,0 C96,38 -96,38 -186,0 Z" fill="url(#body)" stroke="#0b1a6e" stroke-width="3"/>
+    </g>
+  </g>
+</svg>

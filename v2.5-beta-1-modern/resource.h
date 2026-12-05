@@ -268,6 +268,7 @@
 #define IDC_KICKMSG                     1072
 #define IDC_TIKI                        1073
 #define IDC_WARNING                     1074
+#define IDC_DEDICATION                  1367
 #define IDC_COPY                        1075
 #define IDC_CLOSE_ROOMLIST              1076
 #define IDC_LICENSE                     1077
@@ -1229,7 +1230,7 @@
 #define _APS_3D_CONTROLS                     1
 #define _APS_NEXT_RESOURCE_VALUE        296
 #define _APS_NEXT_COMMAND_VALUE         42869
-#define _APS_NEXT_CONTROL_VALUE         1367
+#define _APS_NEXT_CONTROL_VALUE         1368
 #define _APS_NEXT_SYMED_VALUE           103
 #endif
 #endif

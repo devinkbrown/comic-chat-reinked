@@ -1053,6 +1053,78 @@ void ChatWindow::showConnectDialog(std::optional<SavedServer> preset) {
     gtk_window_present(GTK_WINDOW(dialog));
 }
 
+// ---------------------------------------------------------------- about
+// Help > About: the app and its version above, and below a separator the
+// butterfly beside the release's dedication to the former MSN staff.
+void showAbout(GtkWindow* parent) {
+    ComicEngine art(g_argv0);
+    GtkWidget* dialog = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(dialog), "About " COMIC_CHAT_PRODUCT);
+    if (parent) gtk_window_set_transient_for(GTK_WINDOW(dialog), parent);
+    gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
+    gtk_window_set_resizable(GTK_WINDOW(dialog), FALSE);
+
+    auto picture = [](const Image& image, int size) {
+        GtkWidget* p = gtk_image_new();
+        if (GdkTexture* texture = textureOf(image)) {
+            gtk_image_set_from_paintable(GTK_IMAGE(p), GDK_PAINTABLE(texture));
+            g_object_unref(texture);
+        }
+        gtk_image_set_pixel_size(GTK_IMAGE(p), size);
+        return p;
+    };
+    auto label = [](const char* markup, bool wrap) {
+        GtkWidget* l = gtk_label_new(nullptr);
+        gtk_label_set_markup(GTK_LABEL(l), markup);
+        gtk_label_set_xalign(GTK_LABEL(l), 0);
+        if (wrap) {
+            gtk_label_set_wrap(GTK_LABEL(l), TRUE);
+            gtk_label_set_max_width_chars(GTK_LABEL(l), 46);
+        }
+        return l;
+    };
+
+    GtkWidget* heading = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_box_append(GTK_BOX(heading), label("<span size='x-large' weight='bold'>" COMIC_CHAT_PRODUCT "</span>", false));
+    gtk_box_append(GTK_BOX(heading), label("Version " COMIC_CHAT_VERSION, false));
+    GtkWidget* blurb = label("The comic-strip chat client, with the original comic art, remastered, for IRC and Onyx servers.", true);
+    gtk_widget_set_margin_top(blurb, 6);
+    gtk_box_append(GTK_BOX(heading), blurb);
+    GtkWidget* small = label("<small>Free software under the MIT license. TLS 1.3 with post-quantum key exchange "
+                             "when the server offers it.</small>", true);
+    gtk_widget_add_css_class(small, "dim-label");
+    gtk_box_append(GTK_BOX(heading), small);
+    GtkWidget* top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 16);
+    GtkWidget* icon = picture(art.appIcon(144), 72);
+    gtk_widget_set_valign(icon, GTK_ALIGN_START);
+    gtk_box_append(GTK_BOX(top), icon);
+    gtk_box_append(GTK_BOX(top), heading);
+
+    GtkWidget* bottom = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 16);
+    gtk_box_append(GTK_BOX(bottom), picture(art.icon("butterfly", 72, 2), 72));
+    GtkWidget* dedication = label("<i>" COMIC_CHAT_DEDICATION "</i>", true);
+    gtk_widget_set_valign(dedication, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(bottom), dedication);
+
+    GtkWidget* ok = gtk_button_new_with_label("OK");
+    gtk_widget_set_halign(ok, GTK_ALIGN_END);
+    gtk_widget_add_css_class(ok, "suggested-action");
+    g_signal_connect_swapped(ok, "clicked", G_CALLBACK(gtk_window_destroy), dialog);
+
+    GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 14);
+    gtk_widget_set_margin_start(box, 22);
+    gtk_widget_set_margin_end(box, 22);
+    gtk_widget_set_margin_top(box, 22);
+    gtk_widget_set_margin_bottom(box, 16);
+    gtk_box_append(GTK_BOX(box), top);
+    gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    gtk_box_append(GTK_BOX(box), bottom);
+    gtk_box_append(GTK_BOX(box), ok);
+    gtk_window_set_child(GTK_WINDOW(dialog), box);
+    gtk_window_set_default_widget(GTK_WINDOW(dialog), ok);
+    gtk_window_present(GTK_WINDOW(dialog));
+}
+
 // ---------------------------------------------------------------- self test
 void savePng(GtkWidget* widget, const std::string& path) {
     const int w = gtk_widget_get_width(widget), h = gtk_widget_get_height(widget);
@@ -1088,10 +1160,16 @@ void ChatWindow::selfTestShots() {
         case 4: savePng(w->window, dir + "gtk-dark.png"); applyTheme("light"); w->setDark(false);
                 gtk_notebook_set_current_page(GTK_NOTEBOOK(w->tabs), 0); return G_SOURCE_CONTINUE;
         case 5: savePng(w->window, dir + "gtk-status.png"); w->showConnectDialog(); return G_SOURCE_CONTINUE;
-        case 6: {
+        case 6:
+        case 7: {
+            // The Connect dialog, then the About box, each in its own window.
+            const bool about = s->n == 8;
             for (GList* l = gtk_window_list_toplevels(); l; l = g_list_delete_link(l, l))
-                if (l->data != w->window && gtk_widget_get_visible(GTK_WIDGET(l->data)))
-                    savePng(GTK_WIDGET(l->data), dir + "gtk-connect.png");
+                if (l->data != w->window && gtk_widget_get_visible(GTK_WIDGET(l->data))) {
+                    savePng(GTK_WIDGET(l->data), dir + (about ? "gtk-about.png" : "gtk-connect.png"));
+                    gtk_window_destroy(GTK_WINDOW(l->data));
+                }
+            if (!about) showAbout(GTK_WINDOW(w->window));
             return G_SOURCE_CONTINUE;
         }
         default:
@@ -1233,14 +1311,7 @@ void activate(GtkApplication* app, gpointer) {
                     w->showConnectDialog(favorites.empty() ? std::nullopt : std::optional<SavedServer>(favorites.back()));
             }, nullptr, nullptr, nullptr, {}},
             {"about", +[](GSimpleAction*, GVariant*, gpointer app) {
-                ComicEngine art(g_argv0);
-                GdkTexture* logo = textureOf(art.appIcon(128));
-                gtk_show_about_dialog(gtk_application_get_active_window(GTK_APPLICATION(app)),
-                    "program-name", COMIC_CHAT_PRODUCT, "version", COMIC_CHAT_VERSION, "logo", logo,
-                    "comments", "The comic-strip chat client, with GTK 4.\nTLS 1.3 with post-quantum key exchange when the server offers it.\n\n"
-                                "🦋  " COMIC_CHAT_DEDICATION,
-                    "license-type", GTK_LICENSE_MIT_X11, nullptr);
-                if (logo) g_object_unref(logo);
+                showAbout(gtk_application_get_active_window(GTK_APPLICATION(app)));
             }, nullptr, nullptr, nullptr, {}},
             {"theme", nullptr, "s", "'system'", +[](GSimpleAction* action, GVariant* value, gpointer) {
                 g_simple_action_set_state(action, value);

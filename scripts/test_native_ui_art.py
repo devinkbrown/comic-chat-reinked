@@ -21,7 +21,10 @@ class NativeUiArtTests(unittest.TestCase):
                 target = art.RESOURCE / original.name
                 self.assertNotEqual(original.read_bytes(), target.read_bytes())
                 with Image.open(original) as before, Image.open(target) as after:
-                    if target.suffix == '.bmp':
+                    if target.name == 'tiki2.bmp':
+                        # The About illustration gains the dedication band.
+                        self.assertEqual(after.size, (before.width, art.ABOUT_HEIGHT))
+                    elif target.suffix == '.bmp':
                         self.assertEqual(after.size, before.size)
                     else:
                         self.assertTrue({(16,16),(32,32),(48,48),(256,256)} <= after.ico.sizes())

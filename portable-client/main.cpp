@@ -202,6 +202,78 @@ protected:
     }
 };
 
+// Help > About: the app and its version above, and below a rule the butterfly
+// beside the release's dedication to the former MSN staff.
+static QDialog* aboutDialog(QWidget* parent) {
+    auto* dialog = new QDialog(parent);
+    dialog->setWindowTitle(QCoreApplication::translate("About", "About %1").arg(COMIC_CHAT_PRODUCT));
+    auto picture = [](const QString& name, int size) {
+        auto* label = new QLabel;
+        const qreal ratio = label->devicePixelRatioF();
+        QPixmap pixmap = ClassicArt::uiIcon(name).pixmap(QSize(size, size), ratio);
+        label->setPixmap(pixmap);
+        label->setFixedSize(size, size);
+        label->setAlignment(Qt::AlignCenter);
+        return label;
+    };
+
+    auto* title = new QLabel(QString::fromUtf8(COMIC_CHAT_PRODUCT));
+    QFont big = title->font();
+    big.setPointSizeF(big.pointSizeF() * 1.6);
+    big.setBold(true);
+    title->setFont(big);
+    auto* version = new QLabel(QCoreApplication::translate("About", "Version %1").arg(COMIC_CHAT_VERSION));
+    auto* blurb = new QLabel(QCoreApplication::translate("About",
+        "The comic-strip chat client, with the original comic art, remastered, "
+        "for IRC and Onyx servers."));
+    blurb->setWordWrap(true);
+    auto* small = new QLabel(QCoreApplication::translate("About", "Free software under the MIT license. Built with Qt %1.")
+                                 .arg(QString::fromLatin1(qVersion())));
+    small->setWordWrap(true);
+    small->setForegroundRole(QPalette::PlaceholderText);
+
+    auto* heading = new QVBoxLayout;
+    heading->setSpacing(4);
+    heading->addWidget(title);
+    heading->addWidget(version);
+    heading->addSpacing(6);
+    heading->addWidget(blurb);
+    heading->addWidget(small);
+    auto* top = new QHBoxLayout;
+    top->setSpacing(16);
+    top->addWidget(picture(QStringLiteral("comic-chat-app"), 72), 0, Qt::AlignTop);
+    top->addLayout(heading, 1);
+
+    auto* rule = new QFrame;
+    rule->setFrameShape(QFrame::HLine);
+    rule->setFrameShadow(QFrame::Sunken);
+
+    auto* dedication = new QLabel(QCoreApplication::translate("About", COMIC_CHAT_DEDICATION));
+    dedication->setWordWrap(true);
+    QFont italic = dedication->font();
+    italic.setItalic(true);
+    italic.setPointSizeF(italic.pointSizeF() * 1.08);
+    dedication->setFont(italic);
+    auto* bottom = new QHBoxLayout;
+    bottom->setSpacing(16);
+    bottom->addWidget(picture(QStringLiteral("butterfly"), 72), 0, Qt::AlignVCenter);
+    bottom->addWidget(dedication, 1, Qt::AlignVCenter);
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, dialog, &QDialog::accept);
+
+    auto* layout = new QVBoxLayout(dialog);
+    layout->setContentsMargins(22, 22, 22, 16);
+    layout->setSpacing(14);
+    layout->addLayout(top);
+    layout->addWidget(rule);
+    layout->addLayout(bottom);
+    layout->addWidget(buttons);
+    dialog->setFixedWidth(460);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    return dialog;
+}
+
 class ChatWindow final : public QMainWindow {
 public:
 #ifdef COMIC_CHAT_NO_MAIN
@@ -1089,13 +1161,7 @@ private:
 
         auto* help = bar->addMenu(tr("&Help"));
         auto* about = add(help, tr("&About %1").arg(COMIC_CHAT_PRODUCT), [this] {
-            QMessageBox::about(this, tr("About %1").arg(COMIC_CHAT_PRODUCT),
-                tr("<b>%1</b><br>Version %2<p>A portable Comic Chat client for IRC and Onyx servers, "
-                   "with the original comic art.</p>"
-                   "<table><tr><td><img src=\":/classic/ui/butterfly.png\" width=\"56\" height=\"56\"></td>"
-                   "<td style=\"vertical-align: middle; padding-left: 8px\"><i>%4</i></td></tr></table>"
-                   "<p>Built with Qt %3.</p>")
-                    .arg(COMIC_CHAT_PRODUCT, COMIC_CHAT_VERSION, QString::fromLatin1(qVersion()), tr(COMIC_CHAT_DEDICATION)));
+            aboutDialog(this)->open();
         });
         about->setMenuRole(QAction::AboutRole);
     }
@@ -3047,6 +3113,15 @@ int main(int argc, char **argv) {
     QApplication::setApplicationName("Comic Chat Portable Preview");
     QApplication::setApplicationVersion(COMIC_CHAT_VERSION);
     QApplication::setOrganizationName("Microsoft Comic Chat contributors");
+    // --about-shot FILE saves a picture of the About box and quits (for CI).
+    const QStringList args = QCoreApplication::arguments();
+    if (const qsizetype at = args.indexOf(QStringLiteral("--about-shot")); at > 0 && at + 1 < args.size()) {
+        QApplication::setWindowIcon(ClassicArt::uiIcon("comic-chat-app"));
+        QDialog* about = aboutDialog(nullptr);
+        about->show();
+        QApplication::processEvents();
+        return about->grab().save(args.at(at + 1)) ? 0 : 1;
+    }
     ChatWindow window;
     window.show();
     return app.exec();

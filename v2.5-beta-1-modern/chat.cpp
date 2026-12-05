@@ -896,6 +896,9 @@ public:
 	CAboutDlg();
 	CBitmap m_illustration;
 	void UpdateIllustration(UINT dpi);
+	// The dedication beside the butterfly is set in the dialog's font, italic.
+	CFont m_dedicationFont;
+	void UpdateDedicationFont();
 	virtual LRESULT WindowProc(UINT, WPARAM, LPARAM);
 
 // Add a CBrush* to store the new background brush for the controls.
@@ -1042,8 +1045,25 @@ void CAboutDlg::UpdateIllustration(UINT dpi)
 LRESULT CAboutDlg::WindowProc(UINT message, WPARAM wParam, LPARAM lParam)
 {
     LRESULT result = CDialog::WindowProc(message,wParam,lParam);
-    if (message == WM_DPICHANGED) UpdateIllustration(LOWORD(wParam));
+    if (message == WM_DPICHANGED) {
+        UpdateIllustration(LOWORD(wParam));
+        UpdateDedicationFont();
+    }
     return result;
+}
+
+void CAboutDlg::UpdateDedicationFont()
+{
+    CWnd* text = GetDlgItem(IDC_DEDICATION);
+    CFont* base = GetFont();
+    LOGFONT lf = {};
+    if (!text || !base || !base->GetLogFont(&lf)) return;
+    lf.lfItalic = TRUE;
+    CFont italic;
+    if (!italic.CreateFontIndirect(&lf)) return;
+    text->SetFont(&italic);
+    m_dedicationFont.DeleteObject();
+    m_dedicationFont.Attach(italic.Detach());
 }
 
 BOOL CAboutDlg::OnInitDialog() 
@@ -1121,6 +1141,8 @@ BOOL CAboutDlg::OnInitDialog()
 
 	// put the rest of the dialog item windows on top of the TIKI bitmap
 	GetDlgItem(IDC_WARNING)->SetWindowPos( GetDlgItem( IDC_TIKI ), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE );
+	UpdateDedicationFont();
+	GetDlgItem(IDC_DEDICATION)->SetWindowPos( GetDlgItem( IDC_TIKI ), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE );
 	GetDlgItem(IDC_COPY)->SetWindowPos( GetDlgItem( IDC_TIKI ), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE );
 	GetDlgItem(IDC_LICENSE)->SetWindowPos( GetDlgItem( IDC_TIKI ), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE );
 	GetDlgItem(IDOK)->SetWindowPos( GetDlgItem( IDC_TIKI ), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE );
@@ -1312,7 +1334,8 @@ HBRUSH CAboutDlg::OnCtlColor(CDC* pDC, CWnd* pWnd, UINT nCtlColor)
 	case CTLCOLOR_STATIC:
 	case CTLCOLOR_DLG:
 	case CTLCOLOR_BTN:
-		pDC->SetTextColor(RGB(0, 0, 0));
+		// The dedication is set in a deep blue, the rest in black.
+		pDC->SetTextColor(pWnd && pWnd->GetDlgCtrlID() == IDC_DEDICATION ? RGB(30, 48, 120) : RGB(0, 0, 0));
 		pDC->SetBkColor(RGB(255, 255, 255));
 		return (HBRUSH) (m_pBkBrush->GetSafeHandle());
 	default:
