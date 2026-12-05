@@ -58,18 +58,26 @@ pbkdf2_rounds = 10000
 [limits]
 num_shards = 1
 """, encoding="ascii")
-        daemon = subprocess.Popen([server, config], cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # Keep the daemon's output so a start-up failure explains itself.
+        daemon_log = open(root / "onyx.log", "wb")
+
+        def daemon_output():
+            daemon_log.flush()
+            text = (root / "onyx.log").read_text(errors="replace")[-4000:]
+            return "\n--- Onyx output ---\n" + (text or "(none)")
+
+        daemon = subprocess.Popen([server, config], cwd=root, stdout=daemon_log, stderr=subprocess.STDOUT)
         try:
             deadline = time.monotonic() + 20
             while True:
                 if daemon.poll() is not None:
-                    raise RuntimeError("Onyx fixture exited before becoming ready")
+                    raise RuntimeError("Onyx fixture exited before becoming ready" + daemon_output())
                 try:
                     with socket.create_connection(("127.0.0.1", plain), .2):
                         break
                 except OSError:
                     if time.monotonic() >= deadline:
-                        raise TimeoutError("Onyx did not start")
+                        raise TimeoutError("Onyx did not start" + daemon_output())
                     time.sleep(.05)
             ctx = ssl.create_default_context(cafile=str(root / "ca"))
             with ctx.wrap_socket(socket.create_connection(("127.0.0.1", tls), timeout=15),
@@ -144,6 +152,7 @@ num_shards = 1
             except subprocess.TimeoutExpired:
                 daemon.kill()
                 daemon.wait()
+            daemon_log.close()
 
 
 if __name__ == "__main__":

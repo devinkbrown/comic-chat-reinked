@@ -15,6 +15,23 @@ sys.path.insert(0,str(portable))
 from live_onyx_group import Wire, vacant_port
 
 
+def start_onyx(daemon,cfg,tmp,plain,stack):
+    # Keep the daemon's output so a start-up failure explains itself.
+    log=open(Path(tmp)/"onyx.log","wb");stack.callback(log.close)
+    process=subprocess.Popen([daemon,cfg],cwd=tmp,stdout=log,stderr=subprocess.STDOUT)
+    stack.callback(process.wait,10);stack.callback(process.terminate)
+    deadline=time.monotonic()+20
+    while True:
+        try:
+            with socket.create_connection(("127.0.0.1",plain),.15):return process
+        except OSError:
+            if process.poll() is not None or time.monotonic()>=deadline:
+                log.flush()
+                text=(Path(tmp)/"onyx.log").read_text(errors="replace")[-4000:]
+                raise RuntimeError("Onyx did not start"+"\n--- Onyx output ---\n"+(text or "(none)"))
+            time.sleep(.05)
+
+
 class Window:
     def __init__(self,exe,port,root,account,backups):
         self.account=account
@@ -361,12 +378,7 @@ native_media_require_mac=true
 [limits]
 num_shards=1
 """)
-        process=subprocess.Popen([daemon,cfg],cwd=tmp,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        stack.callback(process.wait,10);stack.callback(process.terminate)
-        for i in range(100):
-            try:
-                with socket.create_connection(("127.0.0.1",plain),.15):break
-            except OSError:time.sleep(.05)
+        process=start_onyx(daemon,cfg,tmp,plain,stack)
         for name in ("mfcowner","mfcguest"):
             w=Wire(tls,tmp/"ca",name,timeout=30);w.close()
         windows=[Window(exe,tls,der,name,tmp/"backups") for name in ("mfcowner","mfcguest")]
@@ -431,12 +443,7 @@ pbkdf2_rounds=10000
 [limits]
 num_shards=1
 """)
-        process=subprocess.Popen([daemon,cfg],cwd=tmp,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        stack.callback(process.wait,10);stack.callback(process.terminate)
-        for i in range(100):
-            try:
-                with socket.create_connection(("127.0.0.1",plain),.15):break
-            except OSError:time.sleep(.05)
+        process=start_onyx(daemon,cfg,tmp,plain,stack)
         for name in ("mfcowner","mfcguest"):
             w=Wire(tls,tmp/"ca",name,timeout=30);w.close()
         retired = set()
