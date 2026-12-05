@@ -26,6 +26,7 @@
 #include <QPaintEvent>
 #include <QSet>
 #include <QWidget>
+#include <functional>
 
 struct ComicMessage {
     QString who;
@@ -46,6 +47,11 @@ struct ComicMessage {
 
 class ComicCanvas final : public QWidget {
 public:
+    // Observers for the plain-text view. They see network messages, history
+    // pages and redactions, never the window's own synthetic status lines.
+    std::function<void(const ComicMessage&)> appended;
+    std::function<void(const QVector<ComicMessage>&)> prepended;
+    std::function<void(const QString&)> redacted;
     explicit ComicCanvas(QWidget *parent = nullptr) : QWidget(parent) {
         setObjectName("transcriptCanvas");
         if (parent) parent->installEventFilter(this);
@@ -149,10 +155,12 @@ public:
         messages.push_back(std::move(*message));
         assign(messages.back());
         reflow(true);
+        if (appended) appended(messages.back());
     }
     const ComicMessage& messageAt(qsizetype index) const {return messages.at(index);}
     void redactMessage(const QString& id) {
         if (messages.removeIf([&](const ComicMessage& m){return m.msgid==id;})) rebuildCast();
+        if (redacted) redacted(id);
     }
     void prependHistory(const std::vector<ircv3::HistoryEntry> &entries) {
         QVector<ComicMessage> page;
@@ -176,9 +184,11 @@ public:
         announced=std::move(liveAvatars);
         pendingDisplay=std::move(liveDisplay);
         if (page.isEmpty()) return;
+        const auto added=page.size();
         page += messages;
         messages.swap(page);
         rebuildCast();
+        if (prepended) prepended(messages.mid(0,added));
     }
     qsizetype messageCount() const { return messages.size(); }
     const QString& poseAt(qsizetype index) const { return messages.at(index).mood; }

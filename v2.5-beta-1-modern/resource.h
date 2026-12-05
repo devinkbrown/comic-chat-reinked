@@ -70,6 +70,7 @@
 #define IDR_ADMIN                       193
 #define IDD_KICK                        195
 #define IDR_VIEWCONTEXT                 196
+#define IDR_TEXTVIEWCONTEXT             293
 #define IDD_NICKNAME                    197
 #define IDR_MEMBERADMIN                 198
 #define IDD_CHANNEL                     198
@@ -943,6 +944,11 @@
 #define ID_MOTD                         42828
 #define ID_VIEW_STATUSWINDOW            42830
 #define ID_CLEAR_HISTORY                42831
+#define ID_TEXT_FIND                    42840
+#define ID_TEXT_FINDNEXT                42841
+#define ID_TEXT_FINDPREV                42842
+#define ID_TEXT_TIMESTAMPS              42843
+#define ID_TEXT_SAVE                    42844
 #define ID_DEFINE_MACRO                 42832
 #define ID_MEMBERADMIN_MACROS           42833
 #define ID_VIEW_LOGINNOTIFS             42834
@@ -1167,8 +1173,8 @@
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_3D_CONTROLS                     1
-#define _APS_NEXT_RESOURCE_VALUE        293
-#define _APS_NEXT_COMMAND_VALUE         42840
+#define _APS_NEXT_RESOURCE_VALUE        294
+#define _APS_NEXT_COMMAND_VALUE         42845
 #define _APS_NEXT_CONTROL_VALUE         1336
 #define _APS_NEXT_SYMED_VALUE           103
 #endif

@@ -164,6 +164,7 @@ CChatApp::CChatApp()
 	m_bVIPMode = FALSE;
 	m_bDisableMOTD = FALSE;
 	m_textSpacing = TEXT_VIEW_BLANK_NEVER;
+	m_bTextTimestamps = TRUE;
 	m_bShowArrivals = TRUE;
 	m_bAllowInvites = TRUE;
 	m_bCfInitialized = FALSE;

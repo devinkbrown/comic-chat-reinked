@@ -18,6 +18,22 @@ The first cell shows one of the 16 original titles and the registered AVB cast i
 
 **Save comic as PDF** exports the title and conversation in the native centered print grid with page numbers, date and time. **Print comic** opens the system print dialog when Qt PrintSupport is installed at build time. A selected page range or reverse print order keeps the original physical page numbers. The PDF renderer draws each cell separately to retain the original bitmap mask operations. A paper size too small for one current cell produces an error.
 
+## Toolbar and plain-text mode
+
+The toolbar follows the original client's groups, left to right: session (**Connect**, **Join channel**, **Leave channel**); view (**Comic strip**, **Plain text**); people and text (**Send pose**, **Private messages**, **Text style**); room (backdrop, **Mark channel read**, **Load older messages**); Onyx (**Room call** when built with multimedia, **Protected Onyx room**, **Verify Onyx devices**); output (**Comic font**, **Save as PDF**, **Print**); and **About** at the far end.
+
+**Plain text** (Ctrl+Shift+T) is the counterpart of the original View > Plain Text. **Comic strip** (Ctrl+Shift+C) returns to the panels. Both views receive the room the whole time, so switching loses nothing. The transcript shows:
+
+- speech as `Nick: text`, thoughts as `Nick thinks: ( text )`, whispers with their addressees, and actions as `* Nick does something`;
+- the original bold, italic, underline, fixed-pitch, symbol and color formatting, and clickable web, mail and FTP links;
+- joins, departures with their reason, removals, quits, nick changes and topic changes;
+- history pages in order before live messages, and redactions as removals;
+- a highlight on lines that mention your nick.
+
+Pose-only reactions are not text and are left out, as in the original. Protected-room messages appear only in their own window and never in this transcript.
+
+The strip above the transcript has **Find** (Ctrl+F, then Enter or F3 for the next match and Shift+F3 for the previous one, wrapping at the ends, with a match count), **Timestamps**, **Font…**, **Save…** (plain text or HTML) and **Clear**. Right-click for Copy, Select all, Copy link address, Find, Save transcript and Clear window. Typing in the transcript goes to the composer. In plain-text mode, **Save as PDF** and **Print** produce the transcript instead of the comic. The transcript keeps the latest 5,000 entries.
+
 ## Onyx voice and video calls
 
 With Qt Multimedia 6.4 or newer installed at build time, **Room call** joins the current Onyx room. The call window lists the available microphones, speakers and cameras and starts on the system defaults. The lists update when devices are added or removed and lock while the call is live. If a chosen device disappears before joining, the call does not start. Choose **Join with microphone and camera** to publish and view video. Closing the call window or choosing **Leave call** stops capture. The client also ends the call on disconnect, room change, removal, nickname or account change, or loss of the verified room policy. Operating-system device permissions apply.

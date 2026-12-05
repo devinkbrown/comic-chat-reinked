@@ -81,6 +81,9 @@ public:
 	// void SetFormat(CHARFORMAT *cf);  // REGISB not used
 	void SetURLBrowser(BOOL bNewBrowser);
 	CChatDoc* GetDocument();
+	// Finds the remembered search text from the selection, wrapping once.
+	BOOL FindInTranscript(BOOL bBackward);
+	BOOL SaveTranscript(LPCTSTR szPath, BOOL bRichText);
 
 // Overrides
 	// ClassWizard generated virtual function overrides
@@ -115,6 +118,17 @@ protected:
 	afx_msg void OnKillFocus(CWnd* pNewWnd);
 	afx_msg void OnContextMenu(CWnd* pWnd, CPoint screenPoint);
 	//}}AFX_MSG
+	afx_msg void OnTextFind();
+	afx_msg void OnTextFindNext();
+	afx_msg void OnTextFindPrev();
+	afx_msg void OnTextTimestamps();
+	afx_msg void OnUpdateTextTimestamps(CCmdUI* pCmdUI);
+	afx_msg void OnTextSave();
+	afx_msg LRESULT OnFindReplace(WPARAM wParam, LPARAM lParam);
+	CFindReplaceDialog*	m_pFindDialog;
+	CString				m_strFind;
+	BOOL				m_bFindCase;
+	BOOL				m_bFindWord;
 	afx_msg LRESULT OnLoginDlg(WPARAM wParam, LPARAM lParam);
 	afx_msg void HandleLink (NMHDR * pNotifyStruct, LRESULT * result );
 	DECLARE_MESSAGE_MAP()

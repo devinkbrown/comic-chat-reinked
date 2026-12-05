@@ -212,6 +212,15 @@ regression test are described in [DPI awareness](../docs/dpi-awareness.md).
 - **Art downloads accept only `http://` and `https://` URLs**, so a character or
   backdrop reference cannot make WinINet open a local file or another scheme.
 
+## Plain-text view
+
+**View > Plain Text** shows the room as a formatted transcript, and **View > Comic Strip** returns to the panels. The plain-text view now also has:
+
+- **Timestamps.** Each new line (a speaker's header, an action, a join or departure, or an information line) starts with the local time as `[HH:MM]`. The text of a message under its header is not stamped. Right-click and choose **Show Timestamps** to turn them off or on. The setting is saved with the other text options.
+- **Find.** Ctrl+Shift+F or **Find...** on the right-click menu opens the standard Find dialog, with Match case, Match whole word and direction. F3 finds the next match and Shift+F3 the previous one, wrapping once at the ends. Ctrl+F stays the composer's fixed-pitch shortcut.
+- **Save Transcript.** Saves the transcript as plain text or rich text from the right-click menu. **File > Save As** with an `.rtf` name still works.
+- A right-click menu with Copy, Select All, Find, Find Next, Find Previous, Show Timestamps, Save Transcript, Clear History, the two views and Room Properties.
+
 ## Signing in to an IRC or Onyx account
 
 In the x64 client, open **View > Options > Servers**, select the server, and choose

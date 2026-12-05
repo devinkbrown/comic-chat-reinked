@@ -80,6 +80,9 @@ static void eraseBytes(QByteArray &bytes) {
 }
 
 #include "comic_canvas.h"
+#include "text_transcript.h"
+#include <QActionGroup>
+#include <QStackedWidget>
 
 class ArmorHandshakePool final : public QThreadPool {
 public:
@@ -134,7 +137,17 @@ public:
         scroll->setFrameShape(QFrame::NoFrame);
         canvas = new ComicCanvas;
         scroll->setWidget(canvas);
-        layout->addWidget(scroll, 1);
+        // The comic strip and the plain-text transcript share one room feed.
+        views = new QStackedWidget;
+        views->addWidget(scroll);
+        textView = new TextTranscript;
+        textView->seed(*canvas);
+        canvas->appended = [this](const ComicMessage& m) { textView->append(m); };
+        canvas->prepended = [this](const QVector<ComicMessage>& page) { textView->prepend(page); };
+        canvas->redacted = [this](const QString& id) { textView->redact(id); };
+        textView->notify = [this](const QString& text) { statusBar()->showMessage(text); };
+        views->addWidget(textView);
+        layout->addWidget(views, 1);
 
         auto *compose = new QWidget;
         auto *composeLayout = new QHBoxLayout(compose);
@@ -152,6 +165,11 @@ public:
         input->setPlaceholderText("Write a message…");
         input->setFixedHeight(72);
         input->installEventFilter(this);
+        textView->forwardKey = [this](QKeyEvent* key) {
+            if (!input->isEnabled()) return;
+            input->setFocus();
+            input->textCursor().insertText(key->text());
+        };
         sendButton = new QPushButton("Send");
         sendButton->setIcon(ClassicArt::uiIcon("glyphs/say"));
         sendButton->setDefault(true);
@@ -298,25 +316,6 @@ private:
     void createToolbar() {
         auto *bar = addToolBar("Main");
         bar->setMovable(false);
-#ifdef COMIC_CHAT_MULTIMEDIA
-        connect(bar->addAction(ClassicArt::uiIcon("glyphs/sound"), tr("Room call")), &QAction::triggered, this, [this] {
-            if (mediaCall) { mediaCall->raise(); mediaCall->activateWindow(); return; }
-            if (!canCall(currentChannel)) {
-                statusBar()->showMessage(tr("Native calls require a joined Onyx room with verified TLS and a room policy permitting unencrypted media."));
-                return;
-            }
-            const auto room = currentChannel;
-            mediaCall = new OnyxCallDialog(room, nickName, QString::fromStdString(registrationServer),
-                serverName, socket->peerAddress(), [this](QString line){return sendRaw(line);},
-                [this,room]{return canCall(room);}, this);
-            mediaCall->setAttribute(Qt::WA_DeleteOnClose);
-            mediaCall->show();
-        });
-#endif
-        auto *connectAction = bar->addAction(ClassicArt::uiIcon("icons/tosrv"), "Connect");
-        connect(connectAction, &QAction::triggered, this, [this] {
-            showConnectDialog();
-        });
         deviceReview=new DeviceReviewDialog(this);
         protectedRoom=new ProtectedRoom(this,{
             [this]{return canReviewDevices();},[this]{return groupCapable();},
@@ -362,24 +361,56 @@ private:
             }
         }, backupLocation.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+"/room-key-backups" : backupLocation);
         deviceReview->directoryReviewed=[this](const auto& a,const auto& peers,bool complete){protectedRoom->reviewedDirectory(a,peers,complete);};
-        connect(bar->addAction(ClassicArt::uiIcon("glyphs/rooms"), tr("Protected Onyx room")),&QAction::triggered,this,[this]{
-            if(canReviewDevices()){protectedRoom->show();protectedRoom->raise();}
-            else statusBar()->showMessage(tr("Connect to Onyx over verified TLS and sign in first."));
+        auto *connectAction = bar->addAction(ClassicArt::uiIcon("icons/tosrv"), "Connect");
+        connect(connectAction, &QAction::triggered, this, [this] {
+            showConnectDialog();
         });
-        auto* reviewDevices=bar->addAction(ClassicArt::uiIcon("glyphs/profile"), tr("Verify Onyx devices"));
-        connect(reviewDevices,&QAction::triggered,this,[this] {
-            if (!canReviewDevices()) {
-                statusBar()->showMessage(tr("Connect to Onyx over TLS and sign in to verify devices.")); return;
-            }
-            deviceReview->present({serverName.toUtf8(),connectionPort,QByteArray::fromStdString(registrationServer),authAccount},[this](QByteArray command) {
-                return canReviewDevices() && (!protectedRoom || !protectedRoom->listing()) && sendRawBytes(command);
-            });
+        auto *joinAction = bar->addAction(ClassicArt::uiIcon("glyphs/enter"), "Join channel");
+        connect(joinAction, &QAction::triggered, this, [this] {
+            if (attachmentMode == AttachmentMode::resume) return;
+            if (!registered) { statusBar()->showMessage("Connect and register before joining a channel"); return; }
+            bool ok = false;
+            QString channel = QInputDialog::getText(this, "Join channel", "Channel (for example #lighthouse):", QLineEdit::Normal, currentChannel, &ok).trimmed();
+            if (!ok || channel.isEmpty()) return;
+            if (!channel.startsWith('#') && !channel.startsWith('&')) channel.prepend('#');
+            if (!sendRaw("JOIN " + channel)) return;
+            pendingChannel = channel;
+            statusBar()->showMessage("Joining " + channel + "…");
         });
+        auto* leaveAction = bar->addAction(ClassicArt::uiIcon("glyphs/exit"), tr("Leave channel"));
+        connect(leaveAction, &QAction::triggered, this, [this] {
+            if (!registered || !joined || currentChannel.isEmpty()) { statusBar()->showMessage(tr("You are not in a channel")); return; }
+            if (sendRaw("PART " + currentChannel)) statusBar()->showMessage(tr("Leaving %1…").arg(currentChannel));
+        });
+        bar->addSeparator();
+        // View: the original Comic Strip / Plain Text pair.
+        auto* views=new QActionGroup(this);
+        comicViewAction=bar->addAction(ClassicArt::uiIcon("glyphs/comic"), tr("Comic strip"));
+        textViewAction=bar->addAction(ClassicArt::uiIcon("glyphs/textmode"), tr("Plain text"));
+        for (auto* a : {comicViewAction,textViewAction}) { a->setCheckable(true); views->addAction(a); }
+        comicViewAction->setShortcut(QKeySequence(tr("Ctrl+Shift+C")));
+        textViewAction->setShortcut(QKeySequence(tr("Ctrl+Shift+T")));
+        comicViewAction->setChecked(true);
+        connect(comicViewAction,&QAction::triggered,this,[this]{ showTextView(false); });
+        connect(textViewAction,&QAction::triggered,this,[this]{ showTextView(true); });
+        bar->addSeparator();
         auto *poseAction=bar->addAction(ClassicArt::uiIcon("glyphs/action"), "Send pose");
         connect(poseAction,&QAction::triggered,this,&ChatWindow::sendPose);
+        auto* messagesAction = bar->addAction(ClassicArt::uiIcon("icons/whisper"), tr("Private messages"));
+        messagesAction->setObjectName("ircPrivateAction");
+        privateInbox = new PrivateInbox(this);
+        privateInbox->sendMessage = [this](const QString& nick, const QString& words) { return sendPrivate(nick, words); };
+        privateInbox->read = [this](const QString& peer, const QDateTime& when) {
+            if (registered && accountCapability("draft/read-marker") && isPrivateTarget(peer.toStdString()))
+                sendRaw("MARKREAD " + peer + " timestamp=" + when.toUTC().toString(Qt::ISODateWithMs));
+        };
+        privateInbox->unreadChanged = [this, messagesAction](int count) {
+            messagesAction->setText(count ? tr("Private messages (%1)").arg(count) : tr("Private messages"));
+        };
+        connect(messagesAction, &QAction::triggered, this, [this] { privateInbox->show(); privateInbox->raise(); });
         auto* textStyle=new QToolButton(bar);
         textStyle->setText(tr("Text style"));
-        textStyle->setIcon(ClassicArt::uiIcon("glyphs/textmode"));
+        textStyle->setIcon(ClassicArt::uiIcon("glyphs/bold"));
         textStyle->setToolTip(textStyle->text());
         textStyle->setPopupMode(QToolButton::InstantPopup);
         auto* styleMenu=new QMenu(textStyle);
@@ -421,18 +452,7 @@ private:
             input->setCurrentCharFormat(QTextCharFormat{});
             input->setFocus();
         });
-        auto *joinAction = bar->addAction(ClassicArt::uiIcon("glyphs/enter"), "Join channel");
-        connect(joinAction, &QAction::triggered, this, [this] {
-            if (attachmentMode == AttachmentMode::resume) return;
-            if (!registered) { statusBar()->showMessage("Connect and register before joining a channel"); return; }
-            bool ok = false;
-            QString channel = QInputDialog::getText(this, "Join channel", "Channel (for example #lighthouse):", QLineEdit::Normal, currentChannel, &ok).trimmed();
-            if (!ok || channel.isEmpty()) return;
-            if (!channel.startsWith('#') && !channel.startsWith('&')) channel.prepend('#');
-            if (!sendRaw("JOIN " + channel)) return;
-            pendingChannel = channel;
-            statusBar()->showMessage("Joining " + channel + "…");
-        });
+        bar->addSeparator();
         auto* backdrop = new QComboBox(bar);
         backdrop->setAccessibleName("Panel backdrop");
         backdrop->setToolTip("Panel backdrop");
@@ -440,18 +460,6 @@ private:
         backdrop->setCurrentText("room");
         connect(backdrop, &QComboBox::currentTextChanged, canvas, &ComicCanvas::setBackdrop);
         bar->addWidget(backdrop);
-        auto* messagesAction = bar->addAction(ClassicArt::uiIcon("icons/whisper"), tr("Private messages"));
-        messagesAction->setObjectName("ircPrivateAction");
-        privateInbox = new PrivateInbox(this);
-        privateInbox->sendMessage = [this](const QString& nick, const QString& words) { return sendPrivate(nick, words); };
-        privateInbox->read = [this](const QString& peer, const QDateTime& when) {
-            if (registered && accountCapability("draft/read-marker") && isPrivateTarget(peer.toStdString()))
-                sendRaw("MARKREAD " + peer + " timestamp=" + when.toUTC().toString(Qt::ISODateWithMs));
-        };
-        privateInbox->unreadChanged = [this, messagesAction](int count) {
-            messagesAction->setText(count ? tr("Private messages (%1)").arg(count) : tr("Private messages"));
-        };
-        connect(messagesAction, &QAction::triggered, this, [this] { privateInbox->show(); privateInbox->raise(); });
         markReadAction = bar->addAction(ClassicArt::uiIcon("glyphs/check"), tr("Mark channel read"));
         markReadAction->setEnabled(false);
         connect(markReadAction, &QAction::triggered, this, [this] {
@@ -469,14 +477,58 @@ private:
             statusBar()->showMessage("Channel history request timed out");
         });
         bar->addSeparator();
+#ifdef COMIC_CHAT_MULTIMEDIA
+        connect(bar->addAction(ClassicArt::uiIcon("glyphs/sound"), tr("Room call")), &QAction::triggered, this, [this] {
+            if (mediaCall) { mediaCall->raise(); mediaCall->activateWindow(); return; }
+            if (!canCall(currentChannel)) {
+                statusBar()->showMessage(tr("Native calls require a joined Onyx room with verified TLS and a room policy permitting unencrypted media."));
+                return;
+            }
+            const auto room = currentChannel;
+            mediaCall = new OnyxCallDialog(room, nickName, QString::fromStdString(registrationServer),
+                serverName, socket->peerAddress(), [this](QString line){return sendRaw(line);},
+                [this,room]{return canCall(room);}, this);
+            mediaCall->setAttribute(Qt::WA_DeleteOnClose);
+            mediaCall->show();
+        });
+#endif
+        connect(bar->addAction(ClassicArt::uiIcon("glyphs/rooms"), tr("Protected Onyx room")),&QAction::triggered,this,[this]{
+            if(canReviewDevices()){protectedRoom->show();protectedRoom->raise();}
+            else statusBar()->showMessage(tr("Connect to Onyx over verified TLS and sign in first."));
+        });
+        auto* reviewDevices=bar->addAction(ClassicArt::uiIcon("glyphs/profile"), tr("Verify Onyx devices"));
+        connect(reviewDevices,&QAction::triggered,this,[this] {
+            if (!canReviewDevices()) {
+                statusBar()->showMessage(tr("Connect to Onyx over TLS and sign in to verify devices.")); return;
+            }
+            deviceReview->present({serverName.toUtf8(),connectionPort,QByteArray::fromStdString(registrationServer),authAccount},[this](QByteArray command) {
+                return canReviewDevices() && (!protectedRoom || !protectedRoom->listing()) && sendRawBytes(command);
+            });
+        });
+        bar->addSeparator();
         auto* fonts=bar->addAction(ClassicArt::uiIcon("glyphs/font"), tr("Comic font"));
         connect(fonts,&QAction::triggered,this,[this] {
             bool ok=false;
             const auto chosen=QFontDialog::getFont(&ok,canvas->font(),this,tr("Comic font"));
             if (ok) canvas->setComicFont(chosen);
         });
-        auto* pdf=bar->addAction(ClassicArt::uiIcon("glyphs/save"), tr("Save comic as PDF"));
-        connect(pdf,&QAction::triggered,this,[this] {
+        pdfAction=bar->addAction(ClassicArt::uiIcon("glyphs/save"), tr("Save comic as PDF"));
+        connect(pdfAction,&QAction::triggered,this,[this] {
+            if (textMode()) {
+                const QString name=QFileDialog::getSaveFileName(this,tr("Save transcript as PDF"),{},tr("PDF documents (*.pdf)"));
+                if (name.isEmpty()) return;
+                QSaveFile file(name);
+                int pages=0;
+                if (file.open(QIODevice::WriteOnly)) {
+                    QPdfWriter writer(&file);
+                    writer.setTitle(tr("%1 transcript").arg(currentChannel.isEmpty() ? canvas->documentTitle() : currentChannel));
+                    writer.setResolution(300);
+                    pages=textView->print(writer);
+                }
+                if (!pages || !file.commit()) statusBar()->showMessage(tr("Could not save the transcript PDF"));
+                else statusBar()->showMessage(tr("Saved %n page(s)",nullptr,pages));
+                return;
+            }
             const QString name=QFileDialog::getSaveFileName(this,tr("Save comic as PDF"),{},tr("PDF documents (*.pdf)"));
             if (name.isEmpty()) return;
             QSaveFile file(name);
@@ -491,9 +543,17 @@ private:
             else statusBar()->showMessage(tr("Saved %n page(s)",nullptr,pages));
         });
 #ifdef COMIC_CHAT_PRINT_DIALOG
-        auto* print=bar->addAction(ClassicArt::uiIcon("glyphs/printer"), tr("Print comic"));
-        print->setShortcut(QKeySequence::Print);
-        connect(print,&QAction::triggered,this,[this] {
+        printAction=bar->addAction(ClassicArt::uiIcon("glyphs/printer"), tr("Print comic"));
+        printAction->setShortcut(QKeySequence::Print);
+        connect(printAction,&QAction::triggered,this,[this] {
+            if (textMode()) {
+                QPrinter printer(QPrinter::HighResolution);
+                printer.setDocName(tr("%1 transcript").arg(currentChannel));
+                QPrintDialog dialog(&printer,this);
+                if (dialog.exec()!=QDialog::Accepted) return;
+                if (!textView->print(printer)) statusBar()->showMessage(tr("The transcript could not be printed"));
+                return;
+            }
             QPrinter printer(QPrinter::HighResolution);
             printer.setDocName(canvas->documentTitle());
             QPrintDialog dialog(&printer,this);
@@ -510,7 +570,10 @@ private:
                 statusBar()->showMessage(tr("The comic could not be printed at this paper size"));
         });
 #endif
-        auto *aboutAction = bar->addAction(ClassicArt::uiIcon("glyphs/comic"), "About");
+        auto* spring=new QWidget(bar);
+        spring->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);
+        bar->addWidget(spring);
+        auto *aboutAction = bar->addAction(ClassicArt::uiIcon("icons/chatdoc"), "About");
         connect(aboutAction, &QAction::triggered, this, [this] {
             statusBar()->showMessage("Qt 6 IRC preview · plaintext and optional TLS connections");
         });
@@ -1310,6 +1373,7 @@ private:
                         if (const auto reply=roomPolicy.query()) sendRaw(QString::fromStdString(*reply));
                         latestRoomTime = pendingReadTime = QDateTime{};
                         canvas->beginChannel(nickName);
+                        textView->begin(channel, nickName);
                         announcedSelf.clear();
                         poseEchoes.clear();
                         historyTimer.stop();
@@ -1321,17 +1385,33 @@ private:
                 } else if (change.kind == SessionKind::member_joined) {
                     canvas->joinUser(who);
                     canvas->addMessage(who, "joined " + currentChannel);
+                    textView->event(TextTranscript::Kind::join, who, {}, currentChannel);
                     scrollTranscript();
                 }
             } else if (command=="353") {
                 for (const auto& member : change.members) canvas->joinUser(QString::fromStdString(member));
             } else if (command=="NICK" && change.kind == SessionKind::renamed) {
                 canvas->renameUser(who,QString::fromStdString(change.name));
-                if (change.self) { retireCall(); nickName=QString::fromStdString(session.nick()); }
+                if (joined && (change.changed || change.self))
+                    textView->event(TextTranscript::Kind::nick, who, {}, QString::fromStdString(change.name));
+                if (change.self) { retireCall(); nickName=QString::fromStdString(session.nick()); textView->setSelf(nickName); }
             } else if (command=="QUIT" && change.kind == SessionKind::quit) {
-                if (change.changed) canvas->forgetUser(who);
+                if (change.changed) {
+                    canvas->forgetUser(who);
+                    textView->event(TextTranscript::Kind::quit, who, parameter(0));
+                }
             } else if (change.kind == SessionKind::member_left || change.kind == SessionKind::left) {
                 canvas->forgetUser(who);
+                const QString actor = QString::fromUtf8(message.prefix.data(), qsizetype(message.prefix.size())).section('!', 0, 0);
+                if (change.kind == SessionKind::left)
+                    textView->event(TextTranscript::Kind::info, {}, command == "KICK"
+                        ? tr("You were removed from %1 by %2%3").arg(currentChannel, actor,
+                              parameter(2).isEmpty() ? QString{} : " (" + parameter(2) + ")")
+                        : tr("You left %1").arg(currentChannel));
+                else if (change.changed && command == "KICK")
+                    textView->event(TextTranscript::Kind::kick, actor, parameter(2), who);
+                else if (change.changed)
+                    textView->event(TextTranscript::Kind::leave, who, parameter(1), currentChannel);
                 if (change.kind == SessionKind::left) {
                     retireCall();
                     joined = false;
@@ -1343,6 +1423,13 @@ private:
                     setComposerEnabled(false);
                     updateHistoryAction();
                 }
+            } else if (command == "TOPIC" && joined && message.parameters.size() >= 2 &&
+                       session.same(message.parameters[0], session.channel())) {
+                const QString setter = QString::fromUtf8(message.prefix.data(), qsizetype(message.prefix.size())).section('!', 0, 0);
+                showTopic(setter, parameter(1));
+            } else if (command == "332" && joined && message.parameters.size() >= 3 &&
+                       session.same(message.parameters[1], session.channel())) {
+                showTopic({}, parameter(2));
             } else if (command.size() == 3 && command[0].isDigit()) {
                 if ((command.startsWith('4') || command.startsWith('5')) && message.parameters.size() > 1)
                     statusBar()->showMessage("IRC " + command + ": " + parameter(message.parameters.size() - 1));
@@ -1354,6 +1441,24 @@ private:
             } else if (command == "ERROR" && !message.parameters.empty())
                 statusBar()->showMessage("IRC server error: " + parameter(message.parameters.size() - 1));
         }
+    }
+    void showTopic(const QString& setter, QString topic) {
+        auto formats = comic_text::parse(topic);
+        TextTranscript::Entry entry{TextTranscript::Kind::topic, setter, topic, {}, QDateTime::currentDateTime()};
+        entry.formats = std::move(formats);
+        textView->addEntry(std::move(entry));
+    }
+    bool textMode() const { return views && views->currentWidget() == textView; }
+    // View > Comic Strip / Plain Text. Both views keep receiving the room.
+    void showTextView(bool text) {
+        views->setCurrentWidget(text ? static_cast<QWidget*>(textView) : transcriptScroll);
+        if (comicViewAction) comicViewAction->setChecked(!text);
+        if (textViewAction) textViewAction->setChecked(text);
+        if (pdfAction) pdfAction->setText(text ? tr("Save transcript as PDF") : tr("Save comic as PDF"));
+        if (printAction) printAction->setText(text ? tr("Print transcript") : tr("Print comic"));
+        if (text) textView->browser()->verticalScrollBar()->setValue(textView->browser()->verticalScrollBar()->maximum());
+        else scrollTranscript();
+        input->setFocus();
     }
     void scrollTranscript() {
         if (transcriptScroll) transcriptScroll->verticalScrollBar()->setValue(transcriptScroll->verticalScrollBar()->maximum());
@@ -1508,6 +1613,12 @@ private:
     QTextEdit *input = nullptr;
     QPushButton *sendButton = nullptr;
     QScrollArea *transcriptScroll = nullptr;
+    QStackedWidget* views = nullptr;
+    TextTranscript* textView = nullptr;
+    QAction* comicViewAction = nullptr;
+    QAction* textViewAction = nullptr;
+    QAction* pdfAction = nullptr;
+    QAction* printAction = nullptr;
     QTcpSocket *socket = nullptr;
     std::shared_ptr<ArmorSession> armor;
     bool secureReady = false;

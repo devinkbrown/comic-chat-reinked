@@ -43,11 +43,18 @@ CTextView::CTextView()
 	m_pRichEdit = NULL;
 	m_bFirstTime = TRUE;	// the first time this is checked it will be the first time through
 	m_fontText = NULL;
+	m_pFindDialog = NULL;
+	m_bFindCase = FALSE;
+	m_bFindWord = FALSE;
 }
 
 CTextView::~CTextView()
 {
 	theApp.SaveToReg(TRUE /*bShort*/);
+
+	if (m_pFindDialog && ::IsWindow(m_pFindDialog->m_hWnd))
+		m_pFindDialog->DestroyWindow();	// the dialog deletes itself
+	m_pFindDialog = NULL;
 
 	m_textCore.DetachTextViewHWnd();
 	delete m_pRichEdit;
@@ -57,6 +64,8 @@ CTextView::~CTextView()
 		GetDocument()->m_view = NULL;		// gone!
 }
 
+
+static const UINT s_findReplaceMessage = ::RegisterWindowMessage(FINDMSGSTRING);
 
 BEGIN_MESSAGE_MAP(CTextView, CView)
 	//{{AFX_MSG_MAP(CTextView)
@@ -70,6 +79,13 @@ BEGIN_MESSAGE_MAP(CTextView, CView)
 	ON_COMMAND(ID_FILE_PRINT, CView::OnFilePrint)
 	ON_COMMAND(ID_FILE_PRINT_DIRECT, CView::OnFilePrint)
 	ON_COMMAND(ID_FILE_PRINT_PREVIEW, CView::OnFilePrintPreview)
+	ON_COMMAND(ID_TEXT_FIND, OnTextFind)
+	ON_COMMAND(ID_TEXT_FINDNEXT, OnTextFindNext)
+	ON_COMMAND(ID_TEXT_FINDPREV, OnTextFindPrev)
+	ON_COMMAND(ID_TEXT_TIMESTAMPS, OnTextTimestamps)
+	ON_UPDATE_COMMAND_UI(ID_TEXT_TIMESTAMPS, OnUpdateTextTimestamps)
+	ON_COMMAND(ID_TEXT_SAVE, OnTextSave)
+	ON_REGISTERED_MESSAGE(s_findReplaceMessage, OnFindReplace)
 END_MESSAGE_MAP()
 
 /////////////////////////////////////////////////////////////////////////////
@@ -151,6 +167,8 @@ void InitializeTextCore(CTextCore *tc, BOOL bResetOld = FALSE, BOOL bResetSay = 
 	tc->SetHeaderSeparate(theApp.m_flags1 & F1_HEADERSEPARATE);
 	tc->bSetInsertBlank(theApp.m_textSpacing);
 	tc->SetURLBrowser(theApp.m_bEmbedded); // isn't really a formatting property, but convenient here
+	void SetTextViewTimestamps(BOOL);
+	SetTextViewTimestamps(theApp.m_bTextTimestamps);
 	tc->SetDBCSSystem(GetMime() != NULL);
 
 	if (!theApp.m_bCfInitialized)
@@ -765,18 +783,124 @@ DWORD CALLBACK WriteRTFBuffer(DWORD_PTR dwCookie, LPBYTE pbBuff, LONG cb, LONG F
 }
 
 
-BOOL WriteRTF(CRichEditCtrl *pRichEd, const char *fileName) {
+// Writes the rich edit's contents as RTF or plain text. The rich edit
+// already produces CRLF line ends, so the file is written in binary mode.
+static BOOL WriteTranscript(CRichEditCtrl *pRichEd, const char *fileName, int nFormat) {
 	FILE *fpFileOut;
 
-	if ((fpFileOut = fopen(fileName, "w"))) {
+	if ((fpFileOut = fopen(fileName, "wb"))) {
 		EDITSTREAM es;
 		es.dwCookie = reinterpret_cast<DWORD_PTR>(fpFileOut);  // pass fpFileOut as cookie
 		es.pfnCallback = WriteRTFBuffer;
 		es.dwError = 0;
-		long nChars = pRichEd->StreamOut(SF_RTF, es);
-		fclose(fpFileOut);
-		return (es.dwError == 0);
+		pRichEd->StreamOut(nFormat, es);
+		const BOOL bWritten = !ferror(fpFileOut);
+		return (fclose(fpFileOut) == 0) && bWritten && (es.dwError == 0);
 	} else return FALSE;
+}
+
+BOOL WriteRTF(CRichEditCtrl *pRichEd, const char *fileName) {
+	return WriteTranscript(pRichEd, fileName, SF_RTF);
+}
+
+BOOL CTextView::SaveTranscript(LPCTSTR szPath, BOOL bRichText) {
+	return m_pRichEdit && WriteTranscript(m_pRichEdit, szPath, bRichText ? SF_RTF : SF_TEXT);
+}
+
+void CTextView::OnTextSave() {
+	CFileDialog dlg(FALSE, "txt", "transcript", OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY | OFN_PATHMUSTEXIST,
+					"Plain Text (*.txt)|*.txt|Rich Text (*.rtf)|*.rtf||", this);
+	if (dlg.DoModal() != IDOK)
+		return;
+	const CString path = dlg.GetPathName();
+	if (!SaveTranscript(path, dlg.GetFileExt().CompareNoCase("rtf") == 0)) {
+		CString mesg;
+		mesg.LoadString(ID_ERR_SAVE);
+		ReplaceToken(mesg, CString("%1"), path);
+		AfxMessageBox(mesg);
+	}
+}
+
+void CTextView::OnTextTimestamps() {
+	theApp.m_bTextTimestamps = !theApp.m_bTextTimestamps;
+	void SetTextViewTimestamps(BOOL);
+	SetTextViewTimestamps(theApp.m_bTextTimestamps);
+}
+
+void CTextView::OnUpdateTextTimestamps(CCmdUI* pCmdUI) {
+	pCmdUI->SetCheck(theApp.m_bTextTimestamps ? 1 : 0);
+}
+
+void CTextView::OnTextFind() {
+	if (m_pFindDialog) {
+		m_pFindDialog->SetActiveWindow();
+		return;
+	}
+	CString initial = m_strFind;
+	CHARRANGE sel;
+	m_pRichEdit->GetSel(sel);
+	if (sel.cpMax > sel.cpMin && sel.cpMax - sel.cpMin < 128) {
+		initial = m_pRichEdit->GetSelText();
+		if (initial.FindOneOf("\r\n") >= 0)
+			initial = m_strFind;
+	}
+	m_pFindDialog = new CFindReplaceDialog;	// deletes itself when closed
+	DWORD flags = FR_DOWN | (m_bFindCase ? FR_MATCHCASE : 0) | (m_bFindWord ? FR_WHOLEWORD : 0);
+	if (!m_pFindDialog->Create(TRUE, initial, NULL, flags, this))
+		m_pFindDialog = NULL;
+}
+
+void CTextView::OnTextFindNext() {
+	if (m_strFind.IsEmpty()) OnTextFind();
+	else FindInTranscript(FALSE);
+}
+
+void CTextView::OnTextFindPrev() {
+	if (m_strFind.IsEmpty()) OnTextFind();
+	else FindInTranscript(TRUE);
+}
+
+LRESULT CTextView::OnFindReplace(WPARAM, LPARAM lParam) {
+	CFindReplaceDialog *pDialog = CFindReplaceDialog::GetNotifier(lParam);
+	if (!pDialog || pDialog != m_pFindDialog)
+		return 0;
+	if (pDialog->IsTerminating()) {
+		m_pFindDialog = NULL;
+		return 0;
+	}
+	if (pDialog->FindNext()) {
+		m_strFind = pDialog->GetFindString();
+		m_bFindCase = pDialog->MatchCase();
+		m_bFindWord = pDialog->MatchWholeWord();
+		FindInTranscript(!pDialog->SearchDown());
+	}
+	return 0;
+}
+
+BOOL CTextView::FindInTranscript(BOOL bBackward) {
+	if (!m_pRichEdit || m_strFind.IsEmpty())
+		return FALSE;
+	const DWORD flags = (bBackward ? 0 : FR_DOWN) | (m_bFindCase ? FR_MATCHCASE : 0) | (m_bFindWord ? FR_WHOLEWORD : 0);
+	CHARRANGE sel;
+	m_pRichEdit->GetSel(sel);
+	FINDTEXTEX ft;
+	ft.lpstrText = (LPCTSTR) m_strFind;
+	ft.chrg.cpMin = bBackward ? sel.cpMin : sel.cpMax;
+	ft.chrg.cpMax = bBackward ? 0 : -1;
+	long found = m_pRichEdit->FindText(flags, &ft);
+	if (found < 0) {	// wrap around once
+		ft.chrg.cpMin = bBackward ? m_pRichEdit->GetTextLength() : 0;
+		ft.chrg.cpMax = bBackward ? 0 : -1;
+		found = m_pRichEdit->FindText(flags, &ft);
+	}
+	if (found < 0) {
+		MessageBeep(MB_ICONASTERISK);
+		return FALSE;
+	}
+	m_pRichEdit->HideSelection(FALSE, FALSE);
+	m_pRichEdit->SetSel(ft.chrgText);
+	m_pRichEdit->SendMessage(EM_SCROLLCARET);
+	return TRUE;
 }
 
 void CTextView::SetURLBrowser(BOOL bNewBrowser) {
@@ -815,9 +939,9 @@ CTextView::LoadContextMenu(
 CMenu& menu)
 {
 #ifdef CB32SUPPORT
-	menu.LoadMenu(theApp.m_bDoCB32 ? IDR_VIEWCONTEXT_NM : IDR_VIEWCONTEXT);
+	menu.LoadMenu(theApp.m_bDoCB32 ? IDR_VIEWCONTEXT_NM : IDR_TEXTVIEWCONTEXT);
 #else
-	menu.LoadMenu(IDR_VIEWCONTEXT);
+	menu.LoadMenu(IDR_TEXTVIEWCONTEXT);
 #endif CB32SUPPORT
 	return 0;
 }

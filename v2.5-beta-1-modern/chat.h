@@ -75,6 +75,7 @@ public:
 	BYTE			m_lfGuiPitchAndFamily;
 	INT				m_iFontHeightBalloon;
 	INT				m_textSpacing;
+	BOOL			m_bTextTimestamps;	// plain-text view shows the time of each entry
 	CHARFORMAT		m_cfArray[NFONTS];
 	BOOL			m_bCfInitialized;
 	BOOL			m_bCfHLInitialized;

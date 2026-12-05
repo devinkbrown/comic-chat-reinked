@@ -530,6 +530,10 @@ BOOL CChatApp::LoadFromReg() {
 		RegQueryValueEx (hKey, "TextSpacing", 0, NULL, (LPBYTE)&m_textSpacing, 
 						&cbData);
 
+		cbData = sizeof(m_bTextTimestamps);
+		RegQueryValueEx (hKey, "TextTimestamps", 0, NULL, (LPBYTE)&m_bTextTimestamps, 
+						&cbData);
+
 		cbData = sizeof(m_bShowArrivals);
 		RegQueryValueEx (hKey, "ShowArrivals", 0, NULL, (LPBYTE)&m_bShowArrivals, 
 						&cbData);
@@ -819,6 +823,8 @@ BOOL CChatApp::SaveToReg(BOOL bShort)
 					    sizeof(m_iHostHighlight));
 		RegSetValueEx (hKey, "TextSpacing", 0, REG_DWORD, (LPBYTE)&m_textSpacing,
 						sizeof(m_textSpacing));
+		RegSetValueEx (hKey, "TextTimestamps", 0, REG_DWORD, (LPBYTE)&m_bTextTimestamps,
+						sizeof(m_bTextTimestamps));
 		RegSetValueEx (hKey, "ShowArrivals", 0, REG_DWORD, (LPBYTE)&m_bShowArrivals,
 						sizeof(m_bShowArrivals));
 		RegSetValueEx (hKey, "AllowInvites", 0, REG_DWORD, (LPBYTE)&m_bAllowInvites,

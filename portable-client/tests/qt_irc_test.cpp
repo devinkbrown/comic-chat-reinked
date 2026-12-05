@@ -717,6 +717,49 @@ int main(int argc, char **argv) {
     const auto& link=canvas->messageAt(beforeLink).formats;
     if (link.size()!=1 || link.front().format.anchorHref()!="https://example.org/ComicCase" ||
         !link.front().format.fontItalic()) return 51;
+    {
+        // View > Plain Text: the same room, as a formatted transcript.
+        auto* text=dynamic_cast<TextTranscript*>(window.findChild<QWidget*>("textTranscript"));
+        auto* stack=window.findChild<QStackedWidget*>();
+        QAction *plain=nullptr,*comic=nullptr,*save=nullptr;
+        for (auto* a:window.findChildren<QAction*>()) {
+            if (a->text()=="Plain text") plain=a;
+            if (a->text()=="Comic strip") comic=a;
+            if (a->text()=="Save comic as PDF") save=a;
+        }
+        if (!text || !stack || !plain || !comic || !save) return 80;
+        plain->trigger();
+        if (stack->currentWidget()!=text || !plain->isChecked() || save->text()!="Save transcript as PDF") return 81;
+        peer->write(":friend!u@h TOPIC #test :\002Lighthouse\002 night\r\n:Dock!u@h JOIN #test\r\n:Dock!u@h PART #test :later\r\n");
+        if (!waitFor(app,[&]{return text->plainText().contains("Dock has left #test (later)");})) return 82;
+        text->setTimestamps(false);
+        const auto transcript=text->plainText();
+        const QStringList expected={"Now chatting in #test","old: older :-)","Buck is now known as Bolo","Zoe has quit (bye)",
+            "friend: hello from server","Guest: hello server","artist thinks: ( wondering )","* artist opens the door",
+            "friend: Read https://example.org/ComicCase.","friend set the topic: Lighthouse night","Dock has joined #test"};
+        for (const auto& line:expected) if (!transcript.contains(line)) {
+            std::cerr<<"Text view lacks: "<<line.toStdString()<<"\n"<<transcript.toStdString()<<'\n';
+            return 83;
+        }
+        if (transcript.contains("<Chr>") || transcript.indexOf("old: older")>transcript.indexOf("Bolo")) return 84;
+        bool anchored=false,bold=false;
+        for (auto block=text->document()->begin();block.isValid();block=block.next())
+            for (auto it=block.begin();!it.atEnd();++it) {
+                const auto f=it.fragment();
+                if (f.charFormat().isAnchor() && f.charFormat().anchorHref()=="https://example.org/ComicCase") anchored=true;
+                if (f.text()=="Lighthouse" && f.charFormat().fontWeight()>=QFont::Bold) bold=true;
+            }
+        if (!anchored || !bold) return 85;
+        text->setSearch("door");
+        if (text->matchCount()!=1 || !text->find(false)) return 86;
+        text->setTimestamps(true);
+        if (!QRegularExpression(R"(\[\d\d:\d\d\] friend: hello from server)").match(text->plainText()).hasMatch()) return 87;
+        const auto savedText=pdfDirectory.filePath("transcript.txt");
+        QFile written(savedText);
+        if (!text->save(savedText) || !written.open(QIODevice::ReadOnly) || !written.readAll().contains("* artist opens the door")) return 88;
+        comic->trigger();
+        if (stack->currentWidget()==text || save->text()!="Save comic as PDF") return 89;
+    }
     composer->setPlainText("Styled chat");
     auto cursor=composer->textCursor();
     cursor.setPosition(0);

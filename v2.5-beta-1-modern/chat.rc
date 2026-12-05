@@ -489,6 +489,28 @@ BEGIN
     END
 END
 
+IDR_TEXTVIEWCONTEXT MENU DISCARDABLE 
+BEGIN
+    POPUP "TextViewContext"
+    BEGIN
+        MENUITEM "&Copy\tCtrl+C",               ID_EDIT_COPY
+        MENUITEM "Select &All\tCtrl+A",         ID_EDIT_SELECTALL
+        MENUITEM SEPARATOR
+        MENUITEM "&Find...\tCtrl+Shift+F",      ID_TEXT_FIND
+        MENUITEM "Find &Next\tF3",              ID_TEXT_FINDNEXT
+        MENUITEM "Find Pre&vious\tShift+F3",    ID_TEXT_FINDPREV
+        MENUITEM SEPARATOR
+        MENUITEM "Show &Timestamps",            ID_TEXT_TIMESTAMPS
+        MENUITEM "&Save Transcript...",         ID_TEXT_SAVE
+        MENUITEM "Clear &History",              ID_CLEAR_HISTORY
+        MENUITEM SEPARATOR
+        MENUITEM "Comic Stri&p",                ID_VIEW_COMICS
+        MENUITEM "Plain Te&xt",                 ID_VIEW_TEXT
+        MENUITEM SEPARATOR
+        MENUITEM "&Room Properties...",         ID_CHANNELPROPS
+    END
+END
+
 IDR_FORMATTING MENU DISCARDABLE 
 BEGIN
     POPUP "Formatting"
@@ -578,6 +600,9 @@ END
 
 IDR_MAINFRAME ACCELERATORS PRELOAD MOVEABLE PURE 
 BEGIN
+    "F",            ID_TEXT_FIND,           VIRTKEY, SHIFT, CONTROL, NOINVERT
+    VK_F3,          ID_TEXT_FINDNEXT,       VIRTKEY, NOINVERT
+    VK_F3,          ID_TEXT_FINDPREV,       VIRTKEY, SHIFT, NOINVERT
     "0",            ID_MACRO_A0,            VIRTKEY, ALT, NOINVERT
     "1",            ID_MACRO_A1,            VIRTKEY, ALT, NOINVERT
     "2",            ID_MACRO_A2,            VIRTKEY, ALT, NOINVERT
@@ -613,6 +638,9 @@ END
 
 IDR_SRVR_INPLACE ACCELERATORS PRELOAD MOVEABLE PURE 
 BEGIN
+    "F",            ID_TEXT_FIND,           VIRTKEY, SHIFT, CONTROL, NOINVERT
+    VK_F3,          ID_TEXT_FINDNEXT,       VIRTKEY, NOINVERT
+    VK_F3,          ID_TEXT_FINDPREV,       VIRTKEY, SHIFT, NOINVERT
     "0",            ID_MACRO_A0,            VIRTKEY, ALT, NOINVERT
     "1",            ID_MACRO_A1,            VIRTKEY, ALT, NOINVERT
     "2",            ID_MACRO_A2,            VIRTKEY, ALT, NOINVERT
@@ -2100,6 +2128,11 @@ BEGIN
     ID_EDIT_COPY            "Copies the selection to the Clipboard.\nCopy"
     ID_EDIT_CUT             "Cuts the selection and puts it on the Clipboard.\nCut"
     ID_EDIT_FIND            "Finds the specified text.\nFind"
+    ID_TEXT_FIND            "Finds text in the plain-text transcript.\nFind in Transcript"
+    ID_TEXT_FINDNEXT        "Finds the next occurrence in the transcript.\nFind Next"
+    ID_TEXT_FINDPREV        "Finds the previous occurrence in the transcript.\nFind Previous"
+    ID_TEXT_TIMESTAMPS      "Shows the time before each new line of the plain-text view.\nTimestamps"
+    ID_TEXT_SAVE            "Saves the plain-text transcript as text or rich text.\nSave Transcript"
     ID_EDIT_PASTE           "Inserts the Clipboard contents at the insertion point.\nPaste"
     ID_EDIT_REPEAT          "Repeats the last action.\nRepeat"
     ID_EDIT_REPLACE         "Replaces the specific text with different text.\nReplace"

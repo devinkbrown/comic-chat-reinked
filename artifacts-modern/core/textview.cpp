@@ -939,6 +939,13 @@ BOOL TEXTVIEWCLASSNAME::bGetHighlightFormat(CHARFORMAT **ppCharFormat, SHORT nIn
 
 // Displays text "<Alias> has [joined|left] the conversation."
 // TODO: Use MembAs to display more information.
+// Reinked: when on, each new entry (a header, a line without a header, a
+// join, departure or information line) starts with the local time. Off by
+// default so other hosts of this core keep the original layout.
+static BOOL g_bTextViewTimestamps = FALSE;
+void SetTextViewTimestamps(BOOL bOn) { g_bTextViewTimestamps = bOn; }
+BOOL GetTextViewTimestamps() { return g_bTextViewTimestamps; }
+
 INT TEXTVIEWCLASSNAME::iDisplayMemberStatus(LPCTSTR szNickname, DWORD dwNameLen,
 									MSG_TYPE MsgType, MEMBER_STATUS MembAs,
 									CHARFORMAT *pCharFormat,
@@ -1187,6 +1194,8 @@ INT TEXTVIEWCLASSNAME::iDisplayMsgText(LPCTSTR szText, DWORD dwTextLen,
 	// No Indents or CRs if appending
 	if (!bAppend)
 	{
+		// A body following its header continues that entry.
+		const BOOL bNewEntry = !m_bHeader;
 		if (m_dwBuffSize)	// add a line feed if the history is not empty
 		{
 			if (m_bHeaderSeparate || !m_bHeader)
@@ -1240,6 +1249,23 @@ INT TEXTVIEWCLASSNAME::iDisplayMsgText(LPCTSTR szText, DWORD dwTextLen,
 
 		if (m_bHeaderSeparate || !m_bHeader)
 			bSetIndent(lIndent);	// Continue printing, but return an error
+
+		if (g_bTextViewTimestamps && bNewEntry)
+		{
+			SYSTEMTIME	st;
+			TCHAR		szStamp[16];
+			CHARFORMAT	cfStamp;
+			GetLocalTime(&st);
+			const int cchStamp = wsprintf(szStamp, TEXT("[%02u:%02u] "), st.wHour, st.wMinute);
+			memset(&cfStamp, 0, sizeof(cfStamp));
+			cfStamp.cbSize = sizeof(cfStamp);
+			cfStamp.dwMask = CFM_COLOR | CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_LINK;
+			cfStamp.crTextColor = RGB(128, 128, 128);
+			::SendMessage(m_hwnd, EM_SETCHARFORMAT, (WPARAM) SCF_SELECTION, (LPARAM) &m_cfFont);
+			::SendMessage(m_hwnd, EM_SETCHARFORMAT, (WPARAM) SCF_SELECTION, (LPARAM) &cfStamp);
+			::SendMessage(m_hwnd, EM_REPLACESEL, 0L, (LPARAM) szStamp);
+			m_dwBuffSize += cchStamp;
+		}
 
 		// Reset Previous Header Call Info.
 		if (m_bHeader)
