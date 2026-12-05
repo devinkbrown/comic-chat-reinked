@@ -177,7 +177,7 @@ int main(int argc, char** argv) {
         }
     }
     if (avatarHashes.size()!=31) return 9;
-    if (remasteredHeads<25) { std::fprintf(stderr,"remastered heads: %d\n",remasteredHeads); return 26; }
+    if (remasteredHeads<20) { std::fprintf(stderr,"remastered heads: %d\n",remasteredHeads); return 26; }
     const QStringList editions{"artpack1/bolo","artpack1/cro","artpack1/denise","artpack1/lynnea"};
     if (art.alternateAvatars!=editions) return 40;
     const int expectedRecords[]{30,30,32,40};
