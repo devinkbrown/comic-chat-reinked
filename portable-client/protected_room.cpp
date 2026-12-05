@@ -698,7 +698,7 @@ QByteArray ProtectedRoom::sealValidated(QByteArrayView encoded) {
     sendOnce = false;
     return group->seal(encoded);
 }
-#ifdef COMIC_CHAT_NATIVE_PAIR_BINDING
+#if defined(COMIC_CHAT_NATIVE_PAIR_BINDING) || defined(COMIC_CHAT_NATIVE_PAIR_VIEW)
 quint32 ProtectedRoom::pairMemberEpoch(const QByteArray& nick,const QByteArray& account) const {
     if (!group || !group->ready() || !lease || processingArchive || purpose!=Purpose::idle ||
         !host.canUse() || !host.required() || !host.capable() || host.directoryBusy() ||

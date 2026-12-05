@@ -183,6 +183,25 @@ void cc_review_enable_page_navigation(cc_native_review* review, cc_native_page r
                                       text.size(), page, pixels, count, &pages);
     });
 }
+int cc_review_enable_pair_view(cc_native_review *review, cc_native_pair render) {
+#ifdef COMIC_CHAT_NATIVE_PAIR_VIEW
+    if (!review || !review->group || !render)
+        return false;
+    review->group->enablePairView([review, render](const QByteArray &room, const NativeGroupWorkspace::PairSpeech &a,
+                                                   const NativeGroupWorkspace::PairSpeech &b, unsigned *pixels,
+                                                   size_t count) {
+        const cc_pair_speech first{a.avatar, a.face, a.torso, a.text.data(), size_t(a.text.size())};
+        const cc_pair_speech second{b.avatar, b.face, b.torso, b.text.data(), size_t(b.text.size())};
+        return review->send &&
+               render(review->owner, review->generation, room.constData(), &first, &second, pixels, count);
+    });
+    return true;
+#else
+    (void)review;
+    (void)render;
+    return false;
+#endif
+}
 void cc_review_group_present(cc_native_review *review, const char *room) {
     const QScopedValueRollback<int> dispatch(dispatchDepth, dispatchDepth + 1);
     if (review && review->group && room)

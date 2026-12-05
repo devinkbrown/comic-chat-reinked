@@ -43,6 +43,12 @@ CC_REVIEW_API void cc_review_enable_balloon_view(cc_native_review*, cc_native_ba
 typedef int (*cc_native_page)(void* owner, uint32_t generation, const char* room, const char* utf8,
                               size_t length, unsigned page, unsigned* pixels, size_t count, unsigned* pages);
 CC_REVIEW_API void cc_review_enable_page_navigation(cc_native_review*, cc_native_page);
+// The gated pair view draws the latest two distinct speakers into one 320x276 panel.
+struct cc_pair_speech { int avatar, face, torso; const char* text; size_t length; };
+typedef int (*cc_native_pair)(void* owner, uint32_t generation, const char* room, const struct cc_pair_speech* first,
+                              const struct cc_pair_speech* second, unsigned* pixels, size_t count);
+// Returns false unless the bridge was built with the pair view and the balloon view is enabled.
+CC_REVIEW_API int cc_review_enable_pair_view(cc_native_review*, cc_native_pair);
 CC_REVIEW_API void cc_review_group_present(cc_native_review *, const char *room);
 // Native room calls run the shared Qt call dialog on the same verified connection.
 // The host answers call_allowed and validates every call_send line before writing it.

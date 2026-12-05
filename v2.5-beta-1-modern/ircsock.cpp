@@ -1184,6 +1184,9 @@ BOOL CIrcSocket::QueueLine(const char* line) {
 #ifdef COMIC_CHAT_NATIVE_NAVIGATION_ACCEPTANCE
 #include "onyx_native/private_continuation.h"
 #endif
+#ifdef COMIC_CHAT_NATIVE_PAIR_VIEW_ACCEPTANCE
+#include "onyx_native/private_pair_panel.h"
+#endif
 #endif
 #endif
 bool CIrcSocket::CanReviewDevices() const {
@@ -1653,6 +1656,21 @@ bool CIrcSocket::FilterRoomTraffic(char*& szLine, std::string& locked) {
                     owner->GroupOperation(generation,group_state,room,nullptr,0)!=admitted) return 0;
                 return classic_private_balloon::drawContinuationPage({utf8,length},page,185,
                                                  classic_private_balloon::width/2,{pixels,count},*pages);
+            });
+#endif
+#ifdef COMIC_CHAT_NATIVE_PAIR_VIEW_ACCEPTANCE
+            cc_review_enable_pair_view(m_nativeReview,[](void* ptr,uint32_t generation,const char* room,
+                                       const cc_pair_speech* first,const cc_pair_speech* second,
+                                       unsigned* pixels,size_t count)->int {
+                auto* owner=static_cast<CIrcSocket*>(ptr);
+                constexpr int admitted=group_authenticated|group_capable|group_required;
+                if (!first || !second || !first->text || !second->text || !pixels ||
+                    owner->GroupOperation(generation,group_state,room,nullptr,0)!=admitted) return 0;
+                using classic_private_pair_panel::Speech;
+                return classic_private_pair_panel::draw(
+                    Speech{first->avatar,first->face,first->torso,{first->text,first->length}},
+                    Speech{second->avatar,second->face,second->torso,{second->text,second->length}},
+                    {reinterpret_cast<std::uint32_t*>(pixels),count});
             });
 #endif
 #endif

@@ -1,7 +1,7 @@
-// Geometry for a first, unzoomed two-speaker panel. Linked by the native fixture only.
+// Geometry for a first, unzoomed two-speaker panel, used by the pair fixture and the gated pair view.
 #pragma once
-#ifndef COMIC_CHAT_NATIVE_PAIR_TEST
-#error Private two-speaker layout is available only in the acceptance fixture.
+#if !defined(COMIC_CHAT_NATIVE_PAIR_TEST) && !defined(COMIC_CHAT_NATIVE_PAIR_VIEW)
+#error Private two-speaker layout is available only in the pair acceptance builds.
 #endif
 #include "../panel_geometry.h"
 #include "../panel_order.h"

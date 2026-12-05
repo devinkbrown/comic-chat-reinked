@@ -12,7 +12,10 @@
 #include <QVBoxLayout>
 #include <memory>
 
-#ifdef COMIC_CHAT_NATIVE_PAIR_BINDING
+#if defined(COMIC_CHAT_NATIVE_PAIR_BINDING) || defined(COMIC_CHAT_NATIVE_PAIR_VIEW)
+#define COMIC_CHAT_NATIVE_PAIR_ROWS 1
+#endif
+#ifdef COMIC_CHAT_NATIVE_PAIR_ROWS
 class PrivatePairBinding;
 struct PairSnapshot;
 #endif
@@ -31,6 +34,11 @@ class NativeGroupWorkspace {
     void enableBalloonView(BalloonRenderer);
     using PageRenderer = std::function<bool(const QByteArray &, std::string_view, unsigned, unsigned *, size_t, unsigned &)>;
     void enablePages(PageRenderer renderer) { drawPage = std::move(renderer); }
+#ifdef COMIC_CHAT_NATIVE_PAIR_VIEW
+    struct PairSpeech { int avatar, face, torso; QByteArrayView text; };
+    using PairRenderer = std::function<bool(const QByteArray &, const PairSpeech &, const PairSpeech &, unsigned *, size_t)>;
+    void enablePairView(PairRenderer);
+#endif
 #ifdef COMIC_CHAT_NATIVE_PAIR_BINDING
     bool snapshotPair(QByteArrayView selected,QByteArrayView revision,PairSnapshot& out) const;
 #endif
@@ -47,8 +55,13 @@ class NativeGroupWorkspace {
     DeviceReviewDialog &devices;
     Dispatch dispatch;
     std::unique_ptr<ProtectedRoom> room;
-#ifdef COMIC_CHAT_NATIVE_PAIR_BINDING
+#ifdef COMIC_CHAT_NATIVE_PAIR_ROWS
     PrivatePairBinding* pairBinding=nullptr;
+#endif
+#ifdef COMIC_CHAT_NATIVE_PAIR_VIEW
+    PairRenderer drawPair;
+    QWidget *pairPanel = nullptr;
+    void refreshPair();
 #endif
     QByteArray target, requestedRoom, server;
     bool required = false;

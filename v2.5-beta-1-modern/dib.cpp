@@ -8,6 +8,8 @@
 
 #include "stdafx.h"
 #include "dib.h"
+#include "asset_limits.h"
+#include <cstdlib>
 
 #ifdef _DEBUG
 #undef THIS_FILE
@@ -885,131 +887,27 @@ BOOL CDIB::Save(LPCSTR pszFileName)
 }
 
 
+// Expand RLE bits into bottom-up BI_RGB rows. The loaders validated the header
+// and set biSizeImage to the stored byte count; every access stays in bounds.
+static void ExpandRle(BITMAPINFO* pBMI, BYTE*& pBits, bool nibbles) {
+	BITMAPINFOHEADER* pBI = &pBMI->bmiHeader;
+	int colors;
+	std::uint64_t decoded;
+	if (!classic_asset::dibLayout(*pBI, colors, decoded) || !decoded) return;
+	BYTE* newBits = (BYTE*) calloc(1, (size_t) decoded);
+	if (!newBits) return;
+	const size_t stride = (size_t) (decoded / (std::uint64_t) pBI->biHeight);
+	classic_asset::decodeRle(pBits, pBI->biSizeImage, nibbles, pBI->biWidth, pBI->biHeight, stride, newBits);
+	free(pBits);
+	pBits = newBits;
+	pBI->biCompression = BI_RGB;
+	pBI->biSizeImage = (DWORD) decoded;
+}
 void CDIB::Convert8ToNonRLE() {
-	BITMAPINFOHEADER* pBI = (BITMAPINFOHEADER*) m_pBMI;
-	if (pBI->biCompression != BI_RLE8) return;
-	BYTE *bptr = m_pBits;
-	BYTE *end = m_pBits + pBI->biSizeImage;
-	int scanLength = (GetWidth() + 3) & ~3;  // scanlength must be on 4 byte boundary
-	int scanHeight = GetHeight();
-	int newSize = scanLength * scanHeight;
-	BYTE *newBits = (BYTE *) malloc (newSize);
-	BYTE *myImg = newBits;
-	BYTE *myEnd = newBits + newSize;
-	int ln = 0;	
-
-	while (bptr < end) {
-		BYTE thisVal = *bptr++;
-		if (thisVal > 0) {
-//			TRACE("Got %d of %d\n", thisVal, *bptr);
-			while (thisVal--) 
-				*myImg++ = *bptr;
-			bptr++;
-		} else {
-			thisVal = *bptr++;
-			if (thisVal >= 3) {
-				while (thisVal--)
-					*myImg++ = *bptr++;
-				if (reinterpret_cast<UINT_PTR>(bptr) & 1) bptr++;	// must end on word boundary
-			} else if (thisVal == 0) {
-				myImg = reinterpret_cast<BYTE*>((reinterpret_cast<UINT_PTR>(myImg) + 3) & ~UINT_PTR(3));  // force to start of next word
-//				TRACE("New Line %d\n", ++ln);
-			} else if (thisVal == 2) {		// advance delta, filling interim w/ zeros
-				int x = *bptr++;
-				int y = *bptr++;
-				int skip = x + y*scanLength - 1;
-				while (skip--) *myImg++ = (BYTE)255;
-			} else if (thisVal == 1) {
-//				ASSERT(myImg == myEnd);     // Got the whole thing?
-				break;
-			}
-		}
-	}
-	free(m_pBits);
-	m_pBits = newBits;
-	pBI->biCompression = BI_RGB;
-	pBI->biSizeImage = newSize;
+	if (m_pBMI && m_pBits && m_pBMI->bmiHeader.biCompression == BI_RLE8) ExpandRle(m_pBMI, m_pBits, false);
 }
-
-void MyWrite(BYTE* & myImg, BYTE* & bptr, BOOL &highRead, BOOL &highWrite, BOOL advance)
-{
-	USHORT val;
-	if (highRead)
-		val = *bptr >> 4;
-	else {
-		val = *bptr & 0x0f;
-		if (advance) bptr++;
-	}
-	if (highWrite)
-		*myImg = (val << 4);
-	else {
-		 *myImg++ |= val;
-	}
-	highRead = !highRead;
-	highWrite = !highWrite;
-}
-
-
 void CDIB::Convert4ToNonRLE() {
-	BITMAPINFOHEADER* pBI = (BITMAPINFOHEADER*) m_pBMI;
-	if (pBI->biCompression != BI_RLE4) return;
-	BYTE *bptr = m_pBits;
-	BYTE *end = m_pBits + pBI->biSizeImage;
-	int scanLength = GetWidth() / 2;
-	if (GetWidth() & 0x1) scanLength++;
-	scanLength = (scanLength + 3) & ~3;  // scanlength must be on 4 byte boundary
-	int scanHeight = GetHeight();
-	int newSize = scanLength * scanHeight;
-	BYTE *newBits = (BYTE *) malloc (newSize);
-	BYTE *myImg = newBits;
-	BYTE *myEnd = newBits + newSize;
-	int ln = 0;
-	int highRead = TRUE, highWrite = TRUE;	
-
-	while (bptr < end) {
-		BYTE thisVal = *bptr++;
-		if (thisVal > 0) {
-//			TRACE("Got %d of %d\n", thisVal, *bptr);
-			while (thisVal--) {			// do a run
-				// *myImg++ = *bptr;
-				MyWrite(myImg, bptr, highRead, highWrite, FALSE);
-				if (!thisVal--) break;
-				MyWrite(myImg, bptr, highRead, highWrite, FALSE);
-			}
-			bptr++;
-			highRead = TRUE;
-		} else {
-			thisVal = *bptr++;
-			if (thisVal >= 3) {			// do absolute
-				while (thisVal--) {
-					MyWrite(myImg, bptr, highRead, highWrite, TRUE);
-					if (!thisVal--) break;
-					MyWrite(myImg, bptr, highRead, highWrite, TRUE);
-					// *myImg++ = *bptr++;
-				}
-				if (reinterpret_cast<UINT_PTR>(bptr) & 1) bptr++;	// must end on word boundary
-				highRead = TRUE;
-			} else if (thisVal == 0) {
-				if (!highWrite) myImg++;     // halfwritten bytes are still written
-				myImg = reinterpret_cast<BYTE*>((reinterpret_cast<UINT_PTR>(myImg) + 3) & ~UINT_PTR(3));  // force to start on next 4 byte boundary
-				highWrite = TRUE;
-//				TRACE("New Line %d\n", ++ln);
-			} else if (thisVal == 2) {		// advance delta, filling interim w/ zeros
-				ASSERT(0); // can't handle images w/ skips yet
-				int x = *bptr++;
-				int y = *bptr++;
-				int skip = x + y*scanLength - 1;
-				while (skip--) *myImg++ = (BYTE)255;
-			} else if (thisVal == 1) {
-//				ASSERT(myImg == myEnd);     // Got the whole thing?
-				break;
-			}
-		}
-	}
-	free(m_pBits);
-	m_pBits = newBits;
-	pBI->biCompression = BI_RGB;
-	pBI->biSizeImage = newSize;
+	if (m_pBMI && m_pBits && m_pBMI->bmiHeader.biCompression == BI_RLE4) ExpandRle(m_pBMI, m_pBits, true);
 }
 
 void CDIB::ConvertToNonRLE() {

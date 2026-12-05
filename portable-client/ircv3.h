@@ -190,4 +190,41 @@ private:
     std::string channel_key(std::string_view name) const;
 };
 
+// Connection state for the selected room, independent of any widget:
+// registration, the client's own nickname, the joined channel and its members.
+// Names compare with the casemapping the registration server advertised.
+// Only live traffic belongs here; history replay must not be applied.
+class Session {
+public:
+    struct Change {
+        enum class Kind { none, registered, joined, members, member_joined, member_left, left, renamed, quit };
+        Kind kind = Kind::none;
+        std::string who;        // the acting nickname, as the server sent it
+        std::string name;       // the new nickname for renamed
+        bool self = false;      // the change concerns this client
+        bool changed = false;   // joined: a different room; member_left/renamed/quit: a listed member
+        std::vector<std::string> members;
+    };
+    // Starts a new connection (or ends one) with the requested nickname.
+    void reset(std::string nick);
+    Change receive(const Message& message);
+    bool registered() const { return registered_; }
+    bool joined() const { return !channel_.empty(); }
+    const std::string& nick() const { return nick_; }
+    const std::string& channel() const { return channel_; }
+    const std::string& server() const { return server_; }
+    const std::string& casemapping() const { return casemapping_; }
+    bool same(std::string_view a, std::string_view b) const;
+    bool member(std::string_view nick) const { return members_.contains(fold(nick)); }
+    std::vector<std::string> members() const;
+    static constexpr std::size_t max_members = 4096;
+
+private:
+    std::string fold(std::string_view name) const;
+    bool add(std::string_view nick);
+    std::string nick_, channel_, server_, casemapping_ = "rfc1459";
+    bool registered_ = false;
+    std::map<std::string, std::string, std::less<>> members_;  // folded -> displayed
+};
+
 } // namespace ircv3

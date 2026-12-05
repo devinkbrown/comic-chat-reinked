@@ -18,6 +18,10 @@ try {
     ($linkArgs + $libs) | ForEach-Object { '"' + $_ + '"' } | Set-Content -LiteralPath $response -Encoding ascii
     & link "@$response"
     if ($LASTEXITCODE) { throw 'Could not link the avatar test' }
+    & $probe --hostile $run.FullName
+    if ($LASTEXITCODE) { throw 'Decoder rejection tests failed' }
+    & $probe --corpus ComicArt artpack1
+    if ($LASTEXITCODE) { throw 'Shipped art no longer loads' }
     & $probe --balloon-dpi
     if ($LASTEXITCODE) { throw 'Balloon width regression failed' }
     & python ..\scripts\test_remaster_comic_art.py --native-probe $probe

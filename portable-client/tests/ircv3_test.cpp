@@ -392,4 +392,48 @@ int main() {
     for (int i = 0; i < 64; ++i)
         CHECK(bounded.receive(ircv3::parse("BATCH +b" + std::to_string(i) + " vendor/type").value()).kind == Kind::consumed);
     CHECK(bounded.receive(ircv3::parse("BATCH +overflow vendor/type").value()).kind == Kind::invalid);
+    // Portable session transitions, independent of the Qt window.
+    {
+        using Kind = ircv3::Session::Change::Kind;
+        ircv3::Session session;
+        auto feed = [&](std::string_view wire) { return session.receive(ircv3::parse(wire).value()); };
+        session.reset("Me[1]");
+        CHECK(feed(":x!y@z JOIN #early").kind == Kind::none && !session.joined());
+        CHECK(feed(":irc.test 001 Me[1] :Welcome").kind == Kind::registered && session.registered());
+        CHECK(feed(":irc.test 001 Other :Again").kind == Kind::none && session.nick() == "Me[1]");
+        CHECK(feed(":spoof 005 Me[1] CASEMAPPING=ascii :are supported").kind == Kind::none);
+        CHECK(session.casemapping() == "rfc1459" && session.same("me{1}", "ME[1]") && session.same("a^", "A~"));
+        auto joined = feed(":me{1}!u@h JOIN #Room[A]");
+        CHECK(joined.kind == Kind::joined && joined.self && joined.changed && session.channel() == "#Room[A]");
+        CHECK(feed(":me[1]!u@h JOIN #room{a}").kind == Kind::joined && !feed(":me[1]!u@h JOIN #room{a}").changed);
+        CHECK(feed(":irc.test 353 Me[1] = #ROOM[A] :@Alice +bob!b@h ~Carol[x] me[1]").kind == Kind::members);
+        CHECK(session.member("alice") && session.member("BOB") && session.member("carol{x}") && session.members().size() == 4);
+        CHECK(feed(":irc.test 353 Me[1] = #other :Mallory").kind == Kind::none && !session.member("mallory"));
+        auto arrival = feed(":Dave!d@h JOIN #room[a]");
+        CHECK(arrival.kind == Kind::member_joined && arrival.who == "Dave" && session.member("dave"));
+        CHECK(feed(":Eve!e@h JOIN #elsewhere").kind == Kind::none && !session.member("eve"));
+        auto renamed = feed(":Alice!a@h NICK :Alicia");
+        CHECK(renamed.kind == Kind::renamed && renamed.changed && !session.member("alice") && session.member("ALICIA"));
+        auto self = feed(":ME[1]!u@h NICK Me2");
+        CHECK(self.self && session.nick() == "Me2" && session.member("me2") && !session.member("me[1]"));
+        auto quit = feed(":bob!b@h QUIT :bye");
+        CHECK(quit.kind == Kind::quit && quit.changed && !session.member("bob"));
+        CHECK(!feed(":stranger!s@h QUIT :bye").changed);
+        auto part = feed(":Dave!d@h PART #ROOM[A] :later");
+        CHECK(part.kind == Kind::member_left && part.changed && !part.self && session.joined());
+        CHECK(feed(":op!o@h KICK #room[a]").kind == Kind::none);
+        auto kicked = feed(":op!o@h KICK #room{a} me2 :out");
+        CHECK(kicked.kind == Kind::left && kicked.self && !session.joined() && session.members().empty());
+        CHECK(feed(":carol!c@h PART #room[a]").kind == Kind::none);
+        // A reconnect starts from a clean state and adopts the server's casemapping.
+        session.reset("Me");
+        CHECK(!session.registered() && !session.joined() && session.casemapping() == "rfc1459");
+        feed(":irc.test 001 Me :Welcome");
+        feed(":irc.test 005 Me CASEMAPPING=ascii :are supported");
+        CHECK(session.casemapping() == "ascii" && !session.same("a[", "A{") && session.same("ROOM", "room"));
+        feed(":Me!u@h JOIN #r");
+        feed(":irc.test 353 Me = #r :x[1] X{1}");
+        CHECK(session.members().size() == 3);
+        CHECK(feed(":irc.test 353 Me = #r :bad,name *star #chan").members.empty());
+    }
 }

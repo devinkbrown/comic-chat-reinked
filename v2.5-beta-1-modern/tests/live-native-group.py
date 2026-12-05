@@ -232,6 +232,19 @@ def check_bound_pair(owner,guest,boundary,retired):
             if re.fullmatch("[0-9a-f]{32}",value) and value!=previous: return value
             time.sleep(.03)
         raise RuntimeError("No new authenticated two-speaker revision")
+    view="--native-pair-view" in sys.argv
+    def shown(window,token):
+        # The product two-speaker panel must match an independent render of the ticket's pair.
+        if not view: return
+        expected=window.ask("PAIRREF "+token)
+        assert re.fullmatch("[0-9]+",expected),expected
+        deadline=time.monotonic()+12
+        while time.monotonic()<deadline:
+            if window.ask("PAIRHASH g nativePrivatePair")==expected: return
+            time.sleep(.03)
+        raise RuntimeError("Two-speaker panel does not match the authenticated pair")
+    def hidden(window):
+        if view: window.wait("NOPAIR g nativePrivatePair","OK")
     first="(#G000E000M1) HI"
     second="(#G100E100M1) YES"
     for window in (owner,guest): window.send_wire("# Appears as Bolo")
@@ -241,12 +254,14 @@ def check_bound_pair(owner,guest,boundary,retired):
     guest.send_wire(second)
     a,b=ticket(owner),ticket(guest)
     owner.ok("PAIRROUTE "+a);guest.ok("PAIRROUTE "+b)
+    shown(owner,a);shown(guest,b)
     owner.ok("PAIRSCOPES "+a)
     assert owner.ask("PAIRROUTE "+b)=="NO" and guest.ask("PAIRROUTE "+a)=="NO"
     owner.send_wire(first)
     a2,b2=ticket(owner,a),ticket(guest,b)
     assert owner.ask("PAIRROUTE "+a)=="NO" and guest.ask("PAIRROUTE "+b)=="NO"
     owner.ok("PAIRROUTE "+a2);guest.ok("PAIRROUTE "+b2)
+    shown(owner,a2);shown(guest,b2)
     # A tagged copy is ineligible even when otherwise cryptographically valid.
     guest.ok("TAGNEXT label");owner.send_wire(first);guest.wait("TAGGED","OK")
     guest.ok("PAIRROUTE "+b2)
@@ -261,17 +276,20 @@ def check_bound_pair(owner,guest,boundary,retired):
     owner.send_wire("(#G000E000M1) snow \u96ea")
     guest.wait("PAIRTICKET","NO")
     assert guest.ask("PAIRROUTE "+b2)=="NO"
+    hidden(guest)
     owner.send_wire("# Appears as missing")
     owner.send_wire(first)
     assert guest.ask("PAIRTICKET")=="NO"
     owner.send_wire("# Appears as Bolo");owner.send_wire(first)
     a,b=ticket(owner),ticket(guest)
     owner.ok("PAIRROUTE "+a);guest.ok("PAIRROUTE "+b)
+    shown(owner,a);shown(guest,b)
     if boundary=="downgrade":
         owner.ok("ROOMOFF")
         for window,token in ((owner,a),(guest,b)):
             window.wait("ROOMOPEN","OK")
             assert window.ask("PAIRROUTE "+token)=="NO"
+            hidden(window)
     elif boundary=="disconnect":
         guest.ok("DROPVIEW")
         assert guest.ask("PAIRROUTE "+b)=="NO"
@@ -279,6 +297,7 @@ def check_bound_pair(owner,guest,boundary,retired):
         guest.ok("LEAVE")
         owner.wait("PAIRTICKET","NO")
         assert owner.ask("PAIRROUTE "+a)=="NO"
+        hidden(owner)
     elif boundary=="retire":
         guest.retire();retired.add(guest.account)
         assert guest.ask("PAIRROUTE "+b)=="NO"
@@ -299,7 +318,8 @@ def check_bound_pair(owner,guest,boundary,retired):
         else:
             owner.ok("SECURITY "+boundary)
         assert owner.ask("PAIRROUTE "+a)=="NO"
-    print("Authenticated pair revision, identical replacement, replay, original joint body/speech pixels and "+boundary+" checks passed.",flush=True)
+        hidden(owner)
+    print("Authenticated pair revision, identical replacement, replay, original joint body/speech pixels"+(", product two-speaker panel" if view else "")+" and "+boundary+" checks passed.",flush=True)
 
 def run_call(daemon,exe):
     """Room calls in the original client: permission, device lists, signaling and teardown."""
@@ -554,7 +574,7 @@ num_shards=1
 
 if __name__=="__main__":
     poses = "--native-poses" in sys.argv[1:]
-    args=[Path(a).resolve() for a in sys.argv[1:] if a not in ("--native-call","--native-call-only","--native-poses","--native-balloons","--native-viewport","--native-continuation","--native-navigation","--native-latin-pages","--native-pair","--native-pair-binding")]
+    args=[Path(a).resolve() for a in sys.argv[1:] if a not in ("--native-call","--native-call-only","--native-poses","--native-balloons","--native-viewport","--native-continuation","--native-navigation","--native-latin-pages","--native-pair","--native-pair-binding","--native-pair-view")]
     scenarios=["retire","queue",("CAP","LOGOUT"),("ACCOUNT","OWNER"),("NICK","LOGOUT")]
     if poses: scenarios.insert(0,"downgrade")
     if "--native-viewport" in sys.argv: scenarios.insert(1,"disconnect")

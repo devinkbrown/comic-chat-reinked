@@ -201,6 +201,16 @@ regression test are described in [DPI awareness](../docs/dpi-awareness.md).
   the modern debug CRT.
 - **Default comic balloon font** bumped from 9pt to 12pt for readability on large
   high-DPI panels (`IDS_DFLT_COMICSPNTSIZE`).
+- **Hardened artwork decoding** ([`asset_limits.h`](asset_limits.h)) — the AVB,
+  BGB and BMP readers check dimensions, planes, bit depth, compression, palette
+  counts, bitmap offsets and the decoded size (64 MiB at most) before they
+  allocate or call GDI. A compressed block must be present in the file before it
+  is read, and its inflated size must match. The RLE4 and RLE8 expanders are
+  bounds-checked. `tests\avb-render.cpp --hostile` feeds 27 crafted files and
+  blocks to the decoders, and `--corpus` loads every shipped character, backdrop
+  and pose (44 files, 745 poses). `tests\test-avatar-art.ps1` runs both.
+- **Art downloads accept only `http://` and `https://` URLs**, so a character or
+  backdrop reference cannot make WinINet open a local file or another scheme.
 
 ## Signing in to an IRC or Onyx account
 
@@ -340,3 +350,18 @@ checkpoint. It exercises encrypted operator backups, message exchange, device
 retirement and revocation during a blocked socket write. This prototype covers
 live protected text. Private comic rendering, history retrieval, backup import
 and protected media remain outstanding in the original client.
+
+### Two-speaker panel (acceptance build)
+
+With `-TestNativePairView` (which implies `-TestNativePairBinding`), the
+protected room's Conversation tab shows the latest two distinct speakers in one
+320 × 276 establishing shot above the transcript. The original layout places
+both installed characters, and the original Woodring balloons route their
+speech. The panel draws only an authenticated two-speaker revision. It is inert
+and uncopyable, and it is cleared on downgrade, disconnect, part, device
+retirement and loss of capability or ownership. The fixture checks that the
+product panel matches, pixel for pixel, the joint frame the independent
+archived-renderer comparison verified. It also checks that a repeated draw holds
+no further GDI objects. The nmake switch is `NATIVE_PAIR_VIEW_ACCEPTANCE=1`; the
+bridge needs the CMake option `COMIC_CHAT_NATIVE_PAIR_VIEW=ON`. Standard builds
+do not include the panel.

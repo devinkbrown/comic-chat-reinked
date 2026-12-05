@@ -144,12 +144,24 @@ NAV_CPP=/D COMIC_CHAT_NATIVE_NAVIGATION_ACCEPTANCE
 NAV_OBJ="$(INTDIR)\private_continuation.obj"
 !ENDIF
 
+!IF "$(NATIVE_PAIR_VIEW_ACCEPTANCE)" == "1"
+!IF "$(NATIVE_VIEWPORT_ACCEPTANCE)" != "1"
+!ERROR The private two-speaker view requires the protected viewport acceptance build.
+!ENDIF
+PAIR_CPP=/D COMIC_CHAT_NATIVE_PAIR_VIEW_ACCEPTANCE /D COMIC_CHAT_NATIVE_PAIR_VIEW
+PAIR_OBJ="$(INTDIR)\private_pair_panel.obj"
+!ENDIF
+
 !IF "$(NATIVE_LATIN_PAGE_ACCEPTANCE)" == "1"
 !IF "$(NATIVE_NAVIGATION_ACCEPTANCE)" != "1"
 !ERROR Extended speech pages require the gated native page navigation build.
 !ENDIF
 NATIVE_VARIANT=latinpages
 LATIN_CPP=/D COMIC_CHAT_NATIVE_LATIN_PAGES
+!ENDIF
+
+!IF "$(NATIVE_PAIR_VIEW_ACCEPTANCE)" == "1"
+NATIVE_VARIANT=$(NATIVE_VARIANT)-pair
 !ENDIF
 
 ARTINC=..\artifacts\inc
@@ -159,7 +171,7 @@ ZLIB_LIB=zlib.lib
 # /Zi is kept in both configs so Release is still debuggable (it emits a PDB but
 # does not disable optimization). The MFC/CRT static libraries are selected
 # automatically by the _DEBUG/NDEBUG define + /MT[d].
-CPP_PROJ=/std:c++latest /nologo $(CPP_CFG) $(REVIEW_CPP) $(GROUP_CPP) $(POSE_CPP) $(VIEW_CPP) $(NAV_CPP) $(LATIN_CPP) /W3 /GX /Zi /Zc:forScope- /Zc:strictStrings- /D "WIN32" /D "_WINDOWS" /D "_MBCS" $(CPP_ARCH) \
+CPP_PROJ=/std:c++latest /nologo $(CPP_CFG) $(REVIEW_CPP) $(GROUP_CPP) $(POSE_CPP) $(VIEW_CPP) $(NAV_CPP) $(LATIN_CPP) $(PAIR_CPP) /W3 /GX /Zi /Zc:forScope- /Zc:strictStrings- /D "WIN32" /D "_WINDOWS" /D "_MBCS" $(CPP_ARCH) \
  /I "." /I "$(ARTINC)" /Fo"$(INTDIR)\\" /Fd"$(INTDIR)\\" /c
 
 C_PROJ=/nologo $(CPP_CFG) /W3 /GX /Zi /Zc:forScope- /Zc:strictStrings- /D "WIN32" /D "_WINDOWS" /D "_MBCS" \
@@ -177,7 +189,7 @@ LINK32_FLAGS=/nologo /subsystem:windows $(APP_MANIFEST) /FORCE:MULTIPLE /increme
  $(ARMORTLS_SYSTEM_LIBS) \
  /out:"$(OUTDIR)\CChat.exe"
 
-OBJS= $(VIEW_OBJ) $(NAV_OBJ) \
+OBJS= $(VIEW_OBJ) $(NAV_OBJ) $(PAIR_OBJ) \
 	"$(INTDIR)\stdafx.obj" \
 	"$(INTDIR)\dlylddll.obj" \
 	"$(INTDIR)\actions.obj" \
@@ -277,7 +289,7 @@ ALL : "$(OUTDIR)\CChat.exe"
 NATIVE_VARIANT_STAMP=$(INTDIR)\native-$(NATIVE_VARIANT).stamp
 "$(NATIVE_VARIANT_STAMP)" :
 	if not exist "$(INTDIR)" mkdir "$(INTDIR)"
-	for %v in (base device protected poses viewport navigation latinpages) do @if exist "$(INTDIR)\native-%v.stamp" del "$(INTDIR)\native-%v.stamp"
+	for %v in (base device protected poses viewport navigation latinpages viewport-pair navigation-pair latinpages-pair) do @if exist "$(INTDIR)\native-%v.stamp" del "$(INTDIR)\native-%v.stamp"
 	@echo $(NATIVE_VARIANT)>"$(NATIVE_VARIANT_STAMP)"
 
 "$(INTDIR)\bodycam.obj" : onyx_native\private_pose.inc onyx_native\private_pose.h avatar.h
@@ -285,6 +297,12 @@ NATIVE_VARIANT_STAMP=$(INTDIR)\native-$(NATIVE_VARIANT).stamp
 !IF "$(NATIVE_VIEWPORT_ACCEPTANCE)" == "1"
 "$(INTDIR)\private_balloon.obj" : onyx_native\private_balloon.cpp onyx_native\private_balloon.h onyx_native\private_label.h balloon.h
 	$(CPP) $(CPP_PROJ) onyx_native\private_balloon.cpp
+!ENDIF
+
+!IF "$(NATIVE_PAIR_VIEW_ACCEPTANCE)" == "1"
+"$(INTDIR)\private_pair_panel.obj" : onyx_native\private_pair_panel.cpp onyx_native\private_pair_panel.h onyx_native\private_pair.h onyx_native\private_pose.h balloon.h panel_geometry.h panel_order.h
+	$(CPP) $(CPP_PROJ) onyx_native\private_pair_panel.cpp
+"$(INTDIR)\ircsock.obj" : onyx_native\private_pair_panel.h
 !ENDIF
 
 !IF "$(NATIVE_NAVIGATION_ACCEPTANCE)" == "1"
@@ -312,6 +330,7 @@ icchat_i.c icchat.h : base\icchat.idl
 "$(INTDIR)\format.obj" : classic_format.h
 "$(INTDIR)\avatar.obj" : pose_selector.h avatar.h
 "$(INTDIR)\avbfile.obj" : avatar.h
+"$(INTDIR)\avbfile.obj" "$(INTDIR)\dib.obj" : asset_limits.h
 "$(INTDIR)\textpose.obj" : textpose_rules.h
 "$(INTDIR)\pageview.obj" : panel_geometry.h
 "$(INTDIR)\fonts.obj" : panel_geometry.h

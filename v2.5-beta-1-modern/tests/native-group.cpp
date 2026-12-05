@@ -19,10 +19,16 @@ bool checkPrivateBalloon(CWnd&,std::string_view);
 #ifdef COMIC_CHAT_NATIVE_PAIR_TEST
 bool checkPrivatePair(CWnd&);
 #endif
+#ifdef COMIC_CHAT_NATIVE_PAIR_VIEW_ACCEPTANCE
+#include "../onyx_native/private_pair_panel.h"
+#endif
 #ifdef COMIC_CHAT_NATIVE_PAIR_BINDING
 #include "pair-snapshot.h"
 #include <functional>
 bool routeBoundPair(const PairSnapshot&,const std::function<bool()>&,const std::function<bool()>&);
+#ifdef COMIC_CHAT_NATIVE_PAIR_VIEW_ACCEPTANCE
+extern long pairViewRetainedHandles;
+#endif
 #endif
 #ifdef COMIC_CHAT_NATIVE_CONTINUATION_TEST
 #include "../onyx_native/private_continuation.h"
@@ -377,6 +383,25 @@ int main(int argc, char **argv) {
                     reply(revision.size()==32 && ln.empty() && c.rejectsOtherWorkspace(owner,revision) ? "OK" : "NO");
                     continue;
                 }
+#ifdef COMIC_CHAT_NATIVE_PAIR_VIEW_ACCEPTANCE
+                if (op=="PAIRREF") {
+                    // Independently render the authenticated pair for the panel comparison.
+                    PairSnapshot snap{};
+                    struct Wipe { PairSnapshot& s; ~Wipe(){SecureZeroMemory(&s,sizeof(s));} } wipe{snap};
+                    const auto token=word();
+                    if (token.size()!=32 || !ln.empty() || !c.pairSnapshot(token,snap)) { reply("NO"); continue; }
+                    std::vector<std::uint32_t> pixels(size_t(classic_private_pair_panel::width)*classic_private_pair_panel::height);
+                    using classic_private_pair_panel::Speech;
+                    const auto& a=snap.speech[0]; const auto& b=snap.speech[1];
+                    const bool drawn=classic_private_pair_panel::draw(Speech{a.avatar,a.face,a.torso,a.text.data()},
+                                                                       Speech{b.avatar,b.face,b.torso,b.text.data()},pixels);
+                    unsigned h=2166136261u;
+                    for (auto color : pixels) h=(h^(color&0xffffffu))*16777619u;
+                    SecureZeroMemory(pixels.data(),pixels.size()*sizeof(pixels[0]));
+                    reply(drawn ? std::to_string(h) : "NO");
+                    continue;
+                }
+#endif
                 if (op=="PAIRTICKET" || op=="PAIRROUTE" || op=="PAIRREVOKE") {
                     PairSnapshot snap{};
                     struct Wipe { PairSnapshot& s; ~Wipe(){SecureZeroMemory(&s,sizeof(s));} } wipe{snap};
@@ -411,10 +436,18 @@ int main(int argc, char **argv) {
                         publicHandles=long(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS))-long(before);
                         return clean;
                     };
+#ifdef COMIC_CHAT_NATIVE_PAIR_VIEW_ACCEPTANCE
+                    pairViewRetainedHandles=0;
+#endif
                     const bool rendered=registered && routeBoundPair(snap,current,projection);
+#ifdef COMIC_CHAT_NATIVE_PAIR_VIEW_ACCEPTANCE
+                    const long pairRetained=pairViewRetainedHandles<=1 ? pairViewRetainedHandles : 0;
+#else
+                    const long pairRetained=0;
+#endif
                     const bool expected=revoke ? withdrawn && !rendered && !current() : rendered;
                     const bool ok=expected &&
-                                  long(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS))<=long(handles)+publicHandles &&
+                                  long(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS))<=long(handles)+publicHandles+pairRetained &&
                                   GetClipboardSequenceNumber()==clipboard;
                     reply(ok ? "OK" : "NO");
                     continue;
@@ -603,7 +636,7 @@ int main(int argc, char **argv) {
                     char out[8192]{};
                     const auto who = which == "d" ? "onyxDeviceReview" : which == "c" ? "roomCall" : "protectedRoom";
                     const bool ok = group_ui(who, op.c_str(), id.c_str(), val.c_str(), out, sizeof(out));
-                    reply(ok ? ((op == "TEXT" || op=="POSEHASH") ? std::string(out) : "OK") : "NO");
+                    reply(ok ? ((op == "TEXT" || op=="POSEHASH" || op=="PAIRHASH") ? std::string(out) : "OK") : "NO");
                 }
             }
         }

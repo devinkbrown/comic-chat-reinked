@@ -585,6 +585,7 @@ private:
         if (serverName.isEmpty() || nickName.isEmpty()) { statusBar()->showMessage("Server and nickname are required"); return; }
         if (!pendingChannel.isEmpty() && !pendingChannel.startsWith('#') && !pendingChannel.startsWith('&')) pendingChannel.prepend('#');
         useTls = tls->isChecked(); registered = false; joined = false;
+        session.reset(nickName.toStdString());
         authMechanism = auth->currentData().toString().toStdString();
         eraseBytes(authSecret);
         authAccount = account->text().trimmed().toUtf8();
@@ -632,6 +633,7 @@ private:
                 authTimer.stop();
                 eraseBytes(authSecret);
                 registered = joined = false; currentChannel.clear(); setComposerEnabled(false); roomPolicy.reset();
+                session.reset(nickName.toStdString());
                 latestRoomTime = pendingReadTime = QDateTime{};
                 authenticatedDeviceReview=false; deviceReview->reset();
                 groupQueued=false;if(protectedRoom)protectedRoom->reset();clearPrivateTranscript();clearProtectedDraft();
@@ -1190,10 +1192,16 @@ private:
                 if (socket->state() == QAbstractSocket::UnconnectedState) return;
                 continue;
             }
+            // Membership and naming transitions come from the portable session;
+            // this window only renders them.
+            using SessionKind = ircv3::Session::Change::Kind;
+            const auto change = session.receive(message);
+            const auto who = QString::fromStdString(change.who);
             if (command == "PING") {
                 if (!message.parameters.empty()) sendRaw("PONG :" + parameter(message.parameters.size() - 1));
             } else if (command == "001" && !registered) {
                 registered = true;
+                if (change.kind == SessionKind::registered) nickName = QString::fromStdString(session.nick());
                 registrationServer = message.prefix;
                 authenticatedDeviceReview = capabilities.auth()==Auth::authenticated && secureReady &&
                     !registrationServer.empty() && registrationServer.find_first_of("!@ ")==std::string::npos;
@@ -1290,11 +1298,9 @@ private:
                     scrollTranscript();
                 }
             } else if (command == "JOIN") {
-                if (message.parameters.empty()) continue;
-                const QString who = QString::fromUtf8(message.prefix.data(), qsizetype(message.prefix.size())).section('!', 0, 0);
-                const QString channel = parameter(0);
-                if (who.compare(nickName, Qt::CaseInsensitive) == 0) {
-                    const bool changed = !joined || currentChannel.compare(channel, Qt::CaseInsensitive) != 0;
+                if (change.kind == SessionKind::joined) {
+                    const QString channel = QString::fromStdString(session.channel());
+                    const bool changed = change.changed;
                     currentChannel = channel; joined = true;
                     statusBar()->showMessage("Joined " + currentChannel + " on " + serverName);
                     if (changed) {
@@ -1312,28 +1318,21 @@ private:
                         updateHistoryAction();
                     }
                     updateComposerReadiness();
-                } else if (joined && channel.compare(currentChannel, Qt::CaseInsensitive) == 0) {
+                } else if (change.kind == SessionKind::member_joined) {
                     canvas->joinUser(who);
-                    canvas->addMessage(who, "joined " + channel);
+                    canvas->addMessage(who, "joined " + currentChannel);
                     scrollTranscript();
                 }
-            } else if (command=="353" && joined && message.parameters.size()>=4 &&
-                       parameter(2).compare(currentChannel,Qt::CaseInsensitive)==0) {
-                for (auto member:parameter(3).split(' ',Qt::SkipEmptyParts)) {
-                    while (!member.isEmpty() && QStringLiteral("~&@%+").contains(member.front())) member.remove(0,1);
-                    canvas->joinUser(member.section('!',0,0));
-                }
-            } else if (command=="NICK" && !message.parameters.empty()) {
-                const auto oldName=QString::fromStdString(message.prefix).section('!',0,0);
-                canvas->renameUser(oldName,parameter(0));
-                if (oldName.compare(nickName,Qt::CaseInsensitive)==0) { retireCall(); nickName=parameter(0); }
-            } else if (command=="QUIT") {
-                canvas->forgetUser(QString::fromStdString(message.prefix).section('!',0,0));
-            } else if ((command == "PART" || command == "KICK") && joined &&
-                       parameter(0).compare(currentChannel, Qt::CaseInsensitive) == 0) {
-                const QString who = command == "KICK" ? parameter(1) : QString::fromStdString(message.prefix).section('!', 0, 0);
+            } else if (command=="353") {
+                for (const auto& member : change.members) canvas->joinUser(QString::fromStdString(member));
+            } else if (command=="NICK" && change.kind == SessionKind::renamed) {
+                canvas->renameUser(who,QString::fromStdString(change.name));
+                if (change.self) { retireCall(); nickName=QString::fromStdString(session.nick()); }
+            } else if (command=="QUIT" && change.kind == SessionKind::quit) {
+                if (change.changed) canvas->forgetUser(who);
+            } else if (change.kind == SessionKind::member_left || change.kind == SessionKind::left) {
                 canvas->forgetUser(who);
-                if (who.compare(nickName, Qt::CaseInsensitive) == 0) {
+                if (change.kind == SessionKind::left) {
                     retireCall();
                     joined = false;
                     currentChannel.clear();
@@ -1519,6 +1518,7 @@ private:
     ircv3::Capabilities capabilities;
     ircv3::LineBuffer framer;
     ircv3::ChannelHistory history;
+    ircv3::Session session;
     RedactionCache redactionCache;
     QByteArray redactionAccount;
     std::string redactionServer;

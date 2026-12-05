@@ -49,6 +49,12 @@ The `comic_chat_ircv3` library provides the following protocol components.
   that reject CAP or send a welcome without negotiating.
 - A CRLF stream framer and a regression executable covering parsing and
   capability-state transitions in Debug and Release builds.
+- `ircv3::Session`, the connection state machine for registration, the
+  client's own nickname, the joined room and its members. It follows JOIN, NAMES,
+  PART, KICK, NICK and QUIT, and compares names with the CASEMAPPING the
+  registration server advertises. The Qt window renders its changes instead of
+  tracking membership itself. A reconnect resets it, and history replay never
+  reaches it.
 
 On Linux and FreeBSD, `comic_chat_transport` exposes nonblocking IPv4 and IPv6
 TCP sockets, an event-loop descriptor, partial reads and writes, and optional

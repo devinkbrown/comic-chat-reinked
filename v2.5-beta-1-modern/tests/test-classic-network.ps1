@@ -15,6 +15,7 @@ param(
     [switch]$TestNativeLatinPages,
     [switch]$TestNativePair,
     [switch]$TestNativePairBinding,
+    [switch]$TestNativePairView,
     [switch]$TestNativeCall,
     [switch]$TestNativeCallOnly,
     [string]$OnyxServer,
@@ -23,6 +24,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if ($LargeDcc -and $TestName -ne 'dcc-loopback') { throw 'LargeDcc requires the dcc-loopback fixture.' }
+if ($TestNativePairView) { $TestNativePairBinding=$true }
 if ($TestNativePairBinding) { $TestNativePair=$true }
 if ($TestNativePair) { $TestNativeLatinPages=$true }
 if ($TestNativeLatinPages) { $TestNativeNavigation=$true }
@@ -63,6 +65,7 @@ try {
     if ($TestNativeLatinPages) { $makeArgs += 'NATIVE_LATIN_PAGE_ACCEPTANCE=1' }
     if ($TestNativeNavigation) { $makeArgs += 'NATIVE_NAVIGATION_ACCEPTANCE=1' }
     if ($TestNativeViewport) { $makeArgs += 'NATIVE_VIEWPORT_ACCEPTANCE=1' }
+    if ($TestNativePairView) { $makeArgs += 'NATIVE_PAIR_VIEW_ACCEPTANCE=1' }
     if ($ReviewLibrary) { $makeArgs += "ONYX_REVIEW_LIB=$ReviewLibrary" }
     if ($ArmorLibrary) { $makeArgs += @("ARMORTLS_LIB=$ArmorLibrary", 'ARMORTLS_DEP=') }
     if ($ZlibLibrary) { $makeArgs += "ZLIB_LIB=$ZlibLibrary" }
@@ -86,6 +89,7 @@ try {
     $defines = @()
     if ($TestNativePair) { $defines += '/DCOMIC_CHAT_NATIVE_PAIR_TEST' }
     if ($TestNativePairBinding) { $defines += '/DCOMIC_CHAT_NATIVE_PAIR_BINDING' }
+    if ($TestNativePairView) { $defines += '/DCOMIC_CHAT_NATIVE_PAIR_VIEW_ACCEPTANCE' }
     if ($TestNativeLatinPages) { $defines += '/DCOMIC_CHAT_NATIVE_LATIN_PAGES' }
     if ($TestNativeContinuation) { $defines += '/DCOMIC_CHAT_NATIVE_CONTINUATION_TEST' }
     if ($TestNativeBalloons) { $defines += '/DCOMIC_CHAT_NATIVE_BALLOON_TEST' }
@@ -143,6 +147,7 @@ try {
         if ($TestNativeLatinPages) { $poseFlags += '--native-latin-pages' }
         if ($TestNativePair) { $poseFlags += '--native-pair' }
         if ($TestNativePairBinding) { $poseFlags += '--native-pair-binding' }
+        if ($TestNativePairView) { $poseFlags += '--native-pair-view' }
         if ($TestNativeNavigation) { $poseFlags += '--native-navigation' }
         if ($TestNativeContinuation) { $poseFlags += '--native-continuation' }
         if ($TestNativeViewport) { $poseFlags += '--native-viewport' }

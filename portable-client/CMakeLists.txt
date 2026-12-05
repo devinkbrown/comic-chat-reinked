@@ -67,6 +67,10 @@ if(COMIC_CHAT_BUILD_QT_APP)
                     ../v2.5-beta-1-modern/onyx_native/group_workspace.cpp protected_room.cpp)
                 target_compile_definitions(classic_onyx_review PRIVATE CC_NATIVE_REVIEW_BUILD)
                 target_link_libraries(classic_onyx_review PRIVATE comic_chat_armor comic_chat_ircv3 Qt6::Widgets)
+                option(COMIC_CHAT_NATIVE_PAIR_VIEW "Build the gated two-speaker private view into the original client's bridge" OFF)
+                if(COMIC_CHAT_NATIVE_PAIR_VIEW)
+                    target_compile_definitions(classic_onyx_review PRIVATE COMIC_CHAT_NATIVE_PAIR_VIEW)
+                endif()
                 if(BUILD_TESTING)
                     add_library(classic_review_widget_test SHARED EXCLUDE_FROM_ALL
                         ../v2.5-beta-1-modern/tests/native-review-widgets.cpp

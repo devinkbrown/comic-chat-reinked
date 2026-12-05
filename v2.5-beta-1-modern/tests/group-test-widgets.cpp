@@ -29,6 +29,13 @@ extern "C" __declspec(dllexport) int group_ui(const char *which, const char *ope
         return 1;
     }
     if (op == "OLDGONE") return priorButton.isNull();
+    if (op == "NOPAIR") {
+        for (auto *top : QApplication::topLevelWidgets())
+            for (auto *panel : top->findChildren<QWidget *>("nativePrivatePair"))
+                if (panel->isVisible())
+                    return 0;
+        return 1;
+    }
     if (op == "NOVIEW") {
         for (auto *top : QApplication::topLevelWidgets())
             for (auto *cell : top->findChildren<QWidget *>("nativePrivatePose"))
@@ -123,6 +130,31 @@ extern "C" __declspec(dllexport) int group_ui(const char *which, const char *ope
         }
         editor->deselect();
         return !editor->text().isEmpty() && seq == GetClipboardSequenceNumber();
+    }
+    if (op == "PAIRHASH") {
+        // The two-speaker panel: a fixed, inert, uncopyable 320x276 raster.
+        if (!item->isVisible() || item->size() != QSize(320, 276) ||
+            !item->testAttribute(Qt::WA_TransparentForMouseEvents) || item->focusPolicy() != Qt::NoFocus ||
+            item->contextMenuPolicy() != Qt::NoContextMenu || item->acceptDrops())
+            return 0;
+        const auto seq = GetClipboardSequenceNumber();
+        QKeyEvent copy(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
+        QApplication::sendEvent(item, &copy);
+        if (seq != GetClipboardSequenceNumber())
+            return 0;
+        QImage image(item->size(), QImage::Format_RGB32);
+        struct Wipe { QImage &image; ~Wipe(){ SecureZeroMemory(image.bits(),image.sizeInBytes()); } } wipe{image};
+        image.fill(Qt::white);
+        item->render(&image);
+        quint32 h = 2166136261u;
+        const auto *colors = reinterpret_cast<const QRgb *>(image.constBits());
+        for (qsizetype i = 0; i < image.sizeInBytes() / 4; ++i)
+            h = (h ^ (colors[i] & 0xffffffu)) * 16777619u;
+        const auto text = QByteArray::number(h);
+        if (unsigned(text.size()) >= capacity)
+            return 0;
+        memcpy(result, text.constData(), size_t(text.size()) + 1);
+        return 1;
     }
     if (op == "POSEHASH" || op == "POSEBYTES" || op == "VIEWBYTES") {
         auto *table = qobject_cast<QTableWidget *>(item);

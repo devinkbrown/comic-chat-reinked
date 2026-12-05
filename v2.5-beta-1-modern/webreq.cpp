@@ -633,6 +633,11 @@ CInternetRequestor::ThreadInfo* pThreadInfo)
 		else
 			dwFlags = INTERNET_FLAG_KEEP_CONNECTION | INTERNET_FLAG_NO_CACHE_WRITE |
 							INTERNET_FLAG_NO_UI | INTERNET_FLAG_NO_COOKIES;
+		// Only web URLs reach WinINet; file:, ftp: and other schemes are refused.
+		if (_strnicmp (pRequest->GetURL (), "http://", 7) != 0 &&
+				_strnicmp (pRequest->GetURL (), "https://", 8) != 0) {
+			goto $RequestError;
+		}
 		pThreadInfo->hFile = InternetOpenUrl (m_hInternet, pRequest->GetURL (), 
 					"Accept: */*", -1L, dwFlags, 0);
 		if (pThreadInfo->hFile == NULL) {

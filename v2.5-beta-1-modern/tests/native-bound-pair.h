@@ -1,8 +1,16 @@
 // Only linked by -TestNativePairBinding. Fit two short ASCII speeches on a
 // private memory DC using the original panel's joint routing calls.
 #include "pair-snapshot.h"
+#ifdef COMIC_CHAT_NATIVE_PAIR_VIEW_ACCEPTANCE
+#include "../onyx_native/private_pair_panel.h"
+#include <span>
+#endif
 #include <functional>
 #include <memory>
+#ifdef COMIC_CHAT_NATIVE_PAIR_VIEW_ACCEPTANCE
+// GDI objects the first product draw left behind, once a repeat draw proved it holds no more.
+long pairViewRetainedHandles=0;
+#endif
 BOOL GetInterveningBBox(CBalloon*[],int,RECT&,RECT&);
 void AdjustRouteRgns(CBalloon*[],int);
 
@@ -151,6 +159,29 @@ bool routeBoundPair(const PairSnapshot& snapshot,const std::function<bool()>& cu
         ~WipeFrame(){ SecureZeroMemory(frame.data(),sizeof(frame)); }
     } wipeFrame{*joint};
     memcpy(joint->data(),bits,sizeof(Frame));
+#ifdef COMIC_CHAT_NATIVE_PAIR_VIEW_ACCEPTANCE
+    {
+        // The product pair view must reproduce this verified joint frame exactly.
+        std::unique_ptr<Frame> product(new(std::nothrow) Frame);
+        if (!product) return false;
+        struct WipeProduct { Frame& frame; ~WipeProduct(){ SecureZeroMemory(frame.data(),sizeof(frame)); } } wipeProduct{*product};
+        using classic_private_pair_panel::Speech;
+        const auto& a=snapshot.speech[0]; const auto& b=snapshot.speech[1];
+        const auto first=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
+        if (!classic_private_pair_panel::draw(Speech{2,a.face,a.torso,a.text.data()},Speech{2,b.face,b.torso,b.text.data()},
+                                              std::span<std::uint32_t>(product->data(),product->size())))
+            return false;
+        for (size_t i=0;i<product->size();++i)
+            if ((((*product)[i])^((*joint)[i]))&0xffffffu) return false;
+        // A repeated draw must not hold any further GDI object.
+        const auto settled=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
+        if (!classic_private_pair_panel::draw(Speech{2,a.face,a.torso,a.text.data()},Speech{2,b.face,b.torso,b.text.data()},
+                                              std::span<std::uint32_t>(product->data(),product->size())) ||
+            GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)!=settled)
+            return false;
+        pairViewRetainedHandles=long(settled)-long(first);
+    }
+#endif
 
     // Reconstruct each side with a fresh original body and explicit DrawBody
     // bounds. The independent archived-layout comparator above checks the slot

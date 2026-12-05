@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
-#ifndef COMIC_CHAT_NATIVE_PAIR_BINDING
-#error Private pair bindings are restricted to the dedicated fixture bridge.
+#if !defined(COMIC_CHAT_NATIVE_PAIR_BINDING) && !defined(COMIC_CHAT_NATIVE_PAIR_VIEW)
+#error Private pair bindings are restricted to the pair fixture and the gated pair view.
 #endif
+#include <functional>
 #include "../tests/pair-snapshot.h"
 #include <QCryptographicHash>
 #include <QPointer>
@@ -22,15 +23,21 @@ class PrivatePairBinding final : public QObject {
     ProtectedRoom& room;
     QList<Row> rows;
     QByteArray ticket;
+    // Reports every revision change, including invalidation, after the state settles.
+    void settle(const QByteArray& before) { if (before!=ticket && changed) changed(); }
 public:
+    std::function<void()> changed;
+    const QByteArray& revision() const { return ticket; }
     explicit PrivatePairBinding(ProtectedRoom& owner) : QObject(&owner), room(owner) {
         setObjectName("nativePairFixture");
     }
     void bindModel(QAbstractItemModel* model) {
         const auto affected=[this](const QModelIndex& parent,int first,int last) {
+            const auto before=ticket;
             if (rows.removeIf([&](const Row& row) {
                 return row.body.parent()==parent && row.body.row()>=first && row.body.row()<=last;
             })) ticket.clear();
+            settle(before);
         };
         // A revision describes the whole participant row, including sender,
         // body, pose and every role. An edit followed by restoration is an edit.
@@ -45,17 +52,21 @@ public:
         connect(model,&QAbstractItemModel::layoutAboutToBeChanged,this,[this]{ clear(); });
         connect(model,&QAbstractItemModel::modelAboutToBeReset,this,[this]{ clear(); });
     }
-    void clear() { rows.clear(); ticket.clear(); }
+    void clear() { const auto before=ticket; rows.clear(); ticket.clear(); settle(before); }
     void replace(const QByteArray& account) {
+        const auto before=ticket;
         if (rows.removeIf([&](const Row& row){return row.account==account;})) ticket.clear();
-        else if (rows.size()==2) clear();
+        else if (rows.size()==2) { rows.clear(); ticket.clear(); }
+        settle(before);
     }
     void record(QByteArray account,QByteArray nick,QByteArrayView clear,QModelIndex body,QWidget* pose,int avatar,int face,int torso) {
         const auto epoch=room.pairMemberEpoch(nick,account);
         if (!epoch || !body.isValid() || !pose) return;
         replace(account);
         rows.append({std::move(account),std::move(nick),QCryptographicHash::hash(clear,QCryptographicHash::Sha256),body,pose,epoch,avatar,face,torso});
+        const auto before=ticket;
         if (rows.size()==2) ticket=QUuid::createUuid().toRfc4122().toHex();
+        settle(before);
     }
     bool snapshot(QByteArrayView expected,const QTableWidget& transcript,PairSnapshot& out) const {
         if (rows.size()!=2 || ticket.size()!=32 || !room.isVisible() ||

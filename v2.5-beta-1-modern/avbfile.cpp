@@ -2,6 +2,7 @@
 #include "bbox.h"
 #include "chat.h"		// for theApp
 #include "dib.h"
+#include "asset_limits.h"
 //#include "chatprot.h"	// for AVBMPPATH
 #include "vector2d.h"  // only for PI
 #include "pe.h"
@@ -72,9 +73,19 @@ UINT * pcbData)
 		return TRUE;
 	}
 	
-	// Sanity check for bad files.
-	if (sizes.dwUncompressedSize > MAX_COMPRESSBUFFERSIZE || sizes.dwCompressedSize > MAX_COMPRESSBUFFERSIZE) {
+	// Sanity check for bad files. The compressed block must be present in the
+	// stream before either buffer is allocated.
+	if (sizes.dwUncompressedSize > classic_asset::maxPixelBytes || sizes.dwCompressedSize == 0 ||
+			sizes.dwCompressedSize > classic_asset::maxPixelBytes) {
 		TRACE("Too big a buffer to read - returning failure");
+		return FALSE;
+	}
+	{
+		const long start = GetPosition ();
+		if (start < 0 || !SetPosition (0, SEEK_END)) return FALSE;
+		const long end = GetPosition ();
+		if (end < start || (DWORD)(end - start) < sizes.dwCompressedSize || !SetPosition (start, SEEK_SET))
+			return FALSE;
 	}
 
 	// Allocate both buffers.
@@ -355,7 +366,7 @@ CAvatarStream * pStream)
         BmpInfoHdr.biHeight = (int) BmpCoreHdr.bcHeight;
         BmpInfoHdr.biPlanes = BmpCoreHdr.bcPlanes;
         BmpInfoHdr.biBitCount = BmpCoreHdr.bcBitCount;
-        BmpInfoHdr.biCompression = BI_RLE4;
+        BmpInfoHdr.biCompression = BI_RGB;
         BmpInfoHdr.biSizeImage = 0;
         BmpInfoHdr.biXPelsPerMeter = 0;
         BmpInfoHdr.biYPelsPerMeter = 0;
@@ -376,6 +387,13 @@ CAvatarStream * pStream)
     // and then read in the color table from the file.
     int iColors;
     int iColorTableSize;
+    DWORD dwStoredBits;
+    if (!classic_asset::fileBits(BmpFileHdr, BmpInfoHdr, bIsPM != FALSE, iColors, dwStoredBits)) {
+        TRACE("Bitmap header out of range");
+        goto $abort;
+    }
+    // RLE decoding reads only the stored bytes.
+    if (BmpInfoHdr.biCompression != BI_RGB) BmpInfoHdr.biSizeImage = dwStoredBits;
     iColors = NumDIBColorEntries ((LPBITMAPINFO) &BmpInfoHdr);
     iColorTableSize = iColors * sizeof(RGBQUAD);
     int iBitsSize;
@@ -846,7 +864,8 @@ CAvatarStream * pStream)
 	UINT cbBitmapData;
 
 	// Allocate room for a BITMAPINFO with enough color entries.
-	lpbmi = (LPBITMAPINFO)malloc (dwHeaderSize + pal.m_nColorCount * sizeof(RGBQUAD));
+	// Room for every entry GDI may read for the header, and for the whole palette.
+	lpbmi = (LPBITMAPINFO)calloc (1, dwHeaderSize + max(pal.m_nColorCount, 256) * sizeof(RGBQUAD));
 	if (lpbmi == NULL) {
 		TRACE("Failed to allocate BITMAPINFO structure");
 		goto $abort;
@@ -861,9 +880,12 @@ CAvatarStream * pStream)
 	}
 
 	// Do some sanity checking to make sure the bitmap hasn't been hacked.
-	if (lpbmi->bmiHeader.biBitCount == 0) {
+	int nColors;
+	std::uint64_t cbDecoded;
+	if (!classic_asset::dibLayout (lpbmi->bmiHeader, nColors, cbDecoded) ||
+			lpbmi->bmiHeader.biCompression != BI_RGB || lpbmi->bmiHeader.biHeight < 0) {
 		TRACE("Invalid image, returning failure");
-		return FALSE;
+		goto $abort;
 	}
 
 	// Copy the palette's color table into the info structure.
@@ -883,7 +905,7 @@ CAvatarStream * pStream)
 
 	// Do things match?
 
-	if (cbBitmapData != (UINT)(DIBStorageWidth (lpbmi->bmiHeader.biWidth, lpbmi->bmiHeader.biBitCount) * lpbmi->bmiHeader.biHeight))
+	if (cbBitmapData != cbDecoded)
 	{
 		TRACE("Image size mismatch");
 		goto $abort;
@@ -1239,7 +1261,7 @@ BOOL			bOldTag,	// The old tag has more padding bytes.
 long &			nResourcesAdjustment)
 {
 	AVBINT16 nCount;
-	if (!pStream->Read16 (&nCount)) {
+	if (!pStream->Read16 (&nCount) || nCount < 0 || nCount > 4096) {
 		return FALSE;
 	}
 
@@ -1343,7 +1365,7 @@ BOOL			bOldTag,	// The old tag has more padding bytes.
 long &			nResourcesAdjustment)
 {
 	AVBINT16 nCount;
-	if (!pStream->Read16 (&nCount)) {
+	if (!pStream->Read16 (&nCount) || nCount < 0 || nCount > 4096) {
 		return FALSE;
 	}
 
@@ -1417,7 +1439,7 @@ BOOL			bOldTag,	// The old tag has more padding bytes.
 long &			nResourcesAdjustment)
 {
 	AVBINT16 nCount;
-	if (!pStream->Read16 (&nCount)) {
+	if (!pStream->Read16 (&nCount) || nCount < 0 || nCount > 4096) {
 		return FALSE;
 	}
 

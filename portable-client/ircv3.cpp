@@ -945,4 +945,158 @@ HistoryResult ChannelHistory::receive(const Message& message, bool onyx_bouncer)
     return {HistoryResult::Kind::live};
 }
 
+namespace {
+std::string_view nick_of(std::string_view prefix) {
+    return prefix.substr(0, prefix.find_first_of("!@"));
+}
+bool valid_nick(std::string_view nick) {
+    return !nick.empty() && nick.size() <= 64 && nick.find_first_of(" ,*?!@\r\n\0", 0, 9) == std::string_view::npos &&
+           nick.front() != '#' && nick.front() != '&' && nick.front() != ':';
+}
+} // namespace
+
+void Session::reset(std::string nick) {
+    nick_ = std::move(nick);
+    channel_.clear();
+    server_.clear();
+    casemapping_ = "rfc1459";
+    registered_ = false;
+    members_.clear();
+}
+
+std::string Session::fold(std::string_view name) const {
+    std::string result(name);
+    for (char& c : result) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        else if (casemapping_ != "ascii") {
+            if (c == '[') c = '{';
+            else if (c == ']') c = '}';
+            else if (c == '\\') c = '|';
+            else if (c == '^' && casemapping_ == "rfc1459") c = '~';
+        }
+    }
+    return result;
+}
+
+bool Session::same(std::string_view a, std::string_view b) const {
+    return a.size() == b.size() && fold(a) == fold(b);
+}
+
+bool Session::add(std::string_view nick) {
+    if (!valid_nick(nick) || (members_.size() >= max_members && !member(nick))) return false;
+    members_.insert_or_assign(fold(nick), std::string(nick));
+    return true;
+}
+
+std::vector<std::string> Session::members() const {
+    std::vector<std::string> result;
+    result.reserve(members_.size());
+    for (const auto& [key, shown] : members_) result.push_back(shown);
+    return result;
+}
+
+Session::Change Session::receive(const Message& message) {
+    using Kind = Change::Kind;
+    Change change;
+    std::string command = message.command;
+    for (char& c : command) if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+    const auto& p = message.parameters;
+    if (command == "001") {
+        if (registered_ || p.empty() || !valid_nick(p[0])) return change;
+        registered_ = true;
+        nick_ = p[0];
+        server_ = message.prefix;
+        change.kind = Kind::registered;
+        change.self = true;
+        change.who = nick_;
+        return change;
+    }
+    if (!registered_) return change;
+    if (command == "005") {
+        // Only the registration server's own ISUPPORT may change how names
+        // compare. Members already listed are refolded under the new rule.
+        if (message.prefix != server_ || message.tags.contains("batch")) return change;
+        for (std::size_t i = 1; i + 1 < p.size(); ++i) {
+            const std::string_view option = p[i];
+            if (!option.starts_with("CASEMAPPING=")) continue;
+            const auto value = option.substr(12);
+            if (value != "ascii" && value != "rfc1459" && value != "strict-rfc1459") continue;
+            casemapping_ = std::string(value);
+            std::map<std::string, std::string, std::less<>> refolded;
+            for (auto& [key, shown] : members_) refolded.insert_or_assign(fold(shown), std::move(shown));
+            members_ = std::move(refolded);
+        }
+        return change;
+    }
+    const std::string who(nick_of(message.prefix));
+    if (command == "JOIN" && !p.empty()) {
+        const auto& room = p[0];
+        if (room.empty() || (room[0] != '#' && room[0] != '&')) return change;
+        change.who = who;
+        if (same(who, nick_)) {
+            change.kind = Kind::joined;
+            change.self = true;
+            change.changed = !joined() || !same(room, channel_);
+            channel_ = room;
+            if (change.changed) members_.clear();
+            add(nick_);
+        } else if (joined() && same(room, channel_) && add(who)) {
+            change.kind = Kind::member_joined;
+            change.changed = true;
+        }
+        return change;
+    }
+    if (command == "353" && joined() && p.size() >= 4 && same(p[2], channel_)) {
+        change.kind = Kind::members;
+        std::string_view list = p[3];
+        while (!list.empty()) {
+            const auto space = list.find(' ');
+            auto entry = list.substr(0, space);
+            list = space == std::string_view::npos ? std::string_view{} : list.substr(space + 1);
+            while (!entry.empty() && std::string_view("~&@%+").find(entry.front()) != std::string_view::npos)
+                entry.remove_prefix(1);
+            entry = nick_of(entry);
+            if (add(entry)) change.members.emplace_back(entry);
+        }
+        return change;
+    }
+    if ((command == "PART" || command == "KICK") && joined() && !p.empty() && same(p[0], channel_)) {
+        if (command == "KICK" && p.size() < 2) return change;
+        change.who = command == "KICK" ? p[1] : who;
+        change.self = same(change.who, nick_);
+        if (change.self) {
+            change.kind = Kind::left;
+            change.changed = true;
+            channel_.clear();
+            members_.clear();
+        } else {
+            change.kind = Kind::member_left;
+            change.changed = members_.erase(fold(change.who)) != 0;
+        }
+        return change;
+    }
+    if (command == "NICK" && !p.empty() && valid_nick(p[0])) {
+        change.kind = Kind::renamed;
+        change.who = who;
+        change.name = p[0];
+        change.self = same(who, nick_);
+        if (change.self) nick_ = p[0];
+        const auto existing = members_.find(fold(who));
+        if (existing != members_.end()) {
+            members_.erase(existing);
+            members_.insert_or_assign(fold(p[0]), p[0]);
+            change.changed = true;
+        }
+        return change;
+    }
+    if (command == "QUIT" && !who.empty()) {
+        change.kind = Kind::quit;
+        change.who = who;
+        change.self = same(who, nick_);
+        change.changed = members_.erase(fold(who)) != 0;
+        return change;
+    }
+    return change;
+}
+
 } // namespace ircv3

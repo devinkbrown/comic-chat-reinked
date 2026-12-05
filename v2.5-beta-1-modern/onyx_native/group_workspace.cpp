@@ -2,7 +2,10 @@
 #include "group_workspace.h"
 #include "private_pose.h"
 #include "private_balloon.h"
-#ifdef COMIC_CHAT_NATIVE_PAIR_BINDING
+#ifdef COMIC_CHAT_NATIVE_PAIR_VIEW
+#include "private_pair_panel.h"
+#endif
+#ifdef COMIC_CHAT_NATIVE_PAIR_ROWS
 #include "private_pair_binding.h"
 #endif
 #include <array>
@@ -40,6 +43,50 @@ struct BalloonRaster {
             words[i] = 0;
     }
 };
+#ifdef COMIC_CHAT_NATIVE_PAIR_VIEW
+// The latest two distinct speakers, drawn together by the original renderer.
+struct PairRaster {
+    std::array<unsigned, classic_private_pair_panel::width * classic_private_pair_panel::height> pixels{};
+    void wipe() {
+        volatile unsigned *words = pixels.data();
+        for (size_t i = 0; i < pixels.size(); ++i)
+            words[i] = 0;
+    }
+    ~PairRaster() { wipe(); }
+};
+class PrivatePairPanel final : public QWidget {
+  public:
+    explicit PrivatePairPanel(QWidget *parent) : QWidget(parent), raster(new PairRaster) {
+        setObjectName("nativePrivatePair");
+        setFixedSize(classic_private_pair_panel::width, classic_private_pair_panel::height);
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setContextMenuPolicy(Qt::NoContextMenu);
+        setFocusPolicy(Qt::NoFocus);
+        setAccessibleName(QObject::tr("Latest two speakers"));
+        hide();
+    }
+    unsigned *pixels() { return raster->pixels.data(); }
+    size_t count() const { return raster->pixels.size(); }
+    void forget() {
+        raster->wipe();
+        setAccessibleDescription({});
+        hide();
+        update();
+    }
+
+  protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        constexpr int width = classic_private_pair_panel::width, height = classic_private_pair_panel::height;
+        const QImage surface(reinterpret_cast<const uchar *>(raster->pixels.data()), width, height,
+                             width * int(sizeof(unsigned)), QImage::Format_RGB32);
+        painter.drawImage(0, 0, surface);
+    }
+
+  private:
+    std::unique_ptr<PairRaster> raster;
+};
+#endif
 class PrivateDraft final : public QLineEdit {
   public:
     using QLineEdit::QLineEdit;
@@ -137,8 +184,11 @@ NativeGroupWorkspace::NativeGroupWorkspace(DeviceReviewDialog &d, const onyx::Va
     host.clearHistorical = [] {};
     host.showHistorical = [](const ircv3::Message &, QByteArray &) {};
     room = std::make_unique<ProtectedRoom>(nullptr, std::move(host), backups);
-#ifdef COMIC_CHAT_NATIVE_PAIR_BINDING
+#ifdef COMIC_CHAT_NATIVE_PAIR_ROWS
     pairBinding=new PrivatePairBinding(*room);
+#endif
+#ifdef COMIC_CHAT_NATIVE_PAIR_VIEW
+    pairBinding->changed = [this] { refreshPair(); };
 #endif
     // Original Windows history import is not wired to this view.
     for (const char *id : {"groupHistory", "groupBrowseBackup", "groupPreviewBackup", "groupOpenBackup",
@@ -156,7 +206,7 @@ NativeGroupWorkspace::NativeGroupWorkspace(DeviceReviewDialog &d, const onyx::Va
     transcript->horizontalHeader()->setStretchLastSection(true);
     transcript->verticalHeader()->hide();
     transcript->setEditTriggers(QAbstractItemView::NoEditTriggers);
-#ifdef COMIC_CHAT_NATIVE_PAIR_BINDING
+#ifdef COMIC_CHAT_NATIVE_PAIR_ROWS
     pairBinding->bindModel(transcript->model());
 #endif
     transcript->setSelectionMode(QAbstractItemView::NoSelection);
@@ -240,6 +290,54 @@ void NativeGroupWorkspace::enableBalloonView(BalloonRenderer renderer) {
     static_cast<PrivateDraft *>(draft)->restrictCopy = true;
     draft->setContextMenuPolicy(Qt::NoContextMenu);
 }
+#ifdef COMIC_CHAT_NATIVE_PAIR_VIEW
+void NativeGroupWorkspace::enablePairView(PairRenderer renderer) {
+    // The pair panel sits above the transcript in the balloon view's conversation tab.
+    if (drawPair || !drawBalloon || !renderer || !transcript->parentWidget())
+        return;
+    auto *chat = qobject_cast<QVBoxLayout *>(transcript->parentWidget()->layout());
+    if (!chat)
+        return;
+    drawPair = std::move(renderer);
+    pairPanel = new PrivatePairPanel(transcript->parentWidget());
+    chat->insertWidget(0, pairPanel, 0, Qt::AlignHCenter);
+}
+void NativeGroupWorkspace::refreshPair() {
+    if (!pairPanel)
+        return;
+    auto *panel = static_cast<PrivatePairPanel *>(pairPanel);
+    PairSnapshot snapshot{};
+    struct Wipe {
+        PairSnapshot &s;
+        ~Wipe() {
+            auto *bytes = reinterpret_cast<volatile unsigned char *>(&s);
+            for (size_t i = 0; i < sizeof(s); ++i)
+                bytes[i] = 0;
+        }
+    } wipe{snapshot};
+    // The binding rechecks the room epoch, both members, both rows and the
+    // digest of each decrypted speech before releasing them.
+    const auto revision = pairBinding->revision();
+    bool drawn = !revision.isEmpty() && room->isVisible() && pairBinding->snapshot(revision, *transcript, snapshot);
+    if (drawn) {
+        PairSpeech first{snapshot.speech[0].avatar, snapshot.speech[0].face, snapshot.speech[0].torso,
+                         QByteArrayView(snapshot.speech[0].text.data())};
+        PairSpeech second{snapshot.speech[1].avatar, snapshot.speech[1].face, snapshot.speech[1].torso,
+                          QByteArrayView(snapshot.speech[1].text.data())};
+        drawn = drawPair(target, first, second, panel->pixels(), panel->count());
+    }
+    if (!drawn) {
+        panel->forget();
+        return;
+    }
+    panel->show();
+    panel->update();
+    if (QAccessible::isActive()) {
+        QAccessibleEvent event(panel, QAccessible::NameChanged);
+        QAccessible::updateAccessibility(&event);
+    }
+}
+#endif
 void NativeGroupWorkspace::endNavigation() {
     ++messageRevision;
     pageIndex = 0;
@@ -347,7 +445,7 @@ void NativeGroupWorkspace::forgetLastBalloon() {
         }
 }
 void NativeGroupWorkspace::clear() {
-#ifdef COMIC_CHAT_NATIVE_PAIR_BINDING
+#ifdef COMIC_CHAT_NATIVE_PAIR_ROWS
     if (pairBinding) pairBinding->clear();
 #endif
     endNavigation();
@@ -450,7 +548,7 @@ void NativeGroupWorkspace::display(const ircv3::Message &m, QByteArray &body, bo
     const auto sender =
         identified ? QString::fromStdString(m.prefix).section('!', 0, 0) : QObject::tr("Room history");
     std::string_view wire(body.constData(), size_t(body.size()));
-#ifdef COMIC_CHAT_NATIVE_PAIR_BINDING
+#ifdef COMIC_CHAT_NATIVE_PAIR_ROWS
     const auto originalWire=wire;
     const auto tag=m.tags.find("account");
     const auto account=tag!=m.tags.end() && tag->second ? QByteArray::fromStdString(*tag->second).toLower() : QByteArray{};
@@ -501,7 +599,7 @@ void NativeGroupWorkspace::display(const ircv3::Message &m, QByteArray &body, bo
         transcript->setColumnWidth(2, cell->width() + 1);
         transcript->setRowHeight(row, qMax(transcript->rowHeight(row), cell->height() + 1));
     }
-#ifdef COMIC_CHAT_NATIVE_PAIR_BINDING
+#ifdef COMIC_CHAT_NATIVE_PAIR_ROWS
     if (singleSpeech && transcript->cellWidget(row,2) && !wire.empty() && wire.size()<=64 &&
         std::all_of(wire.begin(),wire.end(),[](unsigned char c){return c>=32 && c<=126;})) {
         const auto annotation=classic_wire::display(originalWire.substr(1,originalWire.find(") ")-1));

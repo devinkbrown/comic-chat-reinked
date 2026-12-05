@@ -130,7 +130,175 @@ static bool checkBalloonAtDpi(CClientDC& dc, int dpi) {
     return passed;
 }
 
+
+// Decoder hardening: crafted bitmap files and compressed blocks must be
+// rejected before allocation or drawing, and RLE data must stay in bounds.
+namespace hostile {
+struct Bitmap {
+    BITMAPFILEHEADER file{};
+    BITMAPINFOHEADER info{};
+    std::vector<RGBQUAD> colors;
+    std::vector<BYTE> bits;
+    std::vector<BYTE> bytes() const {
+        std::vector<BYTE> out(sizeof(file) + sizeof(info));
+        memcpy(out.data(), &file, sizeof(file));
+        memcpy(out.data() + sizeof(file), &info, sizeof(info));
+        const auto* table = reinterpret_cast<const BYTE*>(colors.data());
+        out.insert(out.end(), table, table + colors.size() * sizeof(RGBQUAD));
+        out.insert(out.end(), bits.begin(), bits.end());
+        return out;
+    }
+};
+static Bitmap valid(int width, int height, WORD bitCount, DWORD compression, std::vector<BYTE> bits) {
+    Bitmap b;
+    b.info.biSize = sizeof(BITMAPINFOHEADER);
+    b.info.biWidth = width;
+    b.info.biHeight = height;
+    b.info.biPlanes = 1;
+    b.info.biBitCount = bitCount;
+    b.info.biCompression = compression;
+    if (bitCount <= 8) b.colors.resize(size_t(1) << bitCount);
+    for (size_t i = 0; i < b.colors.size(); ++i) b.colors[i] = RGBQUAD{BYTE(i), BYTE(i), BYTE(i), 0};
+    b.bits = std::move(bits);
+    b.file.bfType = 0x4D42;
+    b.file.bfOffBits = DWORD(sizeof(b.file) + sizeof(b.info) + b.colors.size() * sizeof(RGBQUAD));
+    b.file.bfSize = DWORD(b.file.bfOffBits + b.bits.size());
+    return b;
+}
+static bool write(const std::string& path, const std::vector<BYTE>& data) {
+    FILE* f = nullptr;
+    if (fopen_s(&f, path.c_str(), "wb") || !f) return false;
+    const bool ok = fwrite(data.data(), 1, data.size(), f) == data.size();
+    return fclose(f) == 0 && ok;
+}
+// Loads through the AVB/BGB bitmap reader, the live entry point for BMP data.
+static int loads(const std::string& path, std::vector<BYTE>* pixels = nullptr) {
+    CAvatarDIB avatar;
+    CAvatarFileStream stream(path.c_str());
+    const bool a = stream.Open() && avatar.Load(&stream);
+    stream.Close();
+    if (a && pixels) {
+        const BITMAPINFOHEADER& h = avatar.GetBitmapInfoAddress()->bmiHeader;
+        if (h.biCompression != BI_RGB) return -1;
+        const size_t size = size_t(DIBStorageWidth(h.biWidth, h.biBitCount)) * size_t(abs(h.biHeight));
+        const auto* bits = static_cast<const BYTE*>(avatar.GetBitsAddress());
+        pixels->assign(bits, bits + size);
+    }
+    return a ? 1 : 0;
+}
+static int check(const char* dir) {
+    int failures = 0, cases = 0;
+    const std::string base = std::string(dir) + "\\hostile-";
+    auto expect = [&](const char* name, const Bitmap& b, int expected, const std::vector<BYTE>* pixels = nullptr) {
+        const std::string path = base + name + ".bmp";
+        ++cases;
+        std::vector<BYTE> decoded;
+        const int got = write(path, b.bytes()) ? loads(path, &decoded) : -2;
+        const bool pass = got == expected && (!pixels || decoded == *pixels);
+        if (!pass) { std::fprintf(stderr, "decoder case %s: got %d, expected %d\n", name, got, expected); ++failures; }
+        DeleteFileA(path.c_str());
+    };
+    // 4x2 8-bit control, rows padded to four bytes.
+    const std::vector<BYTE> plain{1, 2, 3, 4, 5, 6, 7, 8};
+    expect("control", valid(4, 2, 8, BI_RGB, plain), 1, &plain);
+    expect("top-down", valid(4, -2, 8, BI_RGB, plain), 1, &plain);
+    { auto b = valid(4, 2, 8, BI_RGB, plain); b.file.bfOffBits = 20; expect("offset-inside-header", b, 0); }
+    { auto b = valid(4, 2, 8, BI_RGB, plain); b.file.bfSize = b.file.bfOffBits - 1; expect("size-before-bits", b, 0); }
+    { auto b = valid(4, 2, 8, BI_RGB, plain); b.file.bfSize = 0x7fffffff; expect("size-huge", b, 0); }
+    { auto b = valid(4, 2, 8, BI_RGB, plain); b.file.bfSize -= 1; expect("bits-short", b, 0); }
+    { auto b = valid(4, 2, 8, BI_RGB, plain); b.info.biWidth = 0; expect("width-zero", b, 0); }
+    { auto b = valid(4, 2, 8, BI_RGB, plain); b.info.biWidth = -4; expect("width-negative", b, 0); }
+    { auto b = valid(4, 2, 8, BI_RGB, plain); b.info.biWidth = 0x40000000; expect("width-huge", b, 0); }
+    { auto b = valid(4, 2, 8, BI_RGB, plain); b.info.biHeight = 0; expect("height-zero", b, 0); }
+    { auto b = valid(4, 2, 8, BI_RGB, plain); b.info.biWidth = 16384; b.info.biHeight = 16384; expect("decoded-over-limit", b, 0); }
+    { auto b = valid(4, 2, 8, BI_RGB, plain); b.info.biPlanes = 2; expect("planes", b, 0); }
+    { auto b = valid(4, 2, 8, BI_RGB, plain); b.info.biBitCount = 7; expect("bit-count", b, 0); }
+    { auto b = valid(4, 2, 8, BI_RGB, plain); b.info.biCompression = BI_BITFIELDS; expect("bitfields", b, 0); }
+    { auto b = valid(4, 2, 8, BI_RGB, plain); b.info.biCompression = BI_RLE4; expect("rle-depth", b, 0); }
+    { auto b = valid(4, 2, 8, BI_RGB, plain); b.info.biSize = 20; expect("header-size", b, 0); }
+    { auto b = valid(2, 2, 24, BI_RGB, std::vector<BYTE>(16)); b.info.biClrUsed = 0x10000; expect("true-color-palette", b, 0); }
+    { auto b = valid(4, 2, 8, BI_RGB, plain); b.info.biClrUsed = 0x7fffffff; expect("palette-count-clamped", b, 1, &plain); }
+    // RLE8: a 255-pixel run, an absolute run and a far delta stay inside 4x2.
+    const std::vector<BYTE> rleExpected{9, 9, 9, 9, 7, 8, 6, 0xff};
+    const std::vector<BYTE> rle{255, 9, 0, 0, 0, 3, 7, 8, 6, 0, 0, 2, 200, 200, 4, 5, 0, 1};
+    expect("rle8-bounded", valid(4, 2, 8, BI_RLE8, rle), 1, &rleExpected);
+    expect("rle8-truncated-absolute", valid(4, 2, 8, BI_RLE8, {0, 3, 7, 8, 6, 0, 0, 0, 0, 200}), 1);
+    { auto b = valid(4, 2, 8, BI_RLE8, rle); b.info.biHeight = -2; expect("rle-top-down", b, 0); }
+    // RLE4: runs alternate nibbles and an absolute run pads to a word.
+    const std::vector<BYTE> rle4Expected{0x12, 0x10, 0, 0, 0x34, 0x50, 0, 0};
+    expect("rle4-bounded", valid(3, 2, 4, BI_RLE4, {3, 0x12, 0, 0, 0, 3, 0x34, 0x50, 0, 1}), 1, &rle4Expected);
+
+    // Compressed AVB blocks are bounded and must be present before allocation.
+    auto block = [&](const char* name, DWORD uncompressed, DWORD compressed, size_t present, bool expected) {
+        const std::string path = base + name + ".blk";
+        std::vector<BYTE> data(8 + present);
+        memcpy(data.data(), &uncompressed, 4);
+        memcpy(data.data() + 4, &compressed, 4);
+        ++cases;
+        bool got = false;
+        if (write(path, data)) {
+            CAvatarFileStream stream(path.c_str());
+            void* buffer = nullptr;
+            UINT size = 0;
+            got = stream.Open() && stream.AllocAndReadCompressedBuffer(&buffer, &size);
+            free(buffer);
+            stream.Close();
+        }
+        if (got != expected) { std::fprintf(stderr, "compressed case %s: got %d\n", name, got); ++failures; }
+        DeleteFileA(path.c_str());
+    };
+    block("block-huge-output", 0x7fffffff, 16, 16, false);
+    block("block-huge-input", 16, 0x7fffffff, 16, false);
+    block("block-missing-input", 16, 4096, 16, false);
+    block("block-empty-input", 16, 0, 0, false);
+    block("block-not-zlib", 16, 16, 16, false);
+    std::printf("Decoder hardening: %d of %d cases passed.\n", cases - failures, cases);
+    return failures ? 12 : 0;
+}
+// Every shipped character and backdrop, and every pose of each, still loads.
+static int corpus(int count, char** dirs) {
+    int files = 0, poses = 0;
+    for (int d = 0; d < count; ++d) {
+        WIN32_FIND_DATAA found{};
+        const std::string root = dirs[d];
+        HANDLE search = FindFirstFileA((root + "\\*.*").c_str(), &found);
+        if (search == INVALID_HANDLE_VALUE) return 13;
+        do {
+            const char* ext = strrchr(found.cFileName, '.');
+            if (!ext || (_stricmp(ext, ".avb") && _stricmp(ext, ".bgb"))) continue;
+            const std::string path = root + "\\" + found.cFileName;
+            CAvatarFileStream stream(path.c_str());
+            ++files;
+            if (!_stricmp(ext, ".bgb")) {
+                std::unique_ptr<CChatBackdrop> backdrop(CChatBackdrop::LoadBackdrop(&stream));
+                if (!backdrop || !backdrop->GetDrawing() || backdrop->GetDrawing()->GetWidth() <= 0) {
+                    std::fprintf(stderr, "backdrop failed: %s\n", path.c_str()); FindClose(search); return 14;
+                }
+                continue;
+            }
+            std::unique_ptr<CAvatarX> avatar(CAvatarX::LoadAvatar(&stream));
+            if (!avatar || !avatar->GetPoseCount()) { std::fprintf(stderr, "avatar failed: %s\n", path.c_str()); FindClose(search); return 15; }
+            for (int i = 0; i < avatar->GetPoseCount(); ++i, ++poses)
+                if (!avatar->m_arrPoses.GetAt(i)->Load(&stream, &avatar->m_palette) || !avatar->m_arrPoses.GetAt(i)->GetDrawing()) {
+                    std::fprintf(stderr, "pose %d failed: %s\n", i, path.c_str()); FindClose(search); return 16;
+                }
+        } while (FindNextFileA(search, &found));
+        FindClose(search);
+    }
+    std::printf("Decoder corpus: %d files and %d poses loaded.\n", files, poses);
+    return files ? 0 : 17;
+}
+} // namespace hostile
+
 int main(int argc, char** argv) {
+    if (argc == 3 && !strcmp(argv[1], "--hostile")) {
+        if (!AfxWinInit(GetModuleHandle(NULL), NULL, GetCommandLineA(), SW_HIDE)) return 3;
+        return hostile::check(argv[2]);
+    }
+    if (argc >= 3 && !strcmp(argv[1], "--corpus")) {
+        if (!AfxWinInit(GetModuleHandle(NULL), NULL, GetCommandLineA(), SW_HIDE)) return 3;
+        return hostile::corpus(argc - 2, argv + 2);
+    }
     if (argc == 2 && !strcmp(argv[1], "--balloon-dpi")) {
         if (!AfxWinInit(GetModuleHandle(NULL), NULL, GetCommandLineA(), SW_HIDE)) return 3;
         CClientDC dc(nullptr);

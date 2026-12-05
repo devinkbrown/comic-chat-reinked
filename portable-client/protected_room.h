@@ -35,7 +35,7 @@ class ProtectedRoom : public QDialog {
     void policyChanged();
     void reviewedDirectory(const QByteArray &account, const QList<onyx::Peer> &enrolled, bool complete);
     bool listing() const;
-#ifdef COMIC_CHAT_NATIVE_PAIR_BINDING
+#if defined(COMIC_CHAT_NATIVE_PAIR_BINDING) || defined(COMIC_CHAT_NATIVE_PAIR_VIEW)
     quint32 pairMemberEpoch(const QByteArray& nick,const QByteArray& account) const;
 #endif
     QByteArray canonicalTarget(QByteArray name) const { return members.canonical(std::move(name)); }
