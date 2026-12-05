@@ -307,25 +307,39 @@ void CSInPlace(char *szNick) {
 }
 
 
-void ParseChannelMode(CChatDoc *doc, const char *szFlags, const char *szArg2, const char *szArg3, CRoomInfo *pEnterRoom)
+// The changes of a MODE (flags at parameter 1) or 324 (flags at parameter 2),
+// read from the whole line: the classic parser keeps only ten parameters.
+static std::vector<ircv3::ModeChange> ModeChanges(const ircv3::ServerSyntax& syntax, const char *szLine, size_t flagsAt)
+{
+	const auto message = szLine ? ircv3::parse(szLine) : std::nullopt;
+	if (!message || message->parameters.size() <= flagsAt) return {};
+	const auto& p = message->parameters;
+	return syntax.parse(p[flagsAt], std::vector<std::string>(p.begin() + flagsAt + 1, p.end()));
+}
+
+void ParseChannelMode(CChatDoc *doc, const ircv3::ServerSyntax& syntax, const std::vector<ircv3::ModeChange>& changes, CRoomInfo *pEnterRoom)
 {
 	ASSERT(doc);
 
-	BOOL	bAdd = TRUE;
-	DWORD	dwDelta = 0, addFlags = 0, subFlags = 0;
+	DWORD	addFlags = 0, subFlags = 0;
 
-	while (*szFlags != '\0')
+	for (const auto& change : changes)
 	{
-		switch (*szFlags++)
+		const BOOL	bAdd = change.add;
+		DWORD		dwDelta = 0;
+		const char	*szArg2 = change.argument.c_str();
+		char		mode = change.mode;
+		// Member ranks the classic client lacks fold onto owner, host and voice.
+		// Where q, o or v is not a member status, such as a quiet list, skip it.
+		if (syntax.is_prefix_mode(mode))
 		{
-		case '+':
-			bAdd = TRUE;
-			dwDelta = 0;
-			break;
-		case '-':
-			bAdd = FALSE;
-			dwDelta = 0;
-			break;
+			const int rank = syntax.rank(mode);
+			mode = rank == 3 ? 'q' : rank == 2 ? 'o' : 'v';
+		}
+		else if (mode == 'q' || mode == 'o' || mode == 'v')
+			continue;
+		switch (mode)
+		{
 		case 'p':
 			dwDelta |= CM_PRIVATE;
 			break;
@@ -351,7 +365,7 @@ void ParseChannelMode(CChatDoc *doc, const char *szFlags, const char *szArg2, co
 		case 'k':
 			dwDelta |= CM_CHANNELKEY;
 			if (bAdd)
-				doc->m_proto->m_strPassword = (szArg3 && *szArg3) ? szArg3 : szArg2;
+				doc->m_proto->m_strPassword = szArg2;
 			else
 				doc->m_proto->m_strPassword = ""; // clear it out, since we check for changes in the value before setting
 			break;
@@ -440,7 +454,7 @@ static void FreePassword(char*& password) {
 }
 
 CIrcSocket::CIrcSocket(void) : m_roomPolicies(std::make_unique<ircv3::ClassicRoomPolicies>()),
-    m_capabilities(std::make_unique<ircv3::Capabilities>())
+    m_capabilities(std::make_unique<ircv3::Capabilities>()), m_syntax(std::make_unique<ircv3::ServerSyntax>())
 {
     // Initialize SSPI related attributes
 	m_pFuncTbl		= NULL;
@@ -513,6 +527,7 @@ void CIrcSocket::Reset(void)
     m_accountNick.clear();
     m_accountRegistered = m_accountFailed = false;
     *m_capabilities = {};
+    *m_syntax = {};
     if (CChatServer::UsesSasl(m_nAuthenticationType)) FreePassword(m_pszPassword);
     ResetTransport();
     m_roomPolicies->reset();
@@ -1497,6 +1512,17 @@ bool CIrcSocket::SendAccountProof() {
 
 // Onyx accounts with two-factor sign-in finish with IDENTIFY after registration.
 // The prompt runs from a timer, never inside a network read.
+const ircv3::ServerSyntax& CIrcSocket::Syntax() const { return *m_syntax; }
+
+// ISUPPORT tokens sit between the nickname and the trailing text.
+void CIrcSocket::NoteIsupport(const char *szLine) {
+    const auto message = szLine ? ircv3::parse(szLine) : std::nullopt;
+    if (message && message->command == "005" && message->parameters.size() > 2)
+        m_syntax->apply_isupport(std::vector<std::string>(message->parameters.begin() + 1, message->parameters.end() - 1));
+}
+
+const ircv3::ServerSyntax& IrcServerSyntax() { return serverConn.Syntax(); }
+
 void CIrcSocket::PromptSecondFactor() {
     if (!m_secondFactorPending || m_identifyPending || m_accountFailed || !VerifiedTls()) return;
     if (!m_pszPassword || strchr(m_pszPassword, ' ')) {
@@ -2228,7 +2254,7 @@ void CIrcSocket::HandleCommand(CString& strLine, char *szLine, PIRCPARSE pParse,
 
 				CChatDoc *doc = LookupDoc(pParse->args[1]);
 				if (doc)
-					ParseChannelMode(doc, szFlags, szArg2, szArg3, NULL);
+					ParseChannelMode(doc, *m_syntax, ModeChanges(*m_syntax, szLine, 1), NULL);
 
 				// Get oldest queued ctSetChannelMode query object
 				POSITION		pos;
@@ -2673,6 +2699,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 		case RPL_MYINFO:		// 004
 		case RPL_FOOFORNOW:		// 005
 		{
+			if (pParse->uCode == RPL_FOOFORNOW) NoteIsupport(szLine);
 			pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(255,0,0), 3, TRUE);
 			break;
 		}
@@ -2915,7 +2942,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 					doc->m_proto->m_strPassword = "";
 					doc->m_proto->m_dwModes = 0;		// next ParseChannelMode is absolute, not relative
 					pEnterInfo = theApp.GetRoomInfoFromName((LPCTSTR) pParse->args[2], &iRoomInfo, NULL != (char *)strchr(pParse->args[3], 'e') /*bCloneOK*/);
-					ParseChannelMode(doc, pParse->args[3], szArg2, szArg3, pEnterInfo);
+					ParseChannelMode(doc, *m_syntax, ModeChanges(*m_syntax, szLine, 2), pEnterInfo);
 								
 					if (currentRoom && pEnterInfo->m_bSetMode && !stricmp(pParse->args[2], currentRoom->m_strChannel))
 					{	// set modes if requested on channel creation

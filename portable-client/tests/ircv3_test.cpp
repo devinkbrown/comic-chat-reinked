@@ -11,6 +11,47 @@
 } while (false)
 
 int main() {
+    {
+        // Member prefixes and mode syntax from 005, as Onyx sends them.
+        ircv3::ServerSyntax syntax;
+        std::string_view owner = ".alice";
+        CHECK(syntax.strip_prefixes(owner) == "q" && owner == "alice" && syntax.rank('q') == 3);
+        syntax.apply_isupport({"PREFIX=(YQqov)*!.@+", "CHANMODES=beI,k,l,imnpst", "MODES=4"});
+        std::string_view star = "*!bob", plain = "carol", lone = "@";
+        CHECK(syntax.strip_prefixes(star) == "YQ" && star == "bob");
+        CHECK(syntax.strip_prefixes(plain).empty() && plain == "carol");
+        CHECK(syntax.strip_prefixes(lone).empty() && lone == "@");
+        CHECK(syntax.rank('Y') == 3 && syntax.rank('q') == 3 && syntax.rank('o') == 2 && syntax.rank('v') == 1);
+        CHECK(syntax.rank('b') == 0 && syntax.is_prefix_mode('Q') && !syntax.is_prefix_mode('l'));
+        const auto changes = syntax.parse("+ov-k+lb", {"alice", "bob", "secret", "12", "*!*@spam"});
+        CHECK(changes.size() == 5);
+        CHECK(changes[0].add && changes[0].mode == 'o' && changes[0].argument == "alice");
+        CHECK(changes[1].mode == 'v' && changes[1].argument == "bob");
+        CHECK(!changes[2].add && changes[2].mode == 'k' && changes[2].argument == "secret");
+        CHECK(changes[3].add && changes[3].mode == 'l' && changes[3].argument == "12");
+        CHECK(changes[4].mode == 'b' && changes[4].argument == "*!*@spam");
+        const auto removed = syntax.parse("-lmo", {"dave"});
+        CHECK(removed.size() == 3 && removed[0].argument.empty() && removed[2].argument == "dave");
+        CHECK(syntax.parse("+o", {}).empty() && syntax.parse("+b", {}).size() == 1);
+        const auto lines = syntax.format("#r", {{true, 'm', {}}, {true, 'n', {}}, {true, 'l', "10"}, {true, 'k', "pw"},
+                                                {false, 't', {}}, {true, 'o', "bad arg"}});
+        CHECK(lines.size() == 2 && lines[0] == "MODE #r +mnlk 10 pw" && lines[1] == "MODE #r -t");
+        syntax.apply_isupport({"MODES=1"});
+        CHECK(syntax.format("#r", {{true, 'o', "a"}, {true, 'o', "b"}}) ==
+              std::vector<std::string>({"MODE #r +o a", "MODE #r +o b"}));
+        syntax.apply_isupport({"-MODES", "PREFIX=(ov", "CHANMODES=b"});
+        CHECK(syntax.modes_per_line() == 0 && syntax.prefix_modes() == "YQqov");
+
+        ircv3::Session session;
+        session.reset("Me");
+        auto feed = [&](const char* text) { return session.receive(*ircv3::parse(text)); };
+        feed(":irc.test 001 Me :hi");
+        feed(":irc.test 005 Me PREFIX=(YQqov)*!.@+ :are supported");
+        feed(":Me!u@h JOIN #r");
+        CHECK(feed(":irc.test 353 Me = #r :*boss !admin .owner @op +voice plain").members.size() == 6);
+        CHECK(session.member("boss") && session.member("admin") && session.member("owner"));
+    }
+
     ircv3::LineBuffer buffer;
     std::vector<std::string> lines;
     CHECK(buffer.append("PING :one\r", lines));

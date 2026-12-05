@@ -38,6 +38,36 @@ private:
 std::string base64_encode(std::string_view data);
 std::optional<std::string> base64_decode(std::string_view text);
 
+// Channel-mode syntax from RPL_ISUPPORT (005): member prefixes, which modes
+// take an argument, and how many changes one MODE line may carry. Without a
+// 005 it describes a classic IRCX server: owner ., host @ and voice +.
+struct ModeChange {
+    bool add{true};
+    char mode{};
+    std::string argument;
+};
+
+class ServerSyntax {
+public:
+    void apply_isupport(const std::vector<std::string>& tokens);
+    // Removes leading member-status symbols and returns their mode letters.
+    std::string strip_prefixes(std::string_view& nick) const;
+    // 3 above operator (owner and higher), 2 operator, 1 voice, 0 not a member status.
+    int rank(char mode) const;
+    bool is_prefix_mode(char mode) const;
+    std::vector<ModeChange> parse(std::string_view flags, const std::vector<std::string>& arguments) const;
+    // MODE lines for the changes, at most MODES changes and 510 bytes each.
+    std::vector<std::string> format(std::string_view target, const std::vector<ModeChange>& changes) const;
+    std::size_t modes_per_line() const { return modes_; }
+    const std::string& prefix_modes() const { return prefix_modes_; }
+
+private:
+    bool takes_argument(char mode, bool add) const;
+    std::string prefix_modes_{"qov"}, prefix_symbols_{".@+"};
+    std::string always_{"bk"}, on_set_{"l"};
+    std::size_t modes_{0};
+};
+
 // SCRAM-SHA-256 / SCRAM-SHA-512 client (RFC 5802, RFC 7677) without channel
 // binding. Messages are raw, not base64. The password is wiped after use.
 class Scram {
@@ -263,6 +293,7 @@ public:
     const std::string& channel() const { return channel_; }
     const std::string& server() const { return server_; }
     const std::string& casemapping() const { return casemapping_; }
+    const ServerSyntax& syntax() const { return syntax_; }
     bool same(std::string_view a, std::string_view b) const;
     bool member(std::string_view nick) const { return members_.contains(fold(nick)); }
     std::vector<std::string> members() const;
@@ -272,6 +303,7 @@ private:
     std::string fold(std::string_view name) const;
     bool add(std::string_view nick);
     std::string nick_, channel_, server_, casemapping_ = "rfc1459";
+    ServerSyntax syntax_;
     bool registered_ = false;
     std::map<std::string, std::string, std::less<>> members_;  // folded -> displayed
 };

@@ -173,7 +173,7 @@ try {
         if ($LargeDcc) { $dccArgs += '--large' }
         & $binary @dccArgs
     } else { & $binary }
-    if ($LASTEXITCODE) { throw "$TestName failed" }
+    if ($LASTEXITCODE) { throw "$TestName failed with exit code $LASTEXITCODE" }
     if ($TestName -eq 'irc-armor' -and $OnyxServer) {
         & python (Join-Path $PSScriptRoot 'live-onyx-account.py') $OnyxServer $binary $nativeClient
         if ($LASTEXITCODE) { throw 'Native Onyx account interoperability failed' }

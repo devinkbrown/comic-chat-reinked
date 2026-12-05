@@ -1,6 +1,7 @@
 #include "ircv3.h"
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cstring>
 #include <stdexcept>
@@ -1035,6 +1036,7 @@ void Session::reset(std::string nick) {
     channel_.clear();
     server_.clear();
     casemapping_ = "rfc1459";
+    syntax_ = {};
     registered_ = false;
     members_.clear();
 }
@@ -1091,6 +1093,7 @@ Session::Change Session::receive(const Message& message) {
         // Only the registration server's own ISUPPORT may change how names
         // compare. Members already listed are refolded under the new rule.
         if (message.prefix != server_ || message.tags.contains("batch")) return change;
+        if (p.size() > 2) syntax_.apply_isupport(std::vector<std::string>(p.begin() + 1, p.end() - 1));
         for (std::size_t i = 1; i + 1 < p.size(); ++i) {
             const std::string_view option = p[i];
             if (!option.starts_with("CASEMAPPING=")) continue;
@@ -1128,6 +1131,7 @@ Session::Change Session::receive(const Message& message) {
             const auto space = list.find(' ');
             auto entry = list.substr(0, space);
             list = space == std::string_view::npos ? std::string_view{} : list.substr(space + 1);
+            syntax_.strip_prefixes(entry);
             while (!entry.empty() && std::string_view("~&@%+").find(entry.front()) != std::string_view::npos)
                 entry.remove_prefix(1);
             entry = nick_of(entry);
@@ -1494,6 +1498,121 @@ bool Scram::verify(std::string_view server_final) const {
                                                                                                   : server_final.find(',') - 2);
     const auto signature = base64_decode(value);
     return signature && same_secret(*signature, server_signature_);
+}
+
+void ServerSyntax::apply_isupport(const std::vector<std::string>& tokens) {
+    for (const auto& token : tokens) {
+        const auto eq = token.find('=');
+        const std::string key = token.substr(0, eq);
+        const std::string value = eq == std::string::npos ? std::string{} : token.substr(eq + 1);
+        if (key == "PREFIX") {
+            if (value.empty()) { prefix_modes_.clear(); prefix_symbols_.clear(); continue; }
+            const auto close = value.find(')');
+            if (value.front() != '(' || close == std::string::npos) continue;
+            const std::string modes = value.substr(1, close - 1), symbols = value.substr(close + 1);
+            if (modes.size() != symbols.size() || modes.size() > 16) continue;
+            prefix_modes_ = modes;
+            prefix_symbols_ = symbols;
+        } else if (key == "CHANMODES") {
+            std::vector<std::string> groups(1);
+            for (const char c : value) {
+                if (c == ',') groups.emplace_back(); else groups.back() += c;
+            }
+            if (groups.size() < 3) continue;
+            always_ = groups[0] + groups[1];
+            on_set_ = groups[2];
+        } else if (key == "MODES") {
+            if (value.empty()) { modes_ = 0; continue; }
+            std::size_t n = 0;
+            if (value.size() > 3 || !std::all_of(value.begin(), value.end(), [](unsigned char c) { return std::isdigit(c); }))
+                continue;
+            for (const char c : value) n = n * 10 + std::size_t(c - '0');
+            if (n >= 1) modes_ = n;
+        } else if (key == "-MODES") {
+            modes_ = 0;
+        }
+    }
+}
+
+bool ServerSyntax::is_prefix_mode(char mode) const {
+    return mode && prefix_modes_.find(mode) != std::string::npos;
+}
+
+std::string ServerSyntax::strip_prefixes(std::string_view& nick) const {
+    std::string modes;
+    while (nick.size() > 1) {
+        const auto at = prefix_symbols_.find(nick.front());
+        if (at == std::string::npos) break;
+        modes += prefix_modes_[at];
+        nick.remove_prefix(1);
+    }
+    return modes;
+}
+
+int ServerSyntax::rank(char mode) const {
+    const auto at = prefix_modes_.find(mode);
+    if (!mode || at == std::string::npos) return 0;
+    const auto op = prefix_modes_.find('o');
+    if (op == std::string::npos) return mode == 'v' ? 1 : 2;
+    if (at < op) return 3;
+    if (at == op || mode == 'h') return 2;
+    return 1;
+}
+
+bool ServerSyntax::takes_argument(char mode, bool add) const {
+    if (is_prefix_mode(mode) || always_.find(mode) != std::string::npos) return true;
+    return add && on_set_.find(mode) != std::string::npos;
+}
+
+std::vector<ModeChange> ServerSyntax::parse(std::string_view flags, const std::vector<std::string>& arguments) const {
+    std::vector<ModeChange> changes;
+    bool add = true;
+    std::size_t next = 0;
+    for (const char c : flags) {
+        if (c == '+' || c == '-') { add = c == '+'; continue; }
+        if (changes.size() >= 64) break;
+        ModeChange change{add, c, {}};
+        if (takes_argument(c, add)) {
+            if (next >= arguments.size()) {
+                // A list query such as "MODE #room b" has no argument.
+                if (is_prefix_mode(c)) continue;
+            } else {
+                change.argument = arguments[next++];
+            }
+        }
+        changes.push_back(std::move(change));
+    }
+    return changes;
+}
+
+std::vector<std::string> ServerSyntax::format(std::string_view target, const std::vector<ModeChange>& changes) const {
+    std::vector<std::string> lines;
+    std::string flags, args;
+    char sign = 0;
+    std::size_t count = 0;
+    const auto flush = [&] {
+        if (count) lines.push_back("MODE " + std::string(target) + " " + flags + args);
+        flags.clear();
+        args.clear();
+        sign = 0;
+        count = 0;
+    };
+    for (const auto& change : changes) {
+        if (!change.mode || change.mode == '+' || change.mode == '-' || change.mode == ' ') continue;
+        const bool needs = takes_argument(change.mode, change.add);
+        if (needs && (change.argument.empty() || change.argument.front() == ':' ||
+                      change.argument.find_first_of(std::string_view(" \r\n\0", 4)) != std::string::npos)) continue;
+        const std::string piece = needs ? " " + change.argument : std::string{};
+        const char wanted = change.add ? '+' : '-';
+        const std::size_t extra = (sign == wanted ? 1 : 2) + piece.size();
+        if ((modes_ && count == modes_) || 6 + target.size() + flags.size() + args.size() + extra > 510) flush();
+        if (sign != wanted) { flags += wanted; sign = wanted; }
+        flags += change.mode;
+        args += piece;
+        ++count;
+    }
+    flush();
+    return lines;
 }
 
 } // namespace ircv3

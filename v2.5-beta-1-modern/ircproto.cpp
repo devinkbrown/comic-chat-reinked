@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "../portable-client/ircv3.h"
 #include <afxsock.h>
 #include "resource.h"
 #include "userinfo.h"
@@ -959,21 +960,21 @@ BOOL CIrcProto::ChatSetMode(DWORD newMode, DWORD newMaxUsers, const char *szNewP
 			newUnSets |= CM_CHANNELKEY;   // necessary to unset before we can set!
 	} else newSets &= ~CM_CHANNELKEY;
 
+	// Removals first, then additions, split to the server's MODES limit.
+	std::vector<ircv3::ModeChange> changes;
 	char modeBuff[20];
 	GetModeChars(newUnSets, modeBuff);
-	if (*modeBuff) {
-		if (newUnSets & CM_CHANNELKEY) szKey = strCurrentChannelKey;
-		else szKey = "";
-		sprintf(GetOutBuff(), "MODE %s -%s %s\r\n", static_cast<LPCSTR>(m_strChannel), modeBuff, szKey);
+	for (const char *c = modeBuff; *c; ++c)
+		changes.push_back({false, *c, *c == 'k' ? std::string(strCurrentChannelKey) : std::string()});
+	GetModeChars(newSets, modeBuff);
+	for (const char *c = modeBuff; *c; ++c)
+		changes.push_back({true, *c, *c == 'l' ? std::string(szMaxUsers) : *c == 'k' ? std::string(szNewPasswd ? szNewPasswd : "") : std::string()});
+	for (const auto& line : serverConn.Syntax().format(static_cast<LPCSTR>(m_strChannel), changes)) {
+		if (line.size() + 3 > 512) continue;
+		sprintf(GetOutBuff(), "%s\r\n", line.c_str());
 		SendMessageText(GetOutBuff());
 	}
-	GetModeChars(newSets, modeBuff);
-	if (*modeBuff) {
-		if (!(newSets & CM_CHANNELKEY)) szKey = "";
-		else szKey = szNewPasswd;
-		sprintf(GetOutBuff(), "MODE %s +%s %s %s\r\n", static_cast<LPCSTR>(m_strChannel), modeBuff, szMaxUsers, szKey);
-		SendMessageText(GetOutBuff());
-	} 
+	(void)szKey;
 	return TRUE;
 }
 

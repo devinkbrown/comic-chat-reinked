@@ -4,7 +4,7 @@
 #include <memory>
 #include <string>
 #include <vector>
-namespace ircv3 {class ClassicRoomPolicies; class Capabilities; class Scram; struct Message;}
+namespace ircv3 {class ClassicRoomPolicies; class Capabilities; class Scram; class ServerSyntax; struct Message;}
 
 #include "UserInfo.H"
 #include "ChatProt.H"
@@ -449,6 +449,9 @@ public:
     void ConfigureRoomPolicies(bool onyx);
     void AccountTimeout();
     void PromptSecondFactor();
+    // Member prefixes, mode arguments and MODES from the server's 005.
+    const ircv3::ServerSyntax& Syntax() const;
+    void NoteIsupport(const char *szLine);
     const char* AuthenticatedAccount() const;
     bool CanReviewDevices() const;
     void ShowProtectedRoom(CWnd* owner, const char* room);
@@ -524,6 +527,7 @@ public:
 protected:
     std::unique_ptr<ircv3::ClassicRoomPolicies> m_roomPolicies;
     std::unique_ptr<ircv3::Capabilities> m_capabilities;
+    std::unique_ptr<ircv3::ServerSyntax> m_syntax;
     std::string m_extendedRoomFrame;
     int GroupOperation(UINT generation, int operation, const char* room, const char* wire, size_t length);
     bool m_groupQueued = false;

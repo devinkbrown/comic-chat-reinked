@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "../portable-client/ircv3.h"
 #include "chat.h"
 #include "userinfo.h"
 
@@ -129,18 +130,23 @@ CUserInfo::CUserInfo(const char *attedNick, const char *fullName) {
 
 	const char *nickname = attedNick;
 
-	if (*attedNick == SC_HOST || *attedNick == SC_OWNER) {
-		nickname++;
-		SetOperator(TRUE);
-		if (*attedNick == SC_OWNER) {
-			SetOwner(TRUE);
-		}
-	} else if (*attedNick == SC_SPECTATOR) {
+	if (*attedNick == SC_SPECTATOR) {
 		nickname++;
 		SetFlag(UF_SPECTATOR, TRUE);
-	} else if (*attedNick == SC_HASVOICE) {
-		nickname++;
-		SetFlag(UF_HASVOICE, TRUE);
+	} else if (*attedNick) {
+		// The server's 005 PREFIX names its member symbols. Onyx adds * and !
+		// above the owner's dot; they count as owner here.
+		const ircv3::ServerSyntax& IrcServerSyntax();
+		const auto& syntax = IrcServerSyntax();
+		std::string_view rest(attedNick);
+		for (const char mode : syntax.strip_prefixes(rest)) {
+			switch (syntax.rank(mode)) {
+			case 3: SetOperator(TRUE); SetOwner(TRUE); break;
+			case 2: SetOperator(TRUE); break;
+			case 1: SetFlag(UF_HASVOICE, TRUE); break;
+			}
+		}
+		nickname = attedNick + (rest.data() - attedNick);
 	}
 
 	if (nickname) SetName(nickname);

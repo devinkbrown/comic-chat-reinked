@@ -14,6 +14,8 @@
 #include "ratings.h"
 #include "chat_ping.h"
 #include "ui.h"
+#include "ircproto.h"
+#include <vector>
 #include <ctime>
 #include <thread>
 #include <array>
@@ -101,6 +103,33 @@ public:
         return TRUE;
     }
 };
+
+class CaptureProto : public CIrcProto {
+public:
+    std::vector<CString> frames;
+    void SendMessageText(char* wire) override { frames.push_back(wire); }
+};
+
+// Onyx member ranks from 005 PREFIX, and mode changes split to its MODES limit.
+bool serverSyntax() {
+    CUserInfo classicOwner(".alice", nullptr), classicHost("@bob", nullptr);
+    if (classicOwner.GetName() != "alice" || !classicOwner.IsOwner() ||
+        classicHost.GetName() != "bob" || !classicHost.IsOperator() || classicHost.IsOwner()) return false;
+    serverConn.NoteIsupport(":irc.test 005 Me PREFIX=(YQqov)*!.@+ CHANMODES=beI,k,l,imnpst MODES=1 :are supported");
+    CUserInfo boss("*boss", nullptr), admin("!admin", nullptr), voice("+vee", nullptr), plain("carol", nullptr);
+    if (boss.GetName() != "boss" || !boss.IsOwner() || admin.GetName() != "admin" || !admin.IsOwner() ||
+        voice.GetName() != "vee" || !voice.CheckFlag(UF_HASVOICE) || voice.IsOperator() ||
+        plain.GetName() != "carol" || plain.IsOperator()) return false;
+    CaptureProto room;
+    room.m_strChannel = "#fixture";
+    // ChatSetMode compares with the current room's modes.
+    auto* previous = currentRoom;
+    currentRoom = &room;
+    room.ChatSetMode(CM_MODERATED | CM_TOPICHOST | CM_USERLIMIT, 12, "");
+    currentRoom = previous;
+    return room.frames.size() == 3 && room.frames[0] == "MODE #fixture +t\r\n" &&
+           room.frames[1] == "MODE #fixture +m\r\n" && room.frames[2] == "MODE #fixture +l 12\r\n";
+}
 
 bool chatWireWidths() {
     constexpr std::int64_t future = 4294967301;
@@ -276,7 +305,8 @@ int main() {
     if (!tooltipOwner()) return 8;
     if (!optionalModule()) return 9;
     if (!chatWireWidths()) return 10;
-    std::printf("Native %u-bit member identity, font dialog, MCI playback, tooltip identity, optional DLL loading, CTCP and MODE formatting, notification sort and legacy registry round trip passed\n",
+    if (!serverSyntax()) return 11;
+    std::printf("Native %u-bit member identity, font dialog, MCI playback, tooltip identity, optional DLL loading, CTCP and MODE formatting, 005 member prefixes and MODES, notification sort and legacy registry round trip passed\n",
                 static_cast<unsigned>(sizeof(void*)*8));
     return 0;
 }
