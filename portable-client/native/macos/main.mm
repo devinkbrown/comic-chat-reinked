@@ -139,6 +139,20 @@ static void ApplyTheme(NSString* theme) {
 @end
 
 static NSMutableArray<CCChatWindow*>* gWindows;
+static NSWindow* gSettings;
+
+// A view controller around a view, for the split view's panes.
+static NSViewController* Pane(NSView* view) {
+    NSViewController* controller = [[NSViewController alloc] init];
+    controller.view = view;
+    return controller;
+}
+static NSTextField* SectionLabel(NSString* text) {
+    NSTextField* label = [NSTextField labelWithString:text];
+    label.font = [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold];
+    label.textColor = NSColor.secondaryLabelColor;
+    return label;
+}
 
 // ---------------------------------------------------------------- connect sheet
 @interface CCConnectSheet : NSObject <NSTableViewDataSource, NSTableViewDelegate>
@@ -312,8 +326,11 @@ static NSMutableArray<CCChatWindow*>* gWindows;
     std::unique_ptr<IrcSession> _session;
     nw_connection_t _connection;
     SavedServer _server;
-    NSTabView* _tabs;
-    NSTabViewItem* _roomTab;
+    NSSplitViewController* _split;
+    NSTableView* _sidebar;
+    NSView* _roomPane;
+    NSToolbarItemGroup* _modeGroup;
+    bool _showingStatus;
     NSScrollView *_pageScroll, *_textScroll, *_statusScroll;
     CCFlippedView* _pageHolder;
     NSImageView* _page;
@@ -332,8 +349,9 @@ static NSMutableArray<CCChatWindow*>* gWindows;
 }
 
 - (instancetype)init {
-    NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1120, 740)
-        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
+    NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1180, 760)
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable |
+                  NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView
         backing:NSBackingStoreBuffered defer:NO];
     if (!(self = [super initWithWindow:window])) return nil;
     _engine = std::make_unique<ComicEngine>(gArgv0);
@@ -347,10 +365,10 @@ static NSMutableArray<CCChatWindow*>* gWindows;
     if (NSString* character = [Defaults() stringForKey:@"character"]) _engine->selectLocalAvatar(STD(character));
     window.title = @"Comic Chat";
     window.delegate = self;
-    window.minSize = NSMakeSize(720, 480);
+    window.minSize = NSMakeSize(820, 520);
     window.tabbingMode = NSWindowTabbingModeDisallowed;
-    [self buildToolbar];
     [self buildContent];
+    [self buildToolbar];
     [window center];
     [self appendStatus:@"Disconnected · choose Connect to pick a server"];
     [self refreshMembers];
@@ -367,40 +385,64 @@ static NSMutableArray<CCChatWindow*>* gWindows;
     [gWindows removeObject:self];
 }
 
-// --- toolbar
+// --- toolbar: the unified macOS toolbar, with the sidebar and inspector
+// toggles where the system puts them.
 static NSString* const kToolItems[][3] = {
     {@"connect", @"icons/tosrv", @"Connect"},   {@"join", @"glyphs/enter", @"Join Room"},
-    {@"leave", @"glyphs/exit", @"Leave Room"},  {@"comic", @"glyphs/comic", @"Comic Strip"},
-    {@"text", @"glyphs/textmode", @"Plain Text"}, {@"character", @"icons/avatar", @"Character"},
+    {@"leave", @"glyphs/exit", @"Leave Room"},  {@"character", @"icons/avatar", @"Character"},
     {@"backdrop", @"icons/backgd", @"Backdrop"}, {@"favorite", @"glyphs/favorites", @"Favorite"},
 };
 - (void)buildToolbar {
-    NSToolbar* toolbar = [[NSToolbar alloc] initWithIdentifier:@"comic-chat"];
+    NSToolbar* toolbar = [[NSToolbar alloc] initWithIdentifier:@"comic-chat-main"];
     toolbar.delegate = self;
-    toolbar.displayMode = NSToolbarDisplayModeIconAndLabel;
+    toolbar.displayMode = NSToolbarDisplayModeIconOnly;
+    toolbar.allowsUserCustomization = YES;
     self.window.toolbar = toolbar;
     self.window.toolbarStyle = NSWindowToolbarStyleUnified;
 }
 - (NSArray<NSToolbarItemIdentifier>*)toolbarDefaultItemIdentifiers:(NSToolbar*)toolbar {
-    return @[@"connect", @"join", @"leave", NSToolbarSpaceItemIdentifier, @"comic", @"text", NSToolbarSpaceItemIdentifier,
-             @"character", @"backdrop", NSToolbarFlexibleSpaceItemIdentifier, @"favorite"];
+    NSMutableArray* items = [@[NSToolbarToggleSidebarItemIdentifier, NSToolbarSidebarTrackingSeparatorItemIdentifier,
+                               @"connect", @"join", @"leave", NSToolbarFlexibleSpaceItemIdentifier, @"mode",
+                               NSToolbarFlexibleSpaceItemIdentifier, @"favorite"] mutableCopy];
+    if (@available(macOS 14.0, *))
+        [items addObjectsFromArray:@[NSToolbarInspectorTrackingSeparatorItemIdentifier, @"character", @"backdrop",
+                                     NSToolbarFlexibleSpaceItemIdentifier, NSToolbarToggleInspectorItemIdentifier]];
+    else
+        [items addObjectsFromArray:@[@"character", @"backdrop"]];
+    return items;
 }
 - (NSArray<NSToolbarItemIdentifier>*)toolbarAllowedItemIdentifiers:(NSToolbar*)toolbar {
-    return [self toolbarDefaultItemIdentifiers:toolbar];
+    NSMutableArray* items = [[self toolbarDefaultItemIdentifiers:toolbar] mutableCopy];
+    [items addObjectsFromArray:@[NSToolbarSpaceItemIdentifier, NSToolbarFlexibleSpaceItemIdentifier]];
+    return items;
 }
 - (NSToolbarItem*)toolbar:(NSToolbar*)toolbar itemForItemIdentifier:(NSToolbarItemIdentifier)identifier willBeInsertedIntoToolbar:(BOOL)flag {
+    if ([identifier isEqualToString:@"mode"]) {
+        NSToolbarItemGroup* group = [NSToolbarItemGroup groupWithItemIdentifier:identifier
+            images:@[ImageOf(_engine->icon("glyphs/comic", 18, 2)), ImageOf(_engine->icon("glyphs/textmode", 18, 2))]
+            selectionMode:NSToolbarItemGroupSelectionModeSelectOne labels:@[@"Comic Strip", @"Plain Text"]
+            target:self action:@selector(modeChanged:)];
+        group.label = @"View";
+        group.toolTip = @"Comic strip or plain text";
+        group.selectedIndex = _textMode ? 1 : 0;
+        _modeGroup = group;
+        return group;
+    }
     for (const auto& entry : kToolItems) {
         if (![entry[0] isEqualToString:identifier]) continue;
         NSToolbarItem* item = [[NSToolbarItem alloc] initWithItemIdentifier:identifier];
         item.label = entry[2];
+        item.paletteLabel = entry[2];
         item.toolTip = entry[2];
-        item.image = ImageOf(_engine->icon(STD(entry[1]), 24, 2));
+        item.image = ImageOf(_engine->icon(STD(entry[1]), 20, 2));
+        item.bordered = YES;
         item.target = self;
         item.action = NSSelectorFromString([identifier stringByAppendingString:@"Action:"]);
         return item;
     }
     return nil;
 }
+- (void)modeChanged:(NSToolbarItemGroup*)sender { [self setTextMode:sender.selectedIndex == 1]; }
 
 // --- content
 - (NSScrollView*)textScroll:(NSTextView* __strong*)view {
@@ -423,19 +465,27 @@ static NSString* const kToolItems[][3] = {
     return button;
 }
 - (void)buildContent {
-    // Conversation: Status and Room tabs.
-    _tabs = [[NSTabView alloc] init];
-    NSTabViewItem* status = [[NSTabViewItem alloc] initWithIdentifier:@"status"];
-    status.label = @"Status";
-    _statusScroll = [self textScroll:&_statusView];
-    status.view = _statusScroll;
-    [_tabs addTabViewItem:status];
+    // Sidebar: the server's status and the room, as a source list.
+    _sidebar = [[NSTableView alloc] init];
+    [_sidebar addTableColumn:[[NSTableColumn alloc] initWithIdentifier:@"place"]];
+    _sidebar.headerView = nil;
+    _sidebar.style = NSTableViewStyleSourceList;
+    _sidebar.floatsGroupRows = NO;
+    _sidebar.dataSource = self;
+    _sidebar.delegate = self;
+    NSScrollView* sidebarScroll = [[NSScrollView alloc] init];
+    sidebarScroll.documentView = _sidebar;
+    sidebarScroll.drawsBackground = NO;
+    sidebarScroll.hasVerticalScroller = YES;
+    sidebarScroll.autohidesScrollers = YES;
 
-    _roomTab = [[NSTabViewItem alloc] initWithIdentifier:@"room"];
-    _roomTab.label = @"Room";
-    NSView* room = [[NSView alloc] init];
+    // Conversation: the status log or the room (comic page or plain text).
+    NSView* content = [[NSView alloc] init];
+    _statusScroll = [self textScroll:&_statusView];
+    _roomPane = [[NSView alloc] init];
     _pageScroll = [[NSScrollView alloc] init];
     _pageScroll.hasVerticalScroller = YES;
+    _pageScroll.autohidesScrollers = YES;
     _pageScroll.drawsBackground = YES;
     _pageScroll.backgroundColor = NSColor.textBackgroundColor;
     _pageHolder = [[CCFlippedView alloc] initWithFrame:NSMakeRect(0, 0, 600, 400)];
@@ -445,103 +495,225 @@ static NSString* const kToolItems[][3] = {
     _pageScroll.documentView = _pageHolder;
     _textScroll = [self textScroll:&_roomView];
     _textScroll.hidden = YES;
-    for (NSView* v in @[_pageScroll, _textScroll]) {
-        v.translatesAutoresizingMaskIntoConstraints = NO;
-        [room addSubview:v];
+    auto fill = [](NSView* view, NSView* into) {
+        view.translatesAutoresizingMaskIntoConstraints = NO;
+        [into addSubview:view];
         [NSLayoutConstraint activateConstraints:@[
-            [v.leadingAnchor constraintEqualToAnchor:room.leadingAnchor], [v.trailingAnchor constraintEqualToAnchor:room.trailingAnchor],
-            [v.topAnchor constraintEqualToAnchor:room.topAnchor], [v.bottomAnchor constraintEqualToAnchor:room.bottomAnchor]]];
-    }
-    _roomTab.view = room;
-    [_tabs addTabViewItem:_roomTab];
+            [view.leadingAnchor constraintEqualToAnchor:into.leadingAnchor], [view.trailingAnchor constraintEqualToAnchor:into.trailingAnchor],
+            [view.topAnchor constraintEqualToAnchor:into.topAnchor], [view.bottomAnchor constraintEqualToAnchor:into.bottomAnchor]]];
+    };
+    fill(_pageScroll, _roomPane);
+    fill(_textScroll, _roomPane);
+    NSView* conversation = [[NSView alloc] init];
+    fill(_roomPane, conversation);
+    fill(_statusScroll, conversation);
+    _statusScroll.hidden = YES;
 
-    // Compose row.
+    // Compose bar.
     _input = [NSTextField textFieldWithString:@""];
-    _input.placeholderString = @"Type here and press Return to say it";
+    _input.placeholderString = @"Say something, then press Return";
+    _input.bezelStyle = NSTextFieldRoundedBezel;
+    _input.controlSize = NSControlSizeLarge;
     _input.target = self;
     _input.action = @selector(sayAction:);
+    NSButton* say = [self glyphButton:@"glyphs/say" title:@"Say" tip:@"Say it (Return)" mode:SpeechMode::say];
+    say.controlSize = NSControlSizeLarge;
     NSStackView* compose = [NSStackView stackViewWithViews:@[
-        _input,
-        [self glyphButton:@"glyphs/say" title:@"Send" tip:@"Say it (Return)" mode:SpeechMode::say],
+        _input, say,
         [self glyphButton:@"glyphs/think" title:nil tip:@"Think it" mode:SpeechMode::think],
         [self glyphButton:@"glyphs/whisper" title:nil tip:@"Whisper it" mode:SpeechMode::whisper],
         [self glyphButton:@"glyphs/action" title:nil tip:@"Do it (an action)" mode:SpeechMode::action]]];
+    compose.spacing = 6;
     [_input setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
-    NSStackView* left = [NSStackView stackViewWithViews:@[_tabs, compose]];
-    left.orientation = NSUserInterfaceLayoutOrientationVertical;
-    left.spacing = 6;
-    left.edgeInsets = NSEdgeInsetsMake(6, 8, 6, 4);
-    [compose.widthAnchor constraintEqualToAnchor:left.widthAnchor constant:-12].active = YES;
-    [_tabs.widthAnchor constraintEqualToAnchor:left.widthAnchor constant:-12].active = YES;
 
-    // Member pane: members, character, emotion wheel.
-    _members = [[NSTableView alloc] init];
-    NSTableColumn* column = [[NSTableColumn alloc] initWithIdentifier:@"member"];
-    [_members addTableColumn:column];
-    _members.headerView = nil;
-    _members.rowHeight = 44;
-    _members.dataSource = self;
-    _members.delegate = self;
-    _members.style = NSTableViewStyleSourceList;
-    NSScrollView* memberScroll = [[NSScrollView alloc] init];
-    memberScroll.documentView = _members;
-    memberScroll.hasVerticalScroller = YES;
-    _preview = [[NSImageView alloc] init];
-    _preview.imageScaling = NSImageScaleProportionallyUpOrDown;
-    _preview.toolTip = @"Your character";
-    [_preview setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationVertical];
-    _wheel = [[CCWheelView alloc] init];
-    _wheel.owner = self;
-    _wheel.toolTip = @"Emotion wheel: pick the face for your next line";
-    [_wheel.heightAnchor constraintEqualToConstant:176].active = YES;
-    NSStackView* lower = [NSStackView stackViewWithViews:@[_preview, _wheel]];
-    lower.orientation = NSUserInterfaceLayoutOrientationVertical;
-    lower.distribution = NSStackViewDistributionFill;
-    [_preview.widthAnchor constraintEqualToAnchor:lower.widthAnchor].active = YES;
-    [_wheel.widthAnchor constraintEqualToAnchor:lower.widthAnchor].active = YES;
-    NSSplitView* right = [[NSSplitView alloc] init];
-    right.vertical = NO;
-    right.dividerStyle = NSSplitViewDividerStyleThin;
-    [right addArrangedSubview:memberScroll];
-    [right addArrangedSubview:lower];
-    [right.widthAnchor constraintGreaterThanOrEqualToConstant:220].active = YES;
-
-    NSSplitView* split = [[NSSplitView alloc] init];
-    split.vertical = YES;
-    split.dividerStyle = NSSplitViewDividerStyleThin;
-    [split addArrangedSubview:left];
-    [split addArrangedSubview:right];
-    [split setHoldingPriority:NSLayoutPriorityDefaultLow - 1 forSubviewAtIndex:0];
-    [split setHoldingPriority:NSLayoutPriorityDefaultLow + 1 forSubviewAtIndex:1];
-
-    // Status bar.
+    // Status line under the compose bar.
     _statusLabel = [NSTextField labelWithString:@""];
     _statusLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     [_statusLabel setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
     _tlsLabel = [NSTextField labelWithString:@""];
-    _countLabel = [NSTextField labelWithString:@""];
-    for (NSTextField* f in @[_statusLabel, _tlsLabel, _countLabel]) {
+    for (NSTextField* f in @[_statusLabel, _tlsLabel]) {
         f.font = [NSFont systemFontOfSize:11];
         f.textColor = NSColor.secondaryLabelColor;
     }
-    NSStackView* bar = [NSStackView stackViewWithViews:@[_statusLabel, _tlsLabel, _countLabel]];
-    bar.edgeInsets = NSEdgeInsetsMake(3, 10, 4, 10);
-    bar.spacing = 14;
+    NSStackView* footer = [NSStackView stackViewWithViews:@[_statusLabel, _tlsLabel]];
+    footer.spacing = 14;
+    NSBox* rule = [[NSBox alloc] init];
+    rule.boxType = NSBoxSeparator;
+    for (NSView* v in @[conversation, rule, compose, footer]) {
+        v.translatesAutoresizingMaskIntoConstraints = NO;
+        [content addSubview:v];
+    }
+    [NSLayoutConstraint activateConstraints:@[
+        [conversation.topAnchor constraintEqualToAnchor:content.safeAreaLayoutGuide.topAnchor],
+        [conversation.leadingAnchor constraintEqualToAnchor:content.leadingAnchor],
+        [conversation.trailingAnchor constraintEqualToAnchor:content.trailingAnchor],
+        [rule.topAnchor constraintEqualToAnchor:conversation.bottomAnchor],
+        [rule.leadingAnchor constraintEqualToAnchor:content.leadingAnchor],
+        [rule.trailingAnchor constraintEqualToAnchor:content.trailingAnchor],
+        [compose.topAnchor constraintEqualToAnchor:rule.bottomAnchor constant:10],
+        [compose.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:12],
+        [compose.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-12],
+        [footer.topAnchor constraintEqualToAnchor:compose.bottomAnchor constant:6],
+        [footer.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:14],
+        [footer.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-14],
+        [footer.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-8]]];
 
-    NSStackView* outer = [NSStackView stackViewWithViews:@[split, bar]];
-    outer.orientation = NSUserInterfaceLayoutOrientationVertical;
-    outer.spacing = 0;
-    [split.widthAnchor constraintEqualToAnchor:outer.widthAnchor].active = YES;
-    [bar.widthAnchor constraintEqualToAnchor:outer.widthAnchor].active = YES;
-    self.window.contentView = outer;
-    [self.window setContentSize:NSMakeSize(1120, 740)];
-    [split setPosition:860 ofDividerAtIndex:0];
-    [right setPosition:260 ofDividerAtIndex:0];
+    // Inspector: the people in the room, then you (character and emotion wheel).
+    _members = [[NSTableView alloc] init];
+    [_members addTableColumn:[[NSTableColumn alloc] initWithIdentifier:@"member"]];
+    _members.headerView = nil;
+    _members.rowHeight = 44;
+    _members.style = NSTableViewStyleInset;
+    _members.backgroundColor = NSColor.clearColor;
+    _members.dataSource = self;
+    _members.delegate = self;
+    NSScrollView* memberScroll = [[NSScrollView alloc] init];
+    memberScroll.documentView = _members;
+    memberScroll.drawsBackground = NO;
+    memberScroll.hasVerticalScroller = YES;
+    memberScroll.autohidesScrollers = YES;
+    _countLabel = SectionLabel(@"PEOPLE");
+    NSTextField* you = SectionLabel(@"YOU");
+    _preview = [[NSImageView alloc] init];
+    _preview.imageScaling = NSImageScaleProportionallyUpOrDown;
+    _preview.toolTip = @"Your character";
+    _wheel = [[CCWheelView alloc] init];
+    _wheel.owner = self;
+    _wheel.toolTip = @"Emotion wheel: pick the face for your next line";
+    NSView* inspector = [[NSView alloc] init];
+    for (NSView* v in @[_countLabel, memberScroll, you, _preview, _wheel]) {
+        v.translatesAutoresizingMaskIntoConstraints = NO;
+        [inspector addSubview:v];
+        if (v == _countLabel || v == you) {
+            [v.leadingAnchor constraintEqualToAnchor:inspector.leadingAnchor constant:16].active = YES;
+        } else {
+            [v.leadingAnchor constraintEqualToAnchor:inspector.leadingAnchor constant:4].active = YES;
+            [v.trailingAnchor constraintEqualToAnchor:inspector.trailingAnchor constant:-4].active = YES;
+        }
+    }
+    [NSLayoutConstraint activateConstraints:@[
+        [_countLabel.topAnchor constraintEqualToAnchor:inspector.safeAreaLayoutGuide.topAnchor constant:10],
+        [memberScroll.topAnchor constraintEqualToAnchor:_countLabel.bottomAnchor constant:4],
+        [memberScroll.heightAnchor constraintGreaterThanOrEqualToConstant:120],
+        [you.topAnchor constraintEqualToAnchor:memberScroll.bottomAnchor constant:10],
+        [_preview.topAnchor constraintEqualToAnchor:you.bottomAnchor constant:4],
+        [_preview.heightAnchor constraintEqualToConstant:200],
+        [_wheel.topAnchor constraintEqualToAnchor:_preview.bottomAnchor constant:4],
+        [_wheel.heightAnchor constraintEqualToConstant:170],
+        [_wheel.bottomAnchor constraintEqualToAnchor:inspector.bottomAnchor constant:-10]]];
+
+    _split = [[NSSplitViewController alloc] init];
+    NSSplitViewItem* side = [NSSplitViewItem sidebarWithViewController:Pane(sidebarScroll)];
+    side.minimumThickness = 170;
+    side.maximumThickness = 300;
+    NSSplitViewItem* middle = [NSSplitViewItem splitViewItemWithViewController:Pane(content)];
+    middle.minimumThickness = 420;
+    NSSplitViewItem* right = nil;
+    if (@available(macOS 14.0, *)) right = [NSSplitViewItem inspectorWithViewController:Pane(inspector)];
+    else right = [NSSplitViewItem splitViewItemWithViewController:Pane(inspector)];
+    right.canCollapse = YES;
+    right.minimumThickness = 230;
+    right.maximumThickness = 360;
+    for (NSSplitViewItem* item in @[side, middle, right]) [_split addSplitViewItem:item];
+    self.window.contentViewController = _split;
+    [self.window setContentSize:NSMakeSize(1180, 760)];
+    [_split.splitView layoutSubtreeIfNeeded];
+    [_split.splitView setPosition:200 ofDividerAtIndex:0];
+    [_split.splitView setPosition:1180 - 270 ofDividerAtIndex:1];
+    [self showStatus];
+}
+
+// --- sidebar: server status, then the room
+- (bool)inRoom { return _session && !_session->channel().empty(); }
+- (NSInteger)sidebarRows { return [self inRoom] ? 4 : 3; }
+- (void)showStatus {
+    _showingStatus = true;
+    _statusScroll.hidden = NO;
+    _roomPane.hidden = YES;
+    if (_sidebar.numberOfRows > 1 && _sidebar.selectedRow != 1) [_sidebar selectRowIndexes:[NSIndexSet indexSetWithIndex:1] byExtendingSelection:NO];
+}
+- (void)showRoom {
+    if (![self inRoom]) return;
+    _showingStatus = false;
+    _statusScroll.hidden = YES;
+    _roomPane.hidden = NO;
+    _pageDirty = true;
+    if (_sidebar.numberOfRows > 3 && _sidebar.selectedRow != 3) [_sidebar selectRowIndexes:[NSIndexSet indexSetWithIndex:3] byExtendingSelection:NO];
+}
+- (BOOL)tableView:(NSTableView*)tableView isGroupRow:(NSInteger)row {
+    return tableView == _sidebar && (row == 0 || row == 2);
+}
+- (BOOL)tableView:(NSTableView*)tableView shouldSelectRow:(NSInteger)row {
+    return tableView != _sidebar || (row == 1 || row == 3);
+}
+- (void)tableViewSelectionDidChange:(NSNotification*)note {
+    if (note.object != _sidebar) return;
+    if (_sidebar.selectedRow == 1) [self showStatus];
+    else if (_sidebar.selectedRow == 3) [self showRoom];
+}
+- (NSView*)sidebarCell:(NSInteger)row {
+    if (row == 0 || row == 2) {
+        NSTableCellView* head = [_sidebar makeViewWithIdentifier:@"head" owner:self];
+        if (!head) {
+            head = [[NSTableCellView alloc] init];
+            head.identifier = @"head";
+            NSTextField* text = [NSTextField labelWithString:@""];
+            text.translatesAutoresizingMaskIntoConstraints = NO;
+            head.textField = text;
+            [head addSubview:text];
+            [NSLayoutConstraint activateConstraints:@[
+                [text.leadingAnchor constraintEqualToAnchor:head.leadingAnchor constant:2],
+                [text.trailingAnchor constraintLessThanOrEqualToAnchor:head.trailingAnchor],
+                [text.centerYAnchor constraintEqualToAnchor:head.centerYAnchor]]];
+        }
+        std::string network = _session ? _session->networkName() : std::string{};
+        if (network.empty()) network = _server.network.empty() ? _server.host : _server.network;
+        head.textField.stringValue = row == 0 ? (network.empty() ? @"Not Connected" : NS(network)) : @"Rooms";
+        return head;
+    }
+    NSTableCellView* cell = [_sidebar makeViewWithIdentifier:@"place" owner:self];
+    if (!cell) {
+        cell = [[NSTableCellView alloc] init];
+        cell.identifier = @"place";
+        NSImageView* image = [[NSImageView alloc] init];
+        NSTextField* text = [NSTextField labelWithString:@""];
+        text.lineBreakMode = NSLineBreakByTruncatingTail;
+        cell.imageView = image;
+        cell.textField = text;
+        for (NSView* v in @[image, text]) {
+            v.translatesAutoresizingMaskIntoConstraints = NO;
+            [cell addSubview:v];
+        }
+        [NSLayoutConstraint activateConstraints:@[
+            [image.widthAnchor constraintEqualToConstant:18], [image.heightAnchor constraintEqualToConstant:18],
+            [image.leadingAnchor constraintEqualToAnchor:cell.leadingAnchor constant:4],
+            [image.centerYAnchor constraintEqualToAnchor:cell.centerYAnchor],
+            [text.leadingAnchor constraintEqualToAnchor:image.trailingAnchor constant:6],
+            [text.trailingAnchor constraintLessThanOrEqualToAnchor:cell.trailingAnchor constant:-4],
+            [text.centerYAnchor constraintEqualToAnchor:cell.centerYAnchor]]];
+    }
+    if (row == 1) {
+        cell.textField.stringValue = @"Status";
+        cell.imageView.image = ImageOf(_engine->icon("icons/tosrv", 18, 2));
+    } else {
+        cell.textField.stringValue = NS(_session->channel());
+        cell.imageView.image = ImageOf(_engine->icon("glyphs/comic", 18, 2));
+    }
+    return cell;
+}
+- (void)refreshSidebar {
+    const bool status = _showingStatus || ![self inRoom];
+    [_sidebar reloadData];
+    if (status) [self showStatus];
+    else [self showRoom];
 }
 
 // --- members
-- (NSInteger)numberOfRowsInTableView:(NSTableView*)tableView { return NSInteger(_memberNames.size()); }
+- (NSInteger)numberOfRowsInTableView:(NSTableView*)tableView {
+    return tableView == _sidebar ? [self sidebarRows] : NSInteger(_memberNames.size());
+}
 - (NSView*)tableView:(NSTableView*)tableView viewForTableColumn:(NSTableColumn*)column row:(NSInteger)row {
+    if (tableView == _sidebar) return [self sidebarCell:row];
     NSTableCellView* cell = [tableView makeViewWithIdentifier:@"member" owner:self];
     if (!cell) {
         cell = [[NSTableCellView alloc] init];
@@ -566,7 +738,7 @@ static NSString* const kToolItems[][3] = {
 - (void)refreshMembers {
     _memberNames = _session && !_session->channel().empty() ? _engine->members() : std::vector<std::string>{};
     [_members reloadData];
-    _countLabel.stringValue = _memberNames.empty() ? @"" : [NSString stringWithFormat:@"%zu member(s)", _memberNames.size()];
+    _countLabel.stringValue = _memberNames.empty() ? @"PEOPLE" : [NSString stringWithFormat:@"PEOPLE · %zu", _memberNames.size()];
     [self refreshPreview];
 }
 - (void)refreshPreview {
@@ -632,7 +804,7 @@ static NSString* const kToolItems[][3] = {
     if (dark != _dark) { _dark = dark; _engine->setDark(dark); _pageDirty = true; [self refreshPreview]; }
     const NSSize visible = _pageScroll.contentSize;
     if (!NSEqualSizes(visible, _pageSize)) { _pageSize = visible; _pageDirty = true; }
-    if (!_pageDirty || _textMode || visible.width < 10) return;
+    if (!_pageDirty || _textMode || _roomPane.hidden || visible.width < 10) return;
     _pageDirty = false;
     const NSRect shown = _pageScroll.documentVisibleRect;
     const bool atBottom = NSMaxY(shown) >= NSHeight(_pageHolder.frame) - 8;
@@ -663,7 +835,12 @@ static NSString* const kToolItems[][3] = {
     if (network.empty()) network = _server.network.empty() ? _server.host : _server.network;
     const std::string room = _session ? _session->channel() : std::string{};
     self.window.title = network.empty() ? @"Comic Chat" : [NSString stringWithFormat:@"%@ - %@", NS(network), room.empty() ? @"Status" : NS(room)];
-    _roomTab.label = room.empty() ? @"Room" : NS(room);
+    if (!_session) self.window.subtitle = @"Not connected";
+    else if (!_connection) self.window.subtitle = @"Disconnected";
+    else if (!_session || !_session->registered()) self.window.subtitle = @"Connecting…";
+    else if (_tlsLabel.stringValue.length) self.window.subtitle = _tlsLabel.stringValue;
+    else self.window.subtitle = _server.tls ? @"Connected" : @"Connected · not encrypted";
+    [self refreshSidebar];
 }
 
 // --- sending
@@ -753,6 +930,7 @@ static NSString* const kToolItems[][3] = {
         if (pq) label = [label stringByAppendingString:@" · post-quantum"];
         w->_tlsLabel.stringValue = label;
         w->_tlsLabel.toolTip = NS(protection);
+        [w updateTitle];
     };
     e.network = [weakSelf](const std::string&) { [weakSelf updateTitle]; };
     e.joined = [weakSelf](const std::string&) {
@@ -760,9 +938,9 @@ static NSString* const kToolItems[][3] = {
         if (!w) return;
         w->_engine->beginChannel(w->_session->nick());
         w->_roomView.string = @"";
-        [w->_tabs selectTabViewItem:w->_roomTab];
         w->_pageDirty = true;
         [w updateTitle];
+        [w showRoom];
         [w refreshMembers];
     };
     e.left = [weakSelf](const std::string&) {
@@ -845,6 +1023,7 @@ static NSString* const kToolItems[][3] = {
     nw_endpoint_t endpoint = nw_endpoint_create_host(target.host.c_str(), std::to_string(target.port).c_str());
     nw_connection_t connection = nw_connection_create(endpoint, parameters);
     _connection = connection;
+    [self updateTitle];
     nw_connection_set_queue(connection, dispatch_get_main_queue());
     __weak CCChatWindow* weakSelf = self;
     nw_connection_set_state_changed_handler(connection, ^(nw_connection_state_t state, nw_error_t error) {
@@ -894,13 +1073,14 @@ static NSString* const kToolItems[][3] = {
     _textMode = on;
     _textScroll.hidden = !on;
     _pageScroll.hidden = on;
-    [_tabs selectTabViewItem:_roomTab];
+    _modeGroup.selectedIndex = on ? 1 : 0;
+    [self showRoom];
     _pageDirty = true;
 }
 - (IBAction)comicAction:(id)sender { [self setTextMode:false]; }
 - (IBAction)textAction:(id)sender { [self setTextMode:true]; }
-- (IBAction)statusTabAction:(id)sender { [_tabs selectTabViewItemAtIndex:0]; }
-- (IBAction)roomTabAction:(id)sender { [_tabs selectTabViewItem:_roomTab]; }
+- (IBAction)statusTabAction:(id)sender { [self showStatus]; }
+- (IBAction)roomTabAction:(id)sender { [self showRoom]; }
 - (IBAction)favoriteAction:(id)sender {
     if (!_session || !_session->registered()) return;
     auto list = LoadServers(@"favorites");
@@ -974,7 +1154,20 @@ static NSString* const kToolItems[][3] = {
         case 3: [w snapshot:@"mac-text.png" of:w.window]; [w setTextMode:false]; [w setBubbles:0]; ApplyTheme(@"dark"); break;
         case 4: [w snapshot:@"mac-dark.png" of:w.window]; ApplyTheme(@"light"); [w statusTabAction:nil]; break;
         case 5: [w snapshot:@"mac-status.png" of:w.window]; [w connectAction:nil]; break;
-        case 6: if (w.window.attachedSheet) [w snapshot:@"mac-connect.png" of:w.window.attachedSheet]; break;
+        case 6:
+            if (NSWindow* sheet = w.window.attachedSheet) {
+                [w snapshot:@"mac-connect.png" of:sheet];
+                [w.window endSheet:sheet];
+            }
+            [NSApp sendAction:NSSelectorFromString(@"showSettings:") to:nil from:nil];
+            break;
+        case 7:
+            if (gSettings) {
+                [w snapshot:@"mac-settings.png" of:gSettings];
+                ((NSTabViewController*)gSettings.contentViewController).selectedTabViewItemIndex = 1;
+            }
+            break;
+        case 8: if (gSettings) [w snapshot:@"mac-settings-comics.png" of:gSettings]; break;
         default:
             [timer invalidate];
             printf("self-test screenshots written to %s\n", gSelfTestDir.UTF8String);
@@ -989,6 +1182,10 @@ static NSString* const kToolItems[][3] = {
 // ---------------------------------------------------------------- application
 @interface CCAppDelegate : NSObject <NSApplicationDelegate>
 @end
+
+static NSMenuItem* Chosen(id sender) {
+    return [sender isKindOfClass:NSPopUpButton.class] ? [(NSPopUpButton*)sender selectedItem] : (NSMenuItem*)sender;
+}
 
 @implementation CCAppDelegate
 - (CCChatWindow*)active {
@@ -1014,6 +1211,7 @@ static NSString* const kToolItems[][3] = {
     };
     top([self menu:@"Comic Chat" items:@[
         [self item:@"About Comic Chat" action:@selector(about:) key:nil], NSMenuItem.separatorItem,
+        [self item:@"Settings…" action:@selector(showSettings:) key:@","], NSMenuItem.separatorItem,
         [self item:@"Hide Comic Chat" action:@selector(hide:) key:@"h"], NSMenuItem.separatorItem,
         [self item:@"Quit Comic Chat" action:@selector(terminate:) key:@"q"]]]);
     top([self menu:@"File" items:@[
@@ -1063,9 +1261,18 @@ static NSString* const kToolItems[][3] = {
     columnItem.submenu = [self menu:@"Panels per Row" items:columns];
     NSMenuItem* comic = [self item:@"Comic Strip" action:@selector(comicAction:) key:@"C"];
     NSMenuItem* text = [self item:@"Plain Text" action:@selector(textAction:) key:@"T"];
-    top([self menu:@"View" items:@[comic, text, NSMenuItem.separatorItem, themeItem, bubbleItem, columnItem,
+    NSMenuItem* sidebar = [self item:@"Toggle Sidebar" action:@selector(toggleSidebar:) key:@"s"];
+    sidebar.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagCommand;
+    NSMutableArray* panes = [NSMutableArray arrayWithObject:sidebar];
+    if (@available(macOS 14.0, *)) {
+        NSMenuItem* inspector = [self item:@"Toggle Inspector" action:@selector(toggleInspector:) key:@"i"];
+        inspector.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagCommand;
+        [panes addObject:inspector];
+    }
+    [panes addObject:NSMenuItem.separatorItem];
+    top([self menu:@"View" items:[panes arrayByAddingObjectsFromArray:@[comic, text, NSMenuItem.separatorItem, themeItem, bubbleItem, columnItem,
         [self item:@"Choose Character…" action:@selector(characterAction:) key:nil],
-        [self item:@"Choose Backdrop…" action:@selector(backdropAction:) key:nil]]]);
+        [self item:@"Choose Backdrop…" action:@selector(backdropAction:) key:nil]]]]);
     top([self menu:@"Room" items:@[
         [self item:@"Join Room…" action:@selector(joinAction:) key:@"j"],
         [self item:@"Leave Room" action:@selector(leaveAction:) key:nil]]]);
@@ -1111,21 +1318,107 @@ static NSString* const kToolItems[][3] = {
     [w showWindow:nil];
     [w showConnectSheet:nullptr];
 }
-- (IBAction)theme:(NSMenuItem*)sender {
-    [Defaults() setObject:sender.representedObject forKey:@"theme"];
-    ApplyTheme(sender.representedObject);
+- (IBAction)theme:(id)sender {
+    NSMenuItem* chosen = Chosen(sender);
+    [Defaults() setObject:chosen.representedObject forKey:@"theme"];
+    ApplyTheme(chosen.representedObject);
 }
-- (IBAction)bubbles:(NSMenuItem*)sender {
-    [Defaults() setInteger:sender.tag forKey:@"bubbles"];
-    for (CCChatWindow* w in gWindows) [w setBubbles:int(sender.tag)];
+- (IBAction)bubbles:(id)sender {
+    const NSInteger tag = Chosen(sender).tag;
+    [Defaults() setInteger:tag forKey:@"bubbles"];
+    for (CCChatWindow* w in gWindows) [w setBubbles:int(tag)];
 }
-- (IBAction)panelColumns:(NSMenuItem*)sender {
-    [Defaults() setInteger:sender.tag forKey:@"panelColumns"];
-    for (CCChatWindow* w in gWindows) [w setPanelColumns:int(sender.tag)];
+- (IBAction)panelColumns:(id)sender {
+    const NSInteger tag = Chosen(sender).tag;
+    [Defaults() setInteger:tag forKey:@"panelColumns"];
+    for (CCChatWindow* w in gWindows) [w setPanelColumns:int(tag)];
 }
-- (IBAction)panelSize:(NSMenuItem*)sender {
-    [Defaults() setInteger:sender.tag forKey:@"panelSize"];
-    for (CCChatWindow* w in gWindows) [w setPanelSize:int(sender.tag)];
+- (IBAction)panelSize:(id)sender {
+    const NSInteger tag = Chosen(sender).tag;
+    [Defaults() setInteger:tag forKey:@"panelSize"];
+    for (CCChatWindow* w in gWindows) [w setPanelSize:int(tag)];
+}
+
+// --- Settings window (Comic Chat > Settings…, Command-comma)
+- (NSPopUpButton*)popup:(NSArray<NSString*>*)titles values:(NSArray*)values action:(SEL)action selected:(id)current {
+    NSPopUpButton* popup = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+    popup.autoenablesItems = NO;
+    for (NSUInteger i = 0; i < titles.count; ++i) {
+        [popup addItemWithTitle:titles[i]];
+        NSMenuItem* item = popup.lastItem;
+        if ([values[i] isKindOfClass:NSString.class]) item.representedObject = values[i];
+        else item.tag = [values[i] integerValue];
+        if ([values[i] isEqual:current]) [popup selectItem:item];
+    }
+    popup.target = self;
+    popup.action = action;
+    return popup;
+}
+- (NSViewController*)settingsPane:(NSArray<NSArray*>*)rows note:(NSString*)note {
+    NSMutableArray* cells = [NSMutableArray array];
+    for (NSArray* row in rows) {
+        NSTextField* label = [NSTextField labelWithString:row[0]];
+        label.alignment = NSTextAlignmentRight;
+        [cells addObject:@[label, row[1]]];
+    }
+    NSGridView* grid = [NSGridView gridViewWithViews:cells];
+    grid.rowSpacing = 10;
+    grid.columnSpacing = 8;
+    [grid columnAtIndex:0].xPlacement = NSGridCellPlacementTrailing;
+    grid.rowAlignment = NSGridRowAlignmentFirstBaseline;
+    NSTextField* hint = [NSTextField wrappingLabelWithString:note];
+    hint.font = [NSFont systemFontOfSize:11];
+    hint.textColor = NSColor.secondaryLabelColor;
+    NSView* view = [[NSView alloc] init];
+    for (NSView* v in @[grid, hint]) {
+        v.translatesAutoresizingMaskIntoConstraints = NO;
+        [view addSubview:v];
+    }
+    [NSLayoutConstraint activateConstraints:@[
+        [view.widthAnchor constraintEqualToConstant:460],
+        [grid.topAnchor constraintEqualToAnchor:view.topAnchor constant:22],
+        [grid.centerXAnchor constraintEqualToAnchor:view.centerXAnchor],
+        [hint.topAnchor constraintEqualToAnchor:grid.bottomAnchor constant:14],
+        [hint.leadingAnchor constraintEqualToAnchor:view.leadingAnchor constant:40],
+        [hint.trailingAnchor constraintEqualToAnchor:view.trailingAnchor constant:-40],
+        [hint.bottomAnchor constraintEqualToAnchor:view.bottomAnchor constant:-22]]];
+    return Pane(view);
+}
+- (IBAction)showSettings:(id)sender {
+    // Rebuilt when it opens, so the choices match changes made from the menus.
+    if (gSettings && !gSettings.visible) gSettings = nil;
+    if (!gSettings) {
+        NSUserDefaults* d = Defaults();
+        NSViewController* look = [self settingsPane:@[
+            @[@"Appearance:", [self popup:@[@"Match System", @"Light", @"Dark"] values:@[@"system", @"light", @"dark"]
+                                   action:@selector(theme:) selected:[d stringForKey:@"theme"] ?: @"system"]],
+            @[@"Chat bubbles:", [self popup:@[@"Classic", @"Rounded", @"Square", @"Soft"] values:@[@0, @1, @2, @3]
+                                     action:@selector(bubbles:) selected:@([d integerForKey:@"bubbles"])]]]
+            note:@"Classic bubbles are the 1996 shapes; the others are drawn with the remastered art."];
+        NSViewController* comics = [self settingsPane:@[
+            @[@"Panels per row:", [self popup:@[@"Automatic (fit the window)", @"1", @"2", @"3", @"4", @"5", @"6"]
+                                       values:@[@0, @1, @2, @3, @4, @5, @6] action:@selector(panelColumns:)
+                                     selected:@([d integerForKey:@"panelColumns"])]],
+            @[@"Panel size:", [self popup:@[@"Small (more per row)", @"Classic", @"Large (fewer per row)"] values:@[@0, @1, @2]
+                                   action:@selector(panelSize:)
+                                 selected:@([d objectForKey:@"panelSize"] ? [d integerForKey:@"panelSize"] : 1)]]]
+            note:@"Automatic fits as many whole panels across the page as the window allows; the panel size sets how small they may get."];
+        NSTabViewController* tabs = [[NSTabViewController alloc] init];
+        tabs.tabStyle = NSTabViewControllerTabStyleToolbar;
+        NSArray* specs = @[@[look, @"General", @"gearshape"], @[comics, @"Comics", @"square.grid.3x2"]];
+        for (NSArray* spec in specs) {
+            NSTabViewItem* item = [NSTabViewItem tabViewItemWithViewController:spec[0]];
+            item.label = spec[1];
+            item.image = [NSImage imageWithSystemSymbolName:spec[2] accessibilityDescription:spec[1]];
+            [tabs addTabViewItem:item];
+        }
+        gSettings = [NSWindow windowWithContentViewController:tabs];
+        gSettings.styleMask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable;
+        gSettings.title = @"Settings";
+        gSettings.releasedWhenClosed = NO;
+        [gSettings center];
+    }
+    [gSettings makeKeyAndOrderFront:nil];
 }
 - (BOOL)validateMenuItem:(NSMenuItem*)item {
     if (item.action == @selector(panelColumns:)) item.state = [Defaults() integerForKey:@"panelColumns"] == item.tag;

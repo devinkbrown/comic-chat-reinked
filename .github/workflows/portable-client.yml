@@ -219,7 +219,7 @@ jobs:
           python3 .github/scripts/native-fixture-server.py 16667 120 &
           sleep 1
           "build/portable-macos/Comic Chat.app/Contents/MacOS/Comic Chat" --self-test "$RUNNER_TEMP/mac-shots" 127.0.0.1 16667
-          for shot in room rounded three-per-row text dark status connect; do test -s "$RUNNER_TEMP/mac-shots/mac-$shot.png"; done
+          for shot in room rounded three-per-row text dark status connect settings settings-comics; do test -s "$RUNNER_TEMP/mac-shots/mac-$shot.png"; done
 
       - name: Upload the native app screenshots
         if: always()
