@@ -189,6 +189,7 @@ const INT ERR_NONICKNAMEGIVEN			= 431;
 const INT ERR_ERRONEUSNICKNAME			= 432;
 const INT ERR_NICKNAMEINUSE				= 433; 
 const INT ERR_NICKCOLLISION				= 436;
+const INT ERR_UNAVAILRESOURCE			= 437;	// Solanum and UnrealIRCd hold a nickname after a collision
 const INT ERR_NICKTOOFAST				= 438;
 const INT ERR_NICKNOCHANGE				= 439;
 // Channels

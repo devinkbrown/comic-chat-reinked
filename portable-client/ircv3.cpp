@@ -1041,18 +1041,47 @@ void Session::reset(std::string nick) {
     members_.clear();
 }
 
-std::string Session::fold(std::string_view name) const {
+std::string fold_name(std::string_view name, std::string_view casemapping) {
     std::string result(name);
     for (char& c : result) {
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-        else if (casemapping_ != "ascii") {
+        else if (casemapping != "ascii") {
             if (c == '[') c = '{';
             else if (c == ']') c = '}';
             else if (c == '\\') c = '|';
-            else if (c == '^' && casemapping_ == "rfc1459") c = '~';
+            else if (c == '^' && casemapping == "rfc1459") c = '~';
         }
     }
     return result;
+}
+
+std::optional<std::string> alternate_nick(std::string_view refused, std::string_view numeric, unsigned attempt) {
+    if (attempt >= 5 || (numeric != "432" && numeric != "433" && numeric != "437")) return std::nullopt;
+    constexpr std::string_view special = "[]\\`_^{|}";
+    std::string nick;
+    for (const char c : refused) {
+        const bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+        const bool later = (c >= '0' && c <= '9') || c == '-';
+        if (letter || special.find(c) != std::string_view::npos || (later && !nick.empty())) nick += c;
+    }
+    if (numeric == "432") {
+        // Too long, a bad character, or a name the server reserves: a short
+        // clean name, which every server accepts (RFC 1459 allows nine).
+        if (nick.size() > 9) nick.resize(9);
+        if (nick.empty() || nick == refused) nick = "ComicUser";
+        if (nick == refused) nick = "ComicUse" + std::string(1, char('0' + attempt));
+        return nick;
+    }
+    if (nick.empty()) nick = "ComicUser";
+    // Name_ first, then Name1, Name2... at the same length, so a server with a
+    // short NICKLEN does not answer 432 next.
+    if (attempt == 0) return nick + '_';
+    nick.back() = char('0' + attempt);
+    return nick;
+}
+
+std::string Session::fold(std::string_view name) const {
+    return fold_name(name, casemapping_);
 }
 
 bool Session::same(std::string_view a, std::string_view b) const {
@@ -1109,7 +1138,7 @@ Session::Change Session::receive(const Message& message) {
     const std::string who(nick_of(message.prefix));
     if (command == "JOIN" && !p.empty()) {
         const auto& room = p[0];
-        if (room.empty() || (room[0] != '#' && room[0] != '&')) return change;
+        if (!syntax_.is_channel(room)) return change;
         change.who = who;
         if (same(who, nick_)) {
             change.kind = Kind::joined;
@@ -1530,8 +1559,26 @@ void ServerSyntax::apply_isupport(const std::vector<std::string>& tokens) {
             if (n >= 1) modes_ = n;
         } else if (key == "-MODES") {
             modes_ = 0;
+        } else if (key == "CHANTYPES") {
+            if (value.size() <= 8) chantypes_ = value;
+        } else if (key == "-CHANTYPES") {
+            chantypes_ = "#&";
+        } else if (key == "STATUSMSG") {
+            if (value.size() <= 16) statusmsg_ = value;
+        } else if (key == "-STATUSMSG") {
+            statusmsg_.clear();
         }
     }
+}
+
+std::string_view ServerSyntax::status_target(std::string_view target, std::string* status) const {
+    // A real channel name may begin with one of the symbols (IRCX %#room).
+    if (is_channel(target)) return target;
+    std::size_t at = 0;
+    while (at < target.size() && statusmsg_.find(target[at]) != std::string::npos) ++at;
+    if (at == 0 || !is_channel(target.substr(at))) return target;
+    if (status) status->assign(target.substr(0, at));
+    return target.substr(at);
 }
 
 bool ServerSyntax::is_prefix_mode(char mode) const {

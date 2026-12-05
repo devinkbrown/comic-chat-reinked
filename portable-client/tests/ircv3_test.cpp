@@ -69,6 +69,60 @@ int main() {
         CHECK(feed(":irc.test 353 Me = #r :*boss !admin .owner @op +voice plain").members.size() == 6);
         CHECK(session.member("boss") && session.member("admin") && session.member("owner"));
     }
+    {
+        // ISUPPORT as UnrealIRCd 6, Solanum and InspIRCd 4 send it.
+        ircv3::ServerSyntax unreal;
+        unreal.apply_isupport({"PREFIX=(qaohv)~&@%+", "CHANMODES=beI,fkL,lFH,cdimnprstzCDGKMNOPQRSTVZ",
+                               "CHANTYPES=#", "STATUSMSG=~&@%+", "EXTBAN=~,acfjmnpqrtCGOST"});
+        auto bans = unreal.parse("+bb-e", {"~account:alice", "~time:5:*!*@spam", "~quiet:*!*@x"});
+        CHECK(bans.size() == 3 && bans[0].argument == "~account:alice" && bans[1].argument == "~time:5:*!*@spam");
+        CHECK(unreal.parse("+fL", {"[5j]:10", "#overflow"}).size() == 2 && unreal.parse("-L", {}).front().argument.empty());
+        std::string status;
+        CHECK(unreal.status_target("@#room", &status) == "#room" && status == "@");
+        CHECK(unreal.status_target("&#room") == "#room" && unreal.status_target("&local") == "&local");
+        CHECK(!unreal.is_channel("&local") && unreal.status_target("alice") == "alice");
+
+        ircv3::ServerSyntax solanum;
+        solanum.apply_isupport({"PREFIX=(ov)@+", "CHANMODES=eIbq,k,flj,CFLMPQSTcgimnprstuz", "CHANTYPES=&#",
+                                "STATUSMSG=@+", "EXTBAN=$,ajrxz"});
+        // q is the quiet list there, not an owner.
+        const auto quiet = solanum.parse("+qo", {"$a:troll", "op"});
+        CHECK(quiet.size() == 2 && !solanum.is_prefix_mode('q') && quiet[0].argument == "$a:troll");
+        CHECK(solanum.is_channel("&local") && solanum.status_target("&local") == "&local");
+        CHECK(solanum.status_target("+#room") == "#room" && solanum.status_target("%#room") == "%#room");
+
+        ircv3::ServerSyntax inspircd;
+        inspircd.apply_isupport({"PREFIX=(Yqaohv)!~&@%+", "CHANMODES=IXbegw,k,BEFHJLdfjl,ACKMNOPQRSTcimnprstuz",
+                                 "STATUSMSG=!~&@%+", "CHANTYPES=#"});
+        const auto named = inspircd.parse("+bw", {"account:alice", "o:*!*@trusted"});
+        CHECK(named.size() == 2 && named[1].argument == "o:*!*@trusted");
+        std::string_view official = "!@bob";
+        CHECK(inspircd.strip_prefixes(official) == "Yo" && official == "bob");
+
+        CHECK(ircv3::fold_name("Nick[A]^", "rfc1459") == "nick{a}~" && ircv3::fold_name("Nick[A]^", "ascii") == "nick[a]^");
+        CHECK(ircv3::fold_name("A^", "strict-rfc1459") == "a^");
+
+        // Registration refusals: in use, held after a collision, erroneous.
+        CHECK(ircv3::alternate_nick("Tester", "433", 0) == "Tester_");
+        CHECK(ircv3::alternate_nick("Tester_", "433", 1) == "Tester1");
+        CHECK(ircv3::alternate_nick("Tester", "437", 0) == "Tester_");
+        CHECK(ircv3::alternate_nick("1bad nick", "432", 0) == "badnick");
+        CHECK(ircv3::alternate_nick("AVeryLongNicknameIndeed", "432", 0) == "AVeryLong");
+        CHECK(ircv3::alternate_nick("NickServ", "432", 0) == "ComicUser");
+        CHECK(ircv3::alternate_nick("NickServ", "432", 2) == "ComicUser" && ircv3::alternate_nick("ComicUser", "432", 2) == "ComicUse2");
+        CHECK(!ircv3::alternate_nick("Tester", "433", 5) && !ircv3::alternate_nick("Tester", "401", 0));
+
+        ircv3::Session session;
+        session.reset("Me");
+        auto feed = [&](const char* text) { return session.receive(*ircv3::parse(text)); };
+        feed(":solanum.test 001 Me :hi");
+        feed(":solanum.test 005 Me CHANTYPES=&# PREFIX=(ov)@+ CASEMAPPING=rfc1459 :are supported");
+        CHECK(feed(":Me!u@h JOIN &local").kind == ircv3::Session::Change::Kind::joined);
+        CHECK(feed(":Me!u@h JOIN #forward").changed && session.channel() == "#forward");
+        CHECK(feed(":A[1]!u@h JOIN #FORWARD").kind == ircv3::Session::Change::Kind::member_joined);
+        CHECK(session.member("a{1}"));
+        CHECK(feed(":solanum.test 353 Me = #forward :@Me +b!u@h c").members.size() == 3 && session.member("b"));
+    }
 
     ircv3::LineBuffer buffer;
     std::vector<std::string> lines;

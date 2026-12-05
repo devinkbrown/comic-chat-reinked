@@ -70,6 +70,45 @@ static void sessionFlow() {
     CHECK(defaultServers().size() == 2 && defaultServers()[1].host == "irc.koach.com" && defaultServers()[1].insecure);
 }
 
+// What UnrealIRCd, Solanum and InspIRCd send that the classic flow above
+// does not: a held nickname, 005 syntax, STATUSMSG, invitations and modes.
+static void serverFamilyFlow() {
+    std::string sent;
+    std::vector<std::string> statuses, names, said;
+    IrcSession::Events events;
+    events.send = [&](std::string_view bytes) { sent.append(bytes); };
+    events.status = [&](const std::string& text) { statuses.push_back(text); };
+    events.names = [&](const std::vector<std::string>& list) { names = list; };
+    events.message = [&](const std::string& nick, const std::string& text, bool, bool) { said.push_back(nick + ": " + text); };
+    IrcSession session({"irc.example", "Tester", "#room", false, false, {}}, events);
+    session.connected();
+    CHECK(sent.find("CAP LS 302\r\n") != std::string::npos);
+    sent.clear();
+    // Solanum holds a nickname after a collision (437); a long one is erroneous (432).
+    session.receive(":srv 437 * Tester :Nick/channel is temporarily unavailable\r\n");
+    CHECK(sent == "NICK Tester_\r\n");
+    session.receive(":srv 432 * Tester_ :Erroneous Nickname\r\n");
+    CHECK(sent.find("NICK ComicUser\r\n") != std::string::npos);
+    session.receive(":srv 001 ComicUser :Welcome\r\n"
+                    ":srv 005 ComicUser PREFIX=(ov)@+ CHANTYPES=&# STATUSMSG=@+ CASEMAPPING=rfc1459 :are supported\r\n");
+    CHECK(session.registered() && session.nick() == "ComicUser");
+    session.receive(":comicuser!u@h JOIN #room\r\n:srv 353 ComicUser = #room :@Bolo!b@h +Lynnea!l@h ComicUser!u@h\r\n"
+                    ":srv 366 ComicUser #room :End\r\n");
+    CHECK(session.channel() == "#room");
+    CHECK((names == std::vector<std::string>{"Bolo", "Lynnea", "ComicUser"}));
+    session.receive(":Bolo!b@h PRIVMSG @#ROOM :ops only\r\n");
+    CHECK(said.size() == 1 && said[0] == "Bolo: ops only");
+    statuses.clear();
+    session.receive(":Bolo!b@h MODE #room +b $a:troll\r\n:Bolo!b@h INVITE ComicUser #secret\r\n"
+                    ":srv 477 ComicUser #reg :Cannot join channel (+r) - you need to be logged into your NickServ account\r\n");
+    CHECK(statuses.size() == 3 && statuses[0] == "Bolo sets mode +b $a:troll on #room");
+    CHECK(statuses[1] == "Bolo invites you to #secret" && statuses[2].find("#reg Cannot join channel (+r)") == 0);
+    // After registration a refused nick change is only reported.
+    sent.clear();
+    session.receive(":srv 433 ComicUser Bolo :Nickname is already in use\r\n");
+    CHECK(sent.empty());
+}
+
 // Flood protection in the session: a flooder is ignored and announced once,
 // others still get through, and a long paste is paced.
 static void floodFlow() {
@@ -165,6 +204,7 @@ static void engineFlow(const char* argv0) {
 
 int main(int argc, char** argv) {
     sessionFlow();
+    serverFamilyFlow();
     floodFlow();
     engineFlow(argc > 0 ? argv[0] : nullptr);
     if (failures) return 1;

@@ -1,0 +1,105 @@
+name: IRC server compatibility
+
+# Builds UnrealIRCd 6, Solanum and InspIRCd 4 from their official sources,
+# starts each on 127.0.0.1 and runs the shared IRC core against it with
+# portable-client/tests/server_compat_test.cpp. Nothing leaves the runner.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/server-compat.yml'
+      - '.github/scripts/server-compat.sh'
+      - 'tests/servers/**'
+      - 'portable-client/ircv3.cpp'
+      - 'portable-client/ircv3.h'
+      - 'portable-client/tests/server_compat_test.cpp'
+      - 'portable-client/CMakeLists.txt'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/server-compat.yml'
+      - '.github/scripts/server-compat.sh'
+      - 'tests/servers/**'
+      - 'portable-client/ircv3.cpp'
+      - 'portable-client/ircv3.h'
+      - 'portable-client/tests/server_compat_test.cpp'
+      - 'portable-client/CMakeLists.txt'
+
+permissions:
+  contents: read
+
+jobs:
+  compat:
+    name: ${{ matrix.server }}
+    # The repository's other Linux jobs use 24.04 and its GCC 14 for C++26.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - server: unrealircd
+            packages: libssl-dev libargon2-dev libsodium-dev libpcre2-dev libc-ares-dev libjansson-dev
+            extban: '~account:compat'
+          - server: solanum
+            packages: meson libltdl-dev libsqlite3-dev libssl-dev flex bison
+            extban: '$a:compat'
+          - server: inspircd
+            packages: perl
+            extban: 'account:compat'
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends g++-14 cmake ninja-build pkg-config ${{ matrix.packages }}
+
+      - name: Restore the daemon build
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/ircd/${{ matrix.server }}
+          # The pinned versions live in the script, so its hash keys the cache.
+          key: ircd-${{ matrix.server }}-ubuntu-24.04-${{ hashFiles('.github/scripts/server-compat.sh') }}
+
+      - name: Build ${{ matrix.server }}
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          CC: gcc-14
+          CXX: g++-14
+        run: bash .github/scripts/server-compat.sh build ${{ matrix.server }} ~/ircd/${{ matrix.server }}
+
+      - name: Build the compatibility test
+        run: |
+          cmake -G Ninja -S portable-client -B build/compat -DCMAKE_CXX_COMPILER=g++-14 -DCOMIC_CHAT_BUILD_QT_APP=OFF
+          cmake --build build/compat --target server_compat_test ircv3_test
+          build/compat/ircv3_test
+
+      - name: Start ${{ matrix.server }}
+        run: bash .github/scripts/server-compat.sh start ${{ matrix.server }} ~/ircd/${{ matrix.server }}
+
+      - name: Run the shared IRC core against ${{ matrix.server }}
+        run: timeout 120 build/compat/server_compat_test 127.0.0.1 6667 ${{ matrix.server }} '${{ matrix.extban }}'
+
+      - name: Show the daemon's output
+        if: always()
+        run: |
+          prefix=~/ircd/${{ matrix.server }}
+          cat "$prefix/compat-console.log" 2>/dev/null || true
+          for log in "$prefix"/logs/*; do
+            [ -f "$log" ] && { echo "== $log"; tail -n 100 "$log"; }
+          done
+          true
+
+      - name: Stop ${{ matrix.server }}
+        if: always()
+        run: |
+          prefix=~/ircd/${{ matrix.server }}
+          [ -f "$prefix/compat-daemon.pid" ] && kill "$(cat "$prefix/compat-daemon.pid")" 2>/dev/null || true
+          sleep 1
+          # Keep only the build in the cache, not this run's logs or test certificate.
+          rm -rf "$prefix/compat-daemon.pid" "$prefix/compat-console.log" "$prefix/compat.pid" "$prefix"/logs/* \
+            "$prefix/conf/tls/server.key.pem" "$prefix/conf/tls/server.cert.pem"

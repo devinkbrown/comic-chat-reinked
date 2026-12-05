@@ -224,7 +224,15 @@ ctest --test-dir build --output-on-failure
 ```
 
 To build just the core without probing for Qt, configure with
-`-DCOMIC_CHAT_BUILD_QT_APP=OFF`. To install the Qt preview on Linux or FreeBSD,
+`-DCOMIC_CHAT_BUILD_QT_APP=OFF`.
+
+`server_compat_test` runs the shared IRC core against a real daemon:
+`server_compat_test 127.0.0.1 6667 <unrealircd|solanum|inspircd> <extban>`.
+The `IRC server compatibility` workflow builds UnrealIRCd 6, Solanum and
+InspIRCd 4 with `.github/scripts/server-compat.sh`, starts each on 127.0.0.1
+with the configuration in `tests/servers/` and runs it.
+
+To install the Qt preview on Linux or FreeBSD,
 run `cmake --install build --prefix <prefix>` after building.
 
 On macOS 12 or later, install the tools with Homebrew (`brew install qt ninja`),

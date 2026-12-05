@@ -27,19 +27,8 @@ std::string serverLabel(const SavedServer& server) {
 }
 
 namespace {
-std::string lower(std::string text) {
-    for (auto& c : text) c = char(std::tolower(static_cast<unsigned char>(c)));
-    return text;
-}
 cc_armor_bytes bytesOf(std::string_view text) {
     return {reinterpret_cast<const uint8_t*>(text.data()), text.size()};
-}
-std::string stripPrefixes(std::string nick) {
-    // Member symbols from every server family: owner, admin, op, half-op, voice,
-    // and the IRCX and Onyx ones.
-    while (!nick.empty() && std::string_view("~&@%+.*!").find(nick.front()) != std::string_view::npos)
-        nick.erase(nick.begin());
-    return nick;
 }
 } // namespace
 
@@ -128,7 +117,7 @@ void IrcSession::tick() {
 bool IrcSession::flooded(comic_flood::Event event, const std::string& prefix, const std::string& text) {
     if (!options_.flood || prefix.empty()) return false;
     const std::string who = nickOf(prefix);
-    if (lower(who) == lower(nick_)) return false;
+    if (fold(who) == fold(nick_)) return false;
     const auto bang = prefix.find('!');
     const std::string userhost = bang == std::string::npos ? std::string() : prefix.substr(bang + 1);
     const auto verdict = options_.flood->incoming(event, who, userhost, text);
@@ -142,7 +131,7 @@ bool IrcSession::flooded(comic_flood::Event event, const std::string& prefix, co
 void IrcSession::connected() {
     if (!options_.tls) {
         if (events_.status) events_.status("Connected to " + options_.host + " (not encrypted); registering " + nick_ + "…");
-        writeLine(caps_.begin({"multi-prefix", "server-time", "message-tags"}));
+        writeLine(caps_.begin({"multi-prefix", "server-time", "message-tags", "chghost"}));
         writeLine("NICK " + nick_);
         writeLine("USER " + nick_ + " 0 * :" COMIC_CHAT_PRODUCT);
         return;
@@ -180,7 +169,7 @@ void IrcSession::handleTls(const char* error, const void* output) {
         if (events_.secured) events_.secured(protection, !options_.insecure, known && group == 0x11EC);
         if (events_.status)
             events_.status((options_.insecure ? "Encrypted, certificate not checked: " : "Encrypted: ") + protection);
-        writeLine(caps_.begin({"multi-prefix", "server-time", "message-tags"}));
+        writeLine(caps_.begin({"multi-prefix", "server-time", "message-tags", "chghost"}));
         writeLine("NICK " + nick_);
         writeLine("USER " + nick_ + " 0 * :" COMIC_CHAT_PRODUCT);
     }
@@ -235,22 +224,37 @@ void IrcSession::handle(const ircv3::Message& m) {
         return;
     }
     if (cmd == "005") {
-        for (const auto& token : p)
+        if (p.size() > 2) syntax_.apply_isupport(std::vector<std::string>(p.begin() + 1, p.end() - 1));
+        for (const auto& token : p) {
             if (token.rfind("NETWORK=", 0) == 0) {
                 network_ = token.substr(8);
                 if (events_.network) events_.network(network_);
             }
+            if (token == "CASEMAPPING=ascii" || token == "CASEMAPPING=rfc1459" || token == "CASEMAPPING=strict-rfc1459")
+                casemapping_ = token.substr(12);
+        }
         return;
     }
-    if (cmd == "433" && !registered_) {
-        nick_ += "_";
+    // Before registration a refused nickname gets another try: in use (433),
+    // held after a collision (437, Solanum and UnrealIRCd) or erroneous (432).
+    if ((cmd == "432" || cmd == "433" || cmd == "437") && !registered_) {
+        const auto next = ircv3::alternate_nick(param(1).empty() || param(1) == "*" ? nick_ : param(1), cmd, nickAttempts_++);
+        if (!next) { fail("The server refused the nickname " + nick_ + ": " + param(p.size() - 1)); return; }
+        if (events_.status) events_.status(param(p.size() - 1) + " (" + param(1) + "); trying " + *next);
+        nick_ = *next;
         writeLine("NICK " + nick_);
         return;
     }
     if (cmd == "353") {
         std::istringstream names(param(p.size() ? p.size() - 1 : 0));
         std::string nick;
-        while (names >> nick) pendingNames_.push_back(stripPrefixes(nick));
+        while (names >> nick) {
+            std::string_view name = nick;
+            syntax_.strip_prefixes(name);
+            // userhost-in-names: nick!user@host
+            name = name.substr(0, name.find('!'));
+            if (!name.empty()) pendingNames_.emplace_back(name);
+        }
         return;
     }
     if (cmd == "366") {
@@ -260,13 +264,13 @@ void IrcSession::handle(const ircv3::Message& m) {
     }
     if (cmd == "JOIN") {
         const std::string room = param(0);
-        if (lower(who) == lower(nick_)) {
+        if (fold(who) == fold(nick_)) {
             channel_ = room;
             pendingNames_.clear();
             if (options_.flood) options_.flood->reset();
             if (events_.joined) events_.joined(room);
             if (events_.status) events_.status("Joined " + room);
-        } else if (lower(room) == lower(channel_)) {
+        } else if (fold(room) == fold(channel_)) {
             flooded(comic_flood::Event::join, m.prefix);
             if (events_.userJoined) events_.userJoined(who);
         }
@@ -275,8 +279,8 @@ void IrcSession::handle(const ircv3::Message& m) {
     if (cmd == "PART" || cmd == "KICK") {
         const std::string room = param(0);
         const std::string gone = cmd == "KICK" ? param(1) : who;
-        if (lower(room) != lower(channel_)) return;
-        if (lower(gone) == lower(nick_)) {
+        if (fold(room) != fold(channel_)) return;
+        if (fold(gone) == fold(nick_)) {
             if (events_.left) events_.left(channel_);
             if (events_.status) events_.status("Left " + channel_);
             channel_.clear();
@@ -292,13 +296,24 @@ void IrcSession::handle(const ircv3::Message& m) {
         return;
     }
     if (cmd == "NICK") {
-        if (lower(who) == lower(nick_)) nick_ = param(0);
+        if (fold(who) == fold(nick_)) nick_ = param(0);
         else flooded(comic_flood::Event::nick, m.prefix, param(0));
         if (events_.renamed) events_.renamed(who, param(0));
         return;
     }
+    if (cmd == "INVITE" && p.size() >= 2) {
+        if (events_.status) events_.status(who + " invites you to " + param(1));
+        return;
+    }
+    if (cmd == "MODE" && p.size() >= 2 && syntax_.is_channel(param(0))) {
+        std::string text;
+        for (size_t i = 1; i < p.size(); ++i) text += (i > 1 ? " " : "") + p[i];
+        if (events_.status) events_.status(who + " sets mode " + text + " on " + param(0));
+        return;
+    }
     if (cmd == "PRIVMSG" || cmd == "NOTICE") {
-        const std::string target = param(0);
+        // STATUSMSG (PRIVMSG @#room) still belongs to the room.
+        const std::string target(syntax_.status_target(param(0)));
         std::string text = param(1);
         bool action = false;
         if (text.size() > 8 && text.rfind("\001ACTION ", 0) == 0) {
@@ -311,7 +326,7 @@ void IrcSession::handle(const ircv3::Message& m) {
         }
         // Lines from servers and services (no user@host) are never held back.
         if (m.prefix.find('!') != std::string::npos && flooded(comic_flood::Event::message, m.prefix, text)) return;
-        if (cmd == "PRIVMSG" && !channel_.empty() && lower(target) == lower(channel_)) {
+        if (cmd == "PRIVMSG" && !channel_.empty() && fold(target) == fold(channel_)) {
             if (events_.message) events_.message(who, text, action, false);
         } else if (events_.status) {
             const std::string from = who.empty() ? options_.host : who;
@@ -345,7 +360,7 @@ void IrcSession::say(const std::string& text, SpeechMode mode, const std::string
 
 void IrcSession::join(const std::string& channel) {
     if (channel.empty()) return;
-    if (!channel_.empty() && lower(channel_) != lower(channel)) part();
+    if (!channel_.empty() && fold(channel_) != fold(channel)) part();
     writeLine("JOIN " + channel);
 }
 
