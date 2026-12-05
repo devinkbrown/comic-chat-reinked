@@ -78,6 +78,33 @@ static NSImage* ImageOf(const Image& image) {
     return out;
 }
 
+// The About panel's credits: a line about the app, then the butterfly and the
+// release's dedication.
+static NSAttributedString* AboutCredits() {
+    NSMutableParagraphStyle* centred = [[NSMutableParagraphStyle alloc] init];
+    centred.alignment = NSTextAlignmentCenter;
+    NSFont* small = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+    NSDictionary* body = @{NSFontAttributeName: small, NSForegroundColorAttributeName: NSColor.labelColor,
+                           NSParagraphStyleAttributeName: centred};
+    NSMutableAttributedString* credits = [[NSMutableAttributedString alloc] initWithString:
+        @"The comic-strip chat client, native on macOS.\nTLS 1.3 with post-quantum key exchange when the server offers it.\n\n"
+        attributes:body];
+    ComicEngine art(gArgv0);
+    if (NSImage* butterfly = ImageOf(art.icon("butterfly", 48, 2))) {
+        NSTextAttachment* attachment = [[NSTextAttachment alloc] init];
+        attachment.image = butterfly;
+        attachment.bounds = NSMakeRect(0, 0, 48, 48);
+        NSMutableAttributedString* picture = [[NSAttributedString attributedStringWithAttachment:attachment] mutableCopy];
+        [picture addAttribute:NSParagraphStyleAttributeName value:centred range:NSMakeRange(0, picture.length)];
+        [credits appendAttributedString:picture];
+        [credits appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n" attributes:body]];
+    }
+    NSMutableDictionary* dedication = [body mutableCopy];
+    dedication[NSFontAttributeName] = [[NSFontManager sharedFontManager] convertFont:small toHaveTrait:NSItalicFontMask];
+    [credits appendAttributedString:[[NSAttributedString alloc] initWithString:@COMIC_CHAT_DEDICATION attributes:dedication]];
+    return credits;
+}
+
 static std::vector<std::string> TrustRoots() {
     std::vector<std::string> roots;
     if (const char* custom = std::getenv("COMIC_CHAT_CA_FILE")) return readPemBundle(custom);
@@ -1479,9 +1506,7 @@ static NSMenuItem* Chosen(id sender) {
     [NSApp orderFrontStandardAboutPanelWithOptions:@{
         NSAboutPanelOptionApplicationName: @COMIC_CHAT_PRODUCT,
         NSAboutPanelOptionApplicationVersion: @COMIC_CHAT_VERSION,
-        NSAboutPanelOptionCredits: [[NSAttributedString alloc] initWithString:
-            @"The comic-strip chat client, native on macOS.\nTLS 1.3 with post-quantum key exchange when the server offers it.\n\n"
-            @COMIC_CHAT_DEDICATION],
+        NSAboutPanelOptionCredits: AboutCredits(),
     }];
 }
 @end

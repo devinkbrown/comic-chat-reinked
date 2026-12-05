@@ -1091,7 +1091,10 @@ private:
         auto* about = add(help, tr("&About %1").arg(COMIC_CHAT_PRODUCT), [this] {
             QMessageBox::about(this, tr("About %1").arg(COMIC_CHAT_PRODUCT),
                 tr("<b>%1</b><br>Version %2<p>A portable Comic Chat client for IRC and Onyx servers, "
-                   "with the original comic art.</p><p><i>%4</i></p><p>Built with Qt %3.</p>")
+                   "with the original comic art.</p>"
+                   "<table><tr><td><img src=\":/classic/ui/butterfly.png\" width=\"56\" height=\"56\"></td>"
+                   "<td style=\"vertical-align: middle; padding-left: 8px\"><i>%4</i></td></tr></table>"
+                   "<p>Built with Qt %3.</p>")
                     .arg(COMIC_CHAT_PRODUCT, COMIC_CHAT_VERSION, QString::fromLatin1(qVersion()), tr(COMIC_CHAT_DEDICATION)));
         });
         about->setMenuRole(QAction::AboutRole);

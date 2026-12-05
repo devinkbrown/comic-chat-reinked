@@ -180,7 +180,7 @@ BEGIN
     BEGIN
         MENUITEM "&Help Topics",                ID_HELP_TOPICS
         MENUITEM SEPARATOR
-        MENUITEM "&About Microsoft Comic Chat", ID_APP_ABOUT
+        MENUITEM "&About Comic Chat: Reinked", ID_APP_ABOUT
     END
 END
 
@@ -230,7 +230,7 @@ BEGIN
     POPUP "&Help"
     BEGIN
         MENUITEM "&Help Topics",                ID_HELP_TOPICS
-        MENUITEM "&About Microsoft Comic Chat", ID_APP_ABOUT
+        MENUITEM "&About Comic Chat: Reinked", ID_APP_ABOUT
     END
 END
 

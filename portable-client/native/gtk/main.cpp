@@ -1238,7 +1238,7 @@ void activate(GtkApplication* app, gpointer) {
                 gtk_show_about_dialog(gtk_application_get_active_window(GTK_APPLICATION(app)),
                     "program-name", COMIC_CHAT_PRODUCT, "version", COMIC_CHAT_VERSION, "logo", logo,
                     "comments", "The comic-strip chat client, with GTK 4.\nTLS 1.3 with post-quantum key exchange when the server offers it.\n\n"
-                                COMIC_CHAT_DEDICATION,
+                                "🦋  " COMIC_CHAT_DEDICATION,
                     "license-type", GTK_LICENSE_MIT_X11, nullptr);
                 if (logo) g_object_unref(logo);
             }, nullptr, nullptr, nullptr, {}},

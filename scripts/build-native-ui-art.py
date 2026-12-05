@@ -111,6 +111,18 @@ def build_faces():
             (canvas if scale == 4 else canvas.convert('L')).save(output)
 
 
+# The butterfly beside the release's dedication in the About box, to the right
+# of the OK button and below the dedication text (IDD_ABOUTBOX).
+BUTTERFLY_BOX = (112, 186, 56)   # left, top, size in 1x About-illustration pixels
+
+
+def add_butterfly(canvas, scale):
+    left, top, size = (n * scale for n in BUTTERFLY_BOX)
+    art = Image.open(ART / 'illustrations' / 'butterfly.png').convert('RGBA')
+    art = art.resize((size, size), Image.Resampling.LANCZOS)
+    canvas.paste(art, (left, top), art)
+
+
 def build_illustrations():
     for name in ('bitmap1','tiki2'):
         original = Image.open(ARCHIVE / (name + '.bmp')).convert('RGB')
@@ -119,13 +131,16 @@ def build_illustrations():
         art = Image.open(ART / 'illustrations' / (name + '.png'))
         art = art.resize((box[2]-box[0], box[3]-box[1]), Image.Resampling.LANCZOS)
         result.paste(art, (box[0], box[1]))
+        if name == 'tiki2':
+            add_butterfly(result, 1)
         result.save(RESOURCE / (name + '.bmp'))
         if name == 'tiki2':
             scale = 3
-            detail = Image.new('L', tuple(n * scale for n in original.size), 255)
+            detail = Image.new('RGB', tuple(n * scale for n in original.size), 'white')
             master = Image.open(ART / 'illustrations' / 'tiki2.png').convert('L')
             master = master.resize(((box[2]-box[0])*scale, (box[3]-box[1])*scale), Image.Resampling.LANCZOS)
             detail.paste(master, (box[0]*scale, box[1]*scale))
+            add_butterfly(detail, scale)
             detail.save(ART / 'illustrations' / 'tiki2-hd.bmp')
 
 

@@ -95,6 +95,9 @@ def main():
             add("ui/" + path.relative_to(ui).as_posix(), path.read_bytes())
         app_icon = ui.parent / "comic-chat-app.png"
         add("ui/comic-chat-app.png", app_icon.read_bytes())
+        # The butterfly beside the dedication in the About boxes.
+        butterfly = ui / "illustrations/butterfly.png"
+        add("ui/butterfly.png", butterfly.read_bytes())
         # Keep colliding pack editions under local-only resource IDs.
         # Their IRC announcement still uses the original AVB basename.
         for path in sorted(source.glob("*")) + sorted(expansion.glob("*")):
@@ -144,7 +147,7 @@ def main():
         def escape(path): return str(path).replace("\\","/").replace(" ",r"\ ").replace("#",r"\#").replace("$","$$")
         deps = [p for folder in (source, expansion) for pattern in ("*.avb","*.bgb") for p in sorted(folder.glob(pattern))]
         deps += [source.parent/"chat.rc", HERE/"scripts/extract-comic-art.py", HERE/"scripts/inventory-comic-art.py"]
-        deps += [app_icon, *ui_images]
+        deps += [app_icon, butterfly, *ui_images]
         Path(sys.argv[3]).write_text(escape(sys.argv[2])+": "+" ".join(map(escape,deps))+"\n", encoding="utf-8")
 
 

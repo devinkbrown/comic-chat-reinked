@@ -345,7 +345,7 @@ BEGIN
         END
         MENUITEM "&Release Notes",              ID_HELP_RELEASENOTES
         MENUITEM SEPARATOR
-        MENUITEM "&About Microsoft Chat",       ID_APP_ABOUT
+        MENUITEM "&About Comic Chat: Reinked", ID_APP_ABOUT
     END
 END
 
@@ -510,7 +510,7 @@ BEGIN
         END
         MENUITEM "&Release Notes",              ID_HELP_RELEASENOTES
         MENUITEM SEPARATOR
-        MENUITEM "&About Microsoft Chat",       ID_APP_ABOUT
+        MENUITEM "&About Comic Chat: Reinked", ID_APP_ABOUT
     END
 END
 

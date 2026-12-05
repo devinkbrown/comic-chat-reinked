@@ -97,7 +97,8 @@ if(COMIC_CHAT_BUILD_QT_APP)
         set(art_dir "${CMAKE_CURRENT_SOURCE_DIR}/../v2.5-beta-1-modern/comicart")
         file(GLOB art_packs CONFIGURE_DEPENDS "${art_dir}/*.avb" "${art_dir}/*.bgb"
              "${art_dir}/../artpack1/*.avb" "${art_dir}/../artpack1/*.bgb"
-             "${art_dir}/../assets/remastered/ui/glyphs/*.png" "${art_dir}/../assets/remastered/ui/icons/*.png")
+             "${art_dir}/../assets/remastered/ui/glyphs/*.png" "${art_dir}/../assets/remastered/ui/icons/*.png"
+             "${art_dir}/../assets/remastered/ui/illustrations/butterfly.png")
         set(app_art "${art_dir}/../assets/remastered/comic-chat-app")
         set(art_bundle "${CMAKE_CURRENT_BINARY_DIR}/comic-chat-art.rcc")
         add_custom_command(OUTPUT "${art_bundle}"
