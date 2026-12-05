@@ -6,6 +6,7 @@
 
 #include "rtfctrl.h"
 #include "chatbars.h"
+#include "saycolor.h"
 
 #define CHAR_RETURN	0x0D
 #define CTRL_L		0x0C
@@ -86,6 +87,7 @@ class CSayWnd : public CFrameWnd
 protected:
 	CSayCtrl	m_wndSayCtrl;
 	CSayToolBar 	m_wndSayBar;
+	CSayColorButton	m_colorButton;		// text colour, beside the say box
 	CFont*		m_fontText;
 	CImageList	m_sayBarImages;
 	static DWORD	m_dwDefaultButtons;			// buttons to be created by default for the class

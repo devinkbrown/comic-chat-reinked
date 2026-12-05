@@ -471,6 +471,15 @@ END_MESSAGE_MAP()
 // CSayWnd message handlers
 void CSayWnd::OnSaySelChanged(NMHDR* pNMHDR, LRESULT* pLResult)
 {
+	if (m_colorButton.GetSafeHwnd())
+	{
+		CHARFORMAT cf;
+		cf.cbSize = sizeof(cf);
+		const DWORD consistent = m_wndSayCtrl.GetSelectionCharFormat(cf);
+		const bool bDefault = !(consistent & CFM_COLOR) || (cf.dwEffects & CFE_AUTOCOLOR)
+							  || cf.crTextColor == m_wndSayCtrl.m_crTextColor;
+		m_colorButton.SetColor(cf.crTextColor, bDefault);
+	}
 	if (m_wndSayCtrl.m_pTBCtrl)
 	{
 		// The input selection has changed - let's get the CHARFORMAT of the current selection
@@ -554,10 +563,14 @@ void CSayWnd::OnSize(UINT nType, int cx, int cy)
 										 DpiScale(cyToolBar+12+(m_bWhisperSay?3:0)),	// previously 0
 										 SWP_NOZORDER );					// this used to also have SWP_NORESIZE | 
 
+			const int cxColor = m_colorButton.GetSafeHwnd() ? DpiScale(30) : 0;
+			if (cxColor)
+				m_colorButton.SetWindowPos(NULL, cx - m_cxSayBar - cxColor, 0, cxColor, cy, SWP_NOZORDER);
+
 			m_wndSayCtrl.SetWindowPos(&wndTop,							// this was previously NULL
 										0,
 										0,
-										cx - m_cxSayBar,
+										cx - m_cxSayBar - cxColor,
 										cy,								// REGISB, 09/02/97: This was previously cyToolBar+6
 										0);								// This was previously SWP_NOZORDER
 
@@ -611,6 +624,9 @@ BOOL CSayWnd::OnCreateClient(LPCREATESTRUCT lpcs, CCreateContext* pContext)
 	// set max chars
 	// REGISB: this needs to be changed: need to limit in function of the server's limit!
 	m_wndSayCtrl.LimitText(MAX_INPUTLEN);		// reasonable message size
+
+	// The text colour button.
+	m_colorButton.Create(this, ID_SAYCTRL + 1, &m_wndSayCtrl);
 
 	// force focus here
 	m_wndSayCtrl.SetFocus();
@@ -956,6 +972,14 @@ void CSayWnd::SwitchSelectionFormat(WORD wFormat)
 {
 	ASSERT(wFormat);
 
+	// Colour comes from the palette by the say box.
+	if ((wFormat & wForeground) && m_colorButton.GetSafeHwnd())
+	{
+		m_colorButton.OpenPalette();
+		wFormat &= ~wForeground;
+		if (!wFormat)
+			return;
+	}
 	m_wndSayCtrl.SwitchSelectionFormat(wFormat);
 }
 

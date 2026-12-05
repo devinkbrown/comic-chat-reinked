@@ -270,13 +270,15 @@ inline short writeChange(char* szFormatting, std::uint16_t wCurFormat, std::uint
 	if ((wNextFormat & wSymbol) != (wCurFormat & wSymbol))
 		szFormatting[cbReturn++] = chCtlSymbol;
 	if (((wNextFormat & wForeground) != (wCurFormat & wForeground)) ||
-		((wNextFormat & 0x00F0) != (wCurFormat & 0x000F)) ||	// has foreground color changed?
+		((wNextFormat & 0x00F0) != (wCurFormat & 0x00F0)) ||	// has foreground color changed?
 		((wNextFormat & 0x000F) != (wCurFormat & 0x000F)))		// has background color changed?
 	{
 		szFormatting[cbReturn++] = chCtlColor;
 		if (wNextFormat & wForeground)
 		{
-			byteForeground = ((wNextFormat >> 4) & 0x000F) + 16;
+			// Plain two-digit IRC colour numbers (00-15). Classic Chat added 16,
+			// which current clients read as their extended colours.
+			byteForeground = (wNextFormat >> 4) & 0x000F;
 			szFormatting[cbReturn++] = '0' + (byteForeground/10);
 			szFormatting[cbReturn++] = '0' + (byteForeground%10);
 				if (((wNextFormat & wBackground) != (wCurFormat & wBackground)) ||
@@ -285,7 +287,7 @@ inline short writeChange(char* szFormatting, std::uint16_t wCurFormat, std::uint
 				if (wNextFormat & wBackground)
 				{
 					szFormatting[cbReturn++] = ',';
-					byteBackground = (wNextFormat & 0x000F) + 16;
+					byteBackground = wNextFormat & 0x000F;
 					szFormatting[cbReturn++] = '0' + (byteBackground/10);
 					szFormatting[cbReturn++] = '0' + (byteBackground%10);
 				}
@@ -297,9 +299,10 @@ inline short writeChange(char* szFormatting, std::uint16_t wCurFormat, std::uint
 			if (chFirstFormattedChar >= '0' && chFirstFormattedChar <= '9')
 			{
 				// hack to fix the ^k33 (for example) case (^k33 becomes ^k0133)
-				//szFormatting[cbReturn++] = ',';  // used to be ^k,0033  but that looks bad in mirc
-				szFormatting[cbReturn++] = '0';
-				szFormatting[cbReturn++] = '1';
+				// A bare ^C before a digit would read as a colour: separate them
+				// with two bold toggles, which cancel out.
+				szFormatting[cbReturn++] = chCtlBold;
+				szFormatting[cbReturn++] = chCtlBold;
 			}
 		}
 	}
