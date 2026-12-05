@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/portable-client.yml'
       - '.github/scripts/test-secret-service.sh'
+      - '.github/scripts/native-fixture-server.py'
       - 'portable-client/**'
       - 'armortls/**'
       - 'v2.5-beta-1-modern/**'
@@ -16,6 +17,7 @@ on:
     paths:
       - '.github/workflows/portable-client.yml'
       - '.github/scripts/test-secret-service.sh'
+      - '.github/scripts/native-fixture-server.py'
       - 'portable-client/**'
       - 'armortls/**'
       - 'v2.5-beta-1-modern/**'
@@ -37,7 +39,7 @@ jobs:
       - name: Install GCC 14
         run: |
           sudo apt-get update
-          sudo apt-get install --yes g++-14 ninja-build pkg-config libsecret-1-dev gnome-keyring dbus-daemon python3-venv fonts-dejavu-core qt6-base-dev qt6-base-dev-tools qt6-qpa-plugins qt6-multimedia-dev
+          sudo apt-get install --yes g++-14 ninja-build pkg-config libsecret-1-dev gnome-keyring dbus-daemon python3-venv fonts-dejavu-core qt6-base-dev qt6-base-dev-tools qt6-qpa-plugins qt6-multimedia-dev libgtk-4-dev xvfb
 
       - name: Install Zig 0.17.0
         working-directory: ${{ runner.temp }}
@@ -75,6 +77,25 @@ jobs:
           QT_QPA_PLATFORM=offscreen ctest --test-dir ../build/portable-cmake --output-on-failure -E '^onyx_vault$'
           sh ../.github/scripts/test-secret-service.sh ../build/portable-cmake/onyx_vault_test
 
+      - name: Run the GTK 4 interface against a scripted server
+        run: |
+          set -eux
+          test -x build/portable-cmake/comic-chat-gtk
+          mkdir -p "$RUNNER_TEMP/gtk-shots"
+          python3 .github/scripts/native-fixture-server.py 16667 120 &
+          sleep 1
+          GSK_RENDERER=cairo timeout 120 xvfb-run -a -s '-screen 0 1280x900x24'             build/portable-cmake/comic-chat-gtk --self-test "$RUNNER_TEMP/gtk-shots" 127.0.0.1 16667
+          rm -rf "$RUNNER_TEMP/gtk-shots/config"
+          for shot in room rounded text dark status connect; do test -s "$RUNNER_TEMP/gtk-shots/gtk-$shot.png"; done
+
+      - name: Upload the GTK 4 screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: comic-chat-gtk-screenshots
+          path: ${{ runner.temp }}/gtk-shots
+          if-no-files-found: ignore
+
       - name: Build and test with Meson
         working-directory: portable-client
         run: |
@@ -100,7 +121,7 @@ jobs:
         with:
           release: '15.1'
           copyback: false
-          prepare: pkg install -y cmake ninja meson pkgconf libsecret gnome-keyring dbus dejavu python3 qt6-base qt6-multimedia
+          prepare: pkg install -y cmake ninja meson pkgconf libsecret gnome-keyring dbus dejavu python3 qt6-base qt6-multimedia gtk4
           run: |
             set -eu
             archive=zig-x86_64-freebsd-0.17.0.tar.xz
@@ -121,7 +142,7 @@ jobs:
             meson test -C build/portable-meson --print-errorlogs --no-suite keyring
 
   macos:
-    name: macOS app bundle
+    name: macOS native and Qt apps
     runs-on: macos-15
     timeout-minutes: 50
     steps:
@@ -148,8 +169,10 @@ jobs:
           cmake --build ../build/portable-macos --parallel 3
           cmake --build ../build/portable-macos --target comic-chat-portable qt_irc_test onyx_call_test --parallel 3
           QT_QPA_PLATFORM=offscreen ctest --test-dir ../build/portable-macos --output-on-failure --timeout 300 -E '^onyx_vault$'
-          test -f "../build/portable-macos/Comic Chat.app/Contents/Resources/comic-chat-art.rcc"
-          test -f "../build/portable-macos/Comic Chat.app/Contents/Resources/comic-chat.icns"
+          for app in "Comic Chat" "Comic Chat (Qt)"; do
+            test -f "../build/portable-macos/$app.app/Contents/Resources/comic-chat-art.rcc"
+            test -f "../build/portable-macos/$app.app/Contents/Resources/comic-chat.icns"
+          done
 
       - name: Test the Keychain vault in a disposable keychain
         run: |
@@ -167,14 +190,44 @@ jobs:
           security delete-keychain "$keychain"
           exit $status
 
-      - name: Package Comic Chat.app
+      - name: Package both apps
         working-directory: build/portable-macos
         run: |
           set -eux
-          "$(brew --prefix qt)/bin/macdeployqt" "Comic Chat.app"
-          codesign --force --deep --sign - "Comic Chat.app"
-          codesign --verify --deep "Comic Chat.app"
-          hdiutil create -volname "Comic Chat" -srcfolder "Comic Chat.app" -ov -format UDZO comic-chat-macos.dmg
+          qt="$(brew --prefix qt)"
+          "$qt/bin/macdeployqt" "Comic Chat (Qt).app"
+          "$qt/bin/macdeployqt" "Comic Chat.app"
+          # The native app draws its comic page with Qt off screen.
+          plugin=$(find "$qt/" -path '*platforms/libqoffscreen.dylib' | head -n 1)
+          mkdir -p "Comic Chat.app/Contents/PlugIns/platforms"
+          cp "$plugin" "Comic Chat.app/Contents/PlugIns/platforms/"
+          chmod u+w "Comic Chat.app/Contents/PlugIns/platforms/libqoffscreen.dylib"
+          install_name_tool -add_rpath @loader_path/../../Frameworks "Comic Chat.app/Contents/PlugIns/platforms/libqoffscreen.dylib"
+          otool -L "Comic Chat.app/Contents/PlugIns/platforms/libqoffscreen.dylib"
+          for app in "Comic Chat" "Comic Chat (Qt)"; do
+            codesign --force --deep --sign - "$app.app"
+            codesign --verify --deep "$app.app"
+          done
+          mkdir -p dmg
+          cp -R "Comic Chat.app" "Comic Chat (Qt).app" dmg/
+          hdiutil create -volname "Comic Chat" -srcfolder dmg -ov -format UDZO comic-chat-macos.dmg
+
+      - name: Run the native app against a scripted server
+        run: |
+          set -eux
+          mkdir -p "$RUNNER_TEMP/mac-shots"
+          python3 .github/scripts/native-fixture-server.py 16667 120 &
+          sleep 1
+          "build/portable-macos/Comic Chat.app/Contents/MacOS/Comic Chat" --self-test "$RUNNER_TEMP/mac-shots" 127.0.0.1 16667
+          for shot in room rounded text dark status connect; do test -s "$RUNNER_TEMP/mac-shots/mac-$shot.png"; done
+
+      - name: Upload the native app screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: comic-chat-macos-screenshots
+          path: ${{ runner.temp }}/mac-shots
+          if-no-files-found: ignore
 
       - name: Upload the disk image
         uses: actions/upload-artifact@v4

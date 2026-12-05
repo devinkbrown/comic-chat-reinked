@@ -207,6 +207,34 @@ export fn cc_armor_allow_unverified(c: *Client) ErrorName {
     c.engine.windows_chain_policy = false;
     return null;
 }
+/// Reports the negotiated key-exchange group and cipher suite (IANA values,
+/// e.g. 0x11EC X25519MLKEM768 and 0x1302 TLS_AES_256_GCM_SHA384).
+export fn cc_armor_session_info(c: *Client, group: *u16, suite: *u16) c_int {
+    const chosen = c.engine.selected_suite orelse return 0;
+    if (c.engine.selected_group == 0) return 0;
+    group.* = c.engine.selected_group;
+    suite.* = @intFromEnum(chosen);
+    return 1;
+}
+/// Static text naming a negotiated group and suite, for status displays.
+export fn cc_armor_describe(group: u16, suite: u16) ?[*:0]const u8 {
+    const groups = [_]struct { id: u16, name: []const u8 }{
+        .{ .id = 0x11EC, .name = "X25519MLKEM768 (post-quantum)" },
+        .{ .id = 0x001D, .name = "X25519" },
+        .{ .id = 0x0017, .name = "P-256" },
+    };
+    const suites = [_]struct { id: u16, name: []const u8 }{
+        .{ .id = 0x1302, .name = "AES-256-GCM" },
+        .{ .id = 0x1303, .name = "ChaCha20-Poly1305" },
+        .{ .id = 0x1301, .name = "AES-128-GCM" },
+    };
+    inline for (groups) |g| {
+        inline for (suites) |c| {
+            if (g.id == group and c.id == suite) return "TLS 1.3, " ++ g.name ++ ", " ++ c.name;
+        }
+    }
+    return null;
+}
 /// Writes the SHA-256 of the server's leaf certificate once it has arrived.
 export fn cc_armor_peer_fingerprint(c: *Client, out: *[32]u8) c_int {
     const digest = c.engine.peer_leaf_sha256 orelse return 0;

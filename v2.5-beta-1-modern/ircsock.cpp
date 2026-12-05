@@ -1761,7 +1761,10 @@ void CIrcSocket::OnTransportReady() {
     if (UnverifiedTls()) {
         // Encrypted but not authenticated: say so and show what identifies the server.
         if (auto* frame = DYNAMIC_DOWNCAST(CFrameWnd, AfxGetMainWnd()))
-            frame->SetMessageText("Warning: the server certificate was not verified. SHA-256 " + ServerFingerprint());
+            frame->SetMessageText("Warning: the server certificate was not verified (" + TlsProtection() + "). SHA-256 " + ServerFingerprint());
+    } else if (const CString protection = TlsProtection(); !protection.IsEmpty()) {
+        if (auto* frame = DYNAMIC_DOWNCAST(CFrameWnd, AfxGetMainWnd()))
+            frame->SetMessageText((PostQuantum() ? "Connected with post-quantum encryption: " : "Connected securely: ") + protection);
     }
     if (CChatServer::UsesSasl(m_nAuthenticationType)) {
         BeginAccountLogin(GetMyName(), GetMyRealName());

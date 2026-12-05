@@ -32,6 +32,10 @@ public:
     QByteArray clientFingerprint() const { return clientCertFp; }
     /// SHA-256 of the server's leaf certificate once received, or empty.
     QByteArray peerFingerprint() const;
+    /// "TLS 1.3, X25519MLKEM768 (post-quantum), AES-256-GCM" once negotiated.
+    QString protection() const;
+    /// True when the key exchange resists a future quantum computer.
+    bool postQuantum() const;
     Result receive(QByteArrayView ciphertext);
     Result send(QByteArrayView plaintext);
     Result close();

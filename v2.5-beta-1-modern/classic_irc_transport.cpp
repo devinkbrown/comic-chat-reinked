@@ -191,6 +191,26 @@ CString CClassicIrcTransport::ServerFingerprint() const {
     return {};
 }
 
+CString CClassicIrcTransport::TlsProtection() const {
+#ifdef COMIC_CHAT_HAS_ARMORTLS
+    uint16_t group = 0, suite = 0;
+    if (m_tls && cc_armor_session_info(m_tls, &group, &suite) == 1) {
+        const char* text = cc_armor_describe(group, suite);
+        return text ? CString(text) : CString("TLS 1.3");
+    }
+#endif
+    return {};
+}
+
+bool CClassicIrcTransport::PostQuantum() const {
+#ifdef COMIC_CHAT_HAS_ARMORTLS
+    uint16_t group = 0, suite = 0;
+    return m_tls && cc_armor_session_info(m_tls, &group, &suite) == 1 && group == 0x11EC;
+#else
+    return false;
+#endif
+}
+
 // Loads the client identity and the unverified mode into a new ArmorTLS client.
 bool CClassicIrcTransport::ApplyTlsIdentity() {
     m_clientFingerprint.Empty();

@@ -17,6 +17,7 @@ This repository contains three kinds of code:
 - **Historical snapshots** (`v1.0-pre/`, `v1.0/`, `v2.1b/`, `v2.5-beta-1/`, `artifacts/`) exactly as Microsoft published them.
 - **The original 2.5 Windows client under modernization** (`v2.5-beta-1-modern/`): Win32 and x64 builds, per-monitor DPI awareness, verified TLS through ArmorTLS, IRCv3 and Onyx account and protected-room support.
 - **A portable Qt 6 client** (`portable-client/`) for Windows, macOS, Linux and FreeBSD that reuses the original comic engine and original-format art, with Onyx accounts, protected rooms and room voice and video calls.
+- **Native front ends** on the same core: a Cocoa/AppKit `Comic Chat.app` for macOS and a GTK 4 `comic-chat-gtk` for Linux and FreeBSD, with the original layout and the remastered icons.
 
 All modern code is preview quality. See the release notes and verification reports for what has and has not been tested.
 

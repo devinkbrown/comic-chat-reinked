@@ -65,6 +65,7 @@
 #include <QEvent>
 #include <QKeyEvent>
 #include <QTcpSocket>
+#include "fast_connect.h"
 #include <QCloseEvent>
 #include <QFutureWatcher>
 #include <QPromise>
@@ -563,7 +564,7 @@ private:
 #endif
     }
     // Servers on the Connect dialog's list.
-    struct SavedServer { QString network, host; int port = 6697; bool tls = true; QString channel; };
+    struct SavedServer { QString network, host; int port = 6697; bool tls = true; QString channel; bool insecure = false; };
     static QList<SavedServer> savedServers(const char* group = "servers") {
         QSettings settings;
         QList<SavedServer> out;
@@ -572,12 +573,25 @@ private:
             settings.setArrayIndex(i);
             out.append({settings.value("network").toString(), settings.value("host").toString(),
                         settings.value("port", 6697).toInt(), settings.value("tls", true).toBool(),
-                        settings.value("channel").toString()});
+                        settings.value("channel").toString(), settings.value("insecure", false).toBool()});
         }
         settings.endArray();
         // The servers Comic Chat shipped with are gone; these are today's.
+        // irc.koach.com's certificate names another host, so its TLS port is
+        // used without checking the certificate.
+        const SavedServer koach{"Koach", "irc.koach.com", 6697, true, {}, true};
         if (QString(group) == "servers" && out.isEmpty() && !settings.value("serversSaved").toBool())
-            out = {{"Eshmaki", "eshmaki.me", 6697, true, "#root"}, {"Koach", "irc.koach.com", 6667, false, {}}};
+            out = {{"Eshmaki", "eshmaki.me", 6697, true, "#root"}, koach};
+        if (QString(group) == "servers" && settings.value("serversVersion", 1).toInt() < 2) {
+            bool changed = false;
+            for (auto& entry : out)
+                if (entry.host.compare("irc.koach.com", Qt::CaseInsensitive) == 0 && !entry.tls) {
+                    entry = {entry.network, entry.host, 6697, true, entry.channel, true};
+                    changed = true;
+                }
+            settings.setValue("serversVersion", 2);
+            if (changed) saveServers(out);
+        }
         return out;
     }
     static void saveServers(const QList<SavedServer>& list, const char* group = "servers") {
@@ -590,6 +604,7 @@ private:
             settings.setValue("port", list[i].port);
             settings.setValue("tls", list[i].tls);
             settings.setValue("channel", list[i].channel);
+            settings.setValue("insecure", list[i].insecure);
         }
         settings.endArray();
         if (QString(group) == "servers") settings.setValue("serversSaved", true);
@@ -918,6 +933,13 @@ private:
         }, QKeySequence::New);
         file->addAction(a.connect);
         add(file, tr("&Disconnect"), [this] {
+            if (connector) {
+                ++connectGeneration;
+                std::exchange(connector, nullptr)->deleteLater();
+                handshakeTimer.stop();
+                authTimer.stop();
+                statusBar()->showMessage(tr("Connection cancelled"));
+            }
             if (socket && socket->state() != QAbstractSocket::UnconnectedState) closeConnection();
         });
         file->addSeparator();
@@ -1009,7 +1031,7 @@ private:
             save->setEnabled(registered && !serverName.isEmpty());
             connect(save, &QAction::triggered, this, [this] {
                 auto list = savedServers("favorites");
-                list.append({networkLabel(), serverName, int(connectionPort), useTls, currentChannel});
+                list.append({networkLabel(), serverName, int(connectionPort), useTls, currentChannel, unverifiedTls});
                 saveServers(list, "favorites");
                 statusBar()->showMessage(tr("Added %1 to your favorites").arg(currentChannel.isEmpty() ? serverName : currentChannel));
             });
@@ -1192,6 +1214,7 @@ private:
             server->setText(entry.host);
             port->setValue(entry.port);
             if (tls->isEnabled()) tls->setChecked(entry.tls);
+            insecure->setChecked(entry.tls && entry.insecure);
             channel->setText(entry.channel);
         };
         connect(serverList, &QListWidget::currentRowChanged, &dialog, [&servers, useServer](int row) {
@@ -1205,7 +1228,7 @@ private:
             const QString network = QInputDialog::getText(&dialog, tr("Add Server"), tr("Network name for %1:").arg(host),
                                                           QLineEdit::Normal, host, &ok).trimmed();
             if (!ok) return;
-            servers.prepend({network == host ? QString{} : network, host, port->value(), tls->isChecked(), channel->text().trimmed()});
+            servers.prepend({network == host ? QString{} : network, host, port->value(), tls->isChecked(), channel->text().trimmed(), insecure->isChecked()});
             saveServers(servers);
             fillServers(servers);
             serverList->setCurrentRow(0);
@@ -1340,11 +1363,7 @@ private:
         if (!socket) {
             socket = new QTcpSocket(this);
             socket->setReadBufferSize(128 * 1024);
-            connect(socket, &QTcpSocket::connected, this, [this] {
-                if (!useTls) { beginRegistration(); return; }
-                statusBar()->showMessage("ArmorTLS handshake with " + serverName + "…");
-                startHandshakeWork({});
-            });
+            connect(socket, &QTcpSocket::connected, this, [this] { socketConnected(); });
             connect(socket, &QTcpSocket::readyRead, this, [this] { readServer(); });
             connect(socket,&QTcpSocket::bytesWritten,this,[this](qint64){if(socket && !socket->bytesToWrite())groupQueued=false;});
             connect(socket, &QTcpSocket::disconnected, this, [this] {
@@ -1393,9 +1412,30 @@ private:
         clearRedactionOwner();
         updateHistoryAction();
         statusBar()->showMessage(QString("Resolving %1:%2 (%3)…").arg(serverName).arg(port->value()).arg(useTls ? "TLS" : "plaintext"));
-        socket->connectToHost(serverName, quint16(port->value()));
+        // Happy Eyeballs over IPv6 and IPv4, then the socket is adopted.
+        if (connector) connector->deleteLater();
+        const quint64 attempt = ++connectGeneration;
+        connector = new FastConnect(this, serverName, quint16(port->value()), [this, attempt](qintptr fd, const QString& error) {
+            if (attempt != connectGeneration) { if (fd >= 0) QTcpSocket().setSocketDescriptor(fd); return; }
+            auto* finished = std::exchange(connector, nullptr);
+            const QString route = finished ? finished->route() : QString{};
+            if (finished) finished->deleteLater();
+            if (fd < 0) {
+                handshakeTimer.stop();
+                authTimer.stop();
+                eraseBytes(authSecret);
+                statusBar()->showMessage(tr("IRC connection error: %1").arg(error));
+                return;
+            }
+            if (!socket->setSocketDescriptor(fd, QAbstractSocket::ConnectedState)) {
+                statusBar()->showMessage(tr("IRC connection error: %1").arg(socket->errorString()));
+                return;
+            }
+            connectionRoute = route;
+            socketConnected();
+        });
         if (useTls) handshakeTimer.start(30000);
-        if (!authMechanism.empty() && socket->state() != QAbstractSocket::UnconnectedState) authTimer.start(30000);
+        if (!authMechanism.empty() && connector) authTimer.start(30000);
     }
     // Binds account features and joins once the account is proven, either at
     // registration or after the two-factor code.
@@ -1929,6 +1969,8 @@ private:
             tlsIdentity->setText(tr("TLS verified"));
             if (!peer.isEmpty()) tip << tr("Server certificate SHA-256:") << hexFingerprint(peer);
         }
+        if (armor->postQuantum()) tlsIdentity->setText(tlsIdentity->text() + tr(" · post-quantum"));
+        if (const auto protection = armor->protection(); !protection.isEmpty()) tip.prepend(protection);
         if (!client.isEmpty()) {
             tlsIdentity->setText(tlsIdentity->text() + tr(" · client certificate"));
             tip << tr("Client certificate SHA-256 (CertFP):") << hexFingerprint(client);
@@ -2828,6 +2870,14 @@ private:
     QAction* pdfAction = nullptr;
     QAction* printAction = nullptr;
     QTcpSocket *socket = nullptr;
+    FastConnect *connector = nullptr;
+    quint64 connectGeneration = 0;
+    QString connectionRoute;
+    void socketConnected() {
+        if (!useTls) { beginRegistration(); return; }
+        statusBar()->showMessage(tr("ArmorTLS handshake with %1 over %2…").arg(serverName, connectionRoute.isEmpty() ? tr("TCP") : connectionRoute));
+        startHandshakeWork({});
+    }
     std::shared_ptr<ArmorSession> armor;
     bool secureReady = false;
     /// The server certificate was not verified ("Accept invalid server

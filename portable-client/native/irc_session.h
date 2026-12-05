@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+// The IRC conversation shared by the native GTK 4 and macOS interfaces. It
+// owns no socket: the interface opens the connection with its platform's
+// networking (GIO or Network.framework, both with Happy Eyeballs), passes the
+// bytes it reads to receive(), and writes what the session hands to send.
+// TLS 1.3 runs through ArmorTLS, which offers the post-quantum hybrid
+// X25519MLKEM768 key exchange and AES-256-GCM first.
+#include <cstdint>
+#include <functional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "../ircv3.h"
+
+struct cc_armor_client;
+
+namespace comic_native {
+
+struct SavedServer {
+    std::string network, host;
+    int port = 6697;
+    bool tls = true;
+    std::string channel;
+    // Accept a certificate that does not check out (still encrypted).
+    bool insecure = false;
+};
+
+// Today's servers; the ones Comic Chat shipped with are gone.
+std::vector<SavedServer> defaultServers();
+std::string serverLabel(const SavedServer& server);
+
+enum class SpeechMode { say = 0, think = 1, whisper = 2, action = 3 };
+
+class IrcSession {
+public:
+    struct Options {
+        std::string host, nick, channel;
+        bool tls = true;
+        bool insecure = false;
+        // DER-encoded trust anchors for verified TLS.
+        std::vector<std::string> roots;
+    };
+    struct Events {
+        std::function<void(std::string_view bytes)> send;          // to the socket
+        std::function<void(const std::string& text)> status;       // status tab
+        std::function<void(const std::string& protection, bool verified, bool postQuantum)> secured;
+        std::function<void(const std::string& network)> network;
+        std::function<void(const std::string& channel)> joined;
+        std::function<void(const std::string& channel)> left;
+        std::function<void(const std::vector<std::string>& nicks)> names;
+        std::function<void(const std::string& nick)> userJoined;
+        std::function<void(const std::string& nick, const std::string& reason)> userLeft;
+        std::function<void(const std::string& from, const std::string& to)> renamed;
+        // text keeps the Comic Chat pose annotation, if any, for the comic engine.
+        std::function<void(const std::string& nick, const std::string& text, bool action, bool self)> message;
+        std::function<void(const std::string& reason)> closed;      // close the socket
+    };
+
+    IrcSession(Options options, Events events);
+    ~IrcSession();
+    IrcSession(const IrcSession&) = delete;
+    IrcSession& operator=(const IrcSession&) = delete;
+
+    // The socket is connected: start TLS or registration.
+    void connected();
+    // Bytes read from the socket.
+    void receive(std::string_view bytes);
+    // The socket closed or failed.
+    void disconnected(const std::string& reason);
+
+    // Sends a line to the current room. annotation is the comic engine's pose
+    // prefix (empty for plain speech); announcement, when set, goes first.
+    void say(const std::string& text, SpeechMode mode, const std::string& annotation = {},
+             const std::string& announcement = {});
+    void join(const std::string& channel);
+    void part();
+    void quit();
+    void raw(const std::string& line);
+
+    const std::string& nick() const { return nick_; }
+    const std::string& channel() const { return channel_; }
+    const std::string& networkName() const { return network_; }
+    bool registered() const { return registered_; }
+
+private:
+    Options options_;
+    Events events_;
+    cc_armor_client* tls_ = nullptr;
+    bool secure_ = false, registered_ = false, closing_ = false;
+    std::string nick_, channel_, network_;
+    ircv3::LineBuffer lines_;
+    ircv3::Capabilities caps_;
+    std::vector<std::string> pendingNames_;
+
+    void writeLine(const std::string& line);
+    void writeWire(const void* data, size_t size);
+    void handleTls(const char* error, const void* output);
+    void plain(std::string_view bytes);
+    void handle(const ircv3::Message& message);
+    void fail(const std::string& reason);
+    static std::string nickOf(const std::string& prefix);
+};
+
+// Reads a PEM bundle (such as /etc/ssl/cert.pem) into DER certificates.
+std::vector<std::string> readPemBundle(const std::string& path);
+
+} // namespace comic_native

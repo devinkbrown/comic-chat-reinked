@@ -21,6 +21,9 @@ public:
     bool UnverifiedTls() const { return m_tlsReady && m_tlsRequired && m_tlsUnverified; }
     // SHA-256 fingerprints as colon-separated hex, empty when unknown.
     CString ServerFingerprint() const;
+    // "TLS 1.3, X25519MLKEM768 (post-quantum), AES-256-GCM" once negotiated.
+    CString TlsProtection() const;
+    bool PostQuantum() const;
     CString ClientFingerprint() const { return m_clientFingerprint; }
     void DispatchWriteError();
     void TlsTimeout();

@@ -562,6 +562,9 @@ pub const Client = struct {
     ech_grease_ext: ?[]u8 = null,
 
     selected_suite: ?CipherSuite = null,
+    /// Wire value of the key-exchange group the server chose (0 before the
+    /// ServerHello), so the application can report post-quantum protection.
+    selected_group: u16 = 0,
     selected_alpn: ?[]const u8 = null,
     /// Owned storage for `selected_alpn`: the negotiated protocol is read from the
     /// EncryptedExtensions body in `hs_plain`, which is consumed after the message,
@@ -2611,6 +2614,7 @@ pub const Client = struct {
         } else if (!self.offeredShareFor(supported_groups.NamedGroup.fromInt(share.group.toInt()))) {
             return error.BadHandshake;
         }
+        self.selected_group = share.group.toInt();
         var out = ServerKexSecret{};
         switch (share.group) {
             .x25519 => {

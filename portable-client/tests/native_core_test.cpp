@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: MIT
+// The shared core of the native GTK 4 and macOS interfaces: the IRC session
+// against scripted server lines, and the off-screen comic engine.
+#include "../native/comic_engine.h"
+#include "../native/irc_session.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+static int failures = 0;
+#define CHECK(condition)                                                              \
+    do {                                                                              \
+        if (!(condition)) {                                                           \
+            std::fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #condition); \
+            ++failures;                                                               \
+        }                                                                             \
+    } while (0)
+
+using namespace comic_native;
+
+static void sessionFlow() {
+    std::string sent, network, joined;
+    std::vector<std::string> statuses, names, said;
+    bool left = false;
+    IrcSession::Events events;
+    events.send = [&](std::string_view bytes) { sent.append(bytes); };
+    events.status = [&](const std::string& text) { statuses.push_back(text); };
+    events.network = [&](const std::string& name) { network = name; };
+    events.joined = [&](const std::string& channel) { joined = channel; };
+    events.names = [&](const std::vector<std::string>& list) { names = list; };
+    events.userLeft = [&](const std::string& nick, const std::string&) { left = nick == "Bolo"; };
+    events.message = [&](const std::string& nick, const std::string& text, bool action, bool self) {
+        said.push_back(nick + (action ? " * " : ": ") + text + (self ? " (self)" : ""));
+    };
+    IrcSession session({"irc.example", "Tester", "#room", false, false, {}}, events);
+    session.connected();
+    CHECK(sent.find("CAP LS 302\r\n") != std::string::npos);
+    CHECK(sent.find("NICK Tester\r\n") != std::string::npos);
+    CHECK(sent.find("USER Tester 0 * :Comic Chat\r\n") != std::string::npos);
+    sent.clear();
+    // Split across reads on purpose.
+    session.receive(":srv CAP * LS :multi-prefix server-time\r\n:srv 433 * Tester :Nickname in use\r\n:srv 00");
+    CHECK(sent.find("CAP REQ") != std::string::npos);
+    CHECK(sent.find("NICK Tester_\r\n") != std::string::npos);
+    session.receive("1 Tester_ :Welcome\r\n:srv 005 Tester_ NETWORK=TestNet CHANTYPES=# :are supported\r\nPING :abc\r\n");
+    CHECK(session.registered());
+    CHECK(network == "TestNet");
+    CHECK(sent.find("JOIN #room\r\n") != std::string::npos);
+    CHECK(sent.find("PONG :abc\r\n") != std::string::npos);
+    session.receive(":Tester_!u@h JOIN #room\r\n:srv 353 Tester_ = #room :@Bolo +Lynnea Tester_\r\n:srv 366 Tester_ #room :End\r\n");
+    CHECK(joined == "#room");
+    CHECK((names == std::vector<std::string>{"Bolo", "Lynnea", "Tester_"}));
+    session.receive(":Bolo!u@h PRIVMSG #room :(#G1E2) Hello there\r\n:Bolo!u@h PRIVMSG #room :\001ACTION waves\001\r\n");
+    CHECK(said.size() == 2 && said[0] == "Bolo: (#G1E2) Hello there" && said[1] == "Bolo * waves");
+    sent.clear();
+    session.say("Hi all", SpeechMode::say, "(#G0E1) ", "# Appears as Lynnea");
+    CHECK(sent == "PRIVMSG #room :# Appears as Lynnea\r\nPRIVMSG #room :(#G0E1) Hi all\r\n");
+    session.receive(":Bolo!u@h QUIT :bye\r\n");
+    CHECK(left);
+    sent.clear();
+    session.quit();
+    CHECK(sent == "QUIT :Comic Chat\r\n");
+    CHECK(defaultServers().size() == 2 && defaultServers()[1].host == "irc.koach.com" && defaultServers()[1].insecure);
+}
+
+static void engineFlow(const char* argv0) {
+    ComicEngine engine(argv0);
+    CHECK(engine.artReady());
+    if (!engine.artReady()) return;
+    engine.setViewport(640, 480, 1);
+    engine.beginChannel("Tester");
+    engine.join("Bolo");
+    engine.join("Lynnea");
+    engine.addMessage("Bolo", "Has anyone seen the lighthouse?");
+    engine.addMessage("Lynnea", "Past the cliffs!");
+    engine.addAction("Bolo", "waves");
+    const auto members = engine.members();
+    CHECK(members.size() >= 3);
+    const Image page = engine.renderPage();
+    CHECK(page.width == 640 && page.height >= 480);
+    size_t inked = 0;
+    for (auto pixel : page.pixels) inked += (pixel & 0x00ffffff) != 0x00ffffff;
+    CHECK(inked > page.pixels.size() / 10);
+    const Image icon = engine.memberIcon("Bolo", 40, 2);
+    CHECK(icon.width == 80 && icon.height == 80);
+    const Image glyph = engine.icon("glyphs/happy", 24, 1);
+    CHECK(glyph.width == 24 && !glyph.empty());
+    const Image app = engine.appIcon(64);
+    CHECK(!app.empty());
+    const Image body = engine.character({}, 2, 120, 200, 1);
+    size_t opaque = 0;
+    for (auto pixel : body.pixels) opaque += (pixel >> 24) != 0;
+    CHECK(opaque > 1000);
+    std::string announcement;
+    const std::string annotation = engine.annotate(2, 0, announcement);
+    CHECK(annotation.rfind("(#", 0) == 0);
+    CHECK(announcement.rfind("# Appears as ", 0) == 0);
+    std::string again;
+    engine.annotate(2, 1, again);
+    CHECK(again.empty());
+    CHECK(engine.plainText("(#G1E2) Hi \0034there\003") == "Hi there");
+    for (int style = 0; style < 4; ++style) {
+        engine.setBubbleStyle(style);
+        CHECK(!engine.renderPage().empty());
+    }
+}
+
+int main(int argc, char** argv) {
+    sessionFlow();
+    engineFlow(argc > 0 ? argv[0] : nullptr);
+    if (failures) return 1;
+    std::puts("native core: IRC session, comic page, icons, character and pose annotation passed");
+    return 0;
+}

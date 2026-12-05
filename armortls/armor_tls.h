@@ -54,6 +54,15 @@ const char *cc_armor_allow_unverified(cc_armor_client *client);
 /* Returns 1 and writes the SHA-256 of the server's leaf certificate once it
    has been received, otherwise 0. */
 int cc_armor_peer_fingerprint(cc_armor_client *client, uint8_t fingerprint[32]);
+/* Returns 1 once the ServerHello has arrived and writes the negotiated
+   key-exchange group and cipher suite as IANA code points: 0x11EC is the
+   hybrid post-quantum X25519MLKEM768, 0x001D X25519, 0x0017 P-256; 0x1302
+   TLS_AES_256_GCM_SHA384, 0x1303 ChaCha20-Poly1305, 0x1301 AES-128-GCM.
+   The client offers X25519MLKEM768 and AES-256-GCM first. */
+int cc_armor_session_info(cc_armor_client *client, uint16_t *group, uint16_t *suite);
+/* A short description such as "TLS 1.3, X25519MLKEM768 (post-quantum),
+   AES-256-GCM", or NULL before the handshake. Static text. */
+const char *cc_armor_describe(uint16_t group, uint16_t suite);
 
 #ifdef __cplusplus
 }

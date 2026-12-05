@@ -6,6 +6,7 @@
 #include "chat.h"
 #include "ircproto.h"
 #include <afxpriv.h>
+#include <mstcpip.h>
 
 extern BOOL bForPath(const char *szPath, BOOL soundFunc(const char *, void *), void *pvData);
 
@@ -1846,6 +1847,15 @@ int nErrorCode)
 		serverConn.SetAuthentication (pServer->m_nAuthenticationType, 
 			pServer->m_pszUserName, pServer->m_pszPassword, pServer->m_pszSecurityPackages);
 
+		// Chat lines are small, so they leave at once, and a dead route is
+		// noticed after a minute of silence instead of Windows' two hours.
+		BOOL on = TRUE;
+		SetSockOpt (TCP_NODELAY, &on, sizeof(on), IPPROTO_TCP);
+		SetSockOpt (SO_KEEPALIVE, &on, sizeof(on));
+		tcp_keepalive alive = { 1, 60 * 1000, 15 * 1000 };
+		DWORD returned = 0;
+		WSAIoctl (m_hSocket, SIO_KEEPALIVE_VALS, &alive, sizeof(alive), NULL, 0, &returned, NULL, NULL);
+
 		// Attach the socket to the global socket we use. When we stop using 
 		// a global socket, we can eliminate this code.
 		ReattachTo (&serverConn);
@@ -2942,17 +2952,19 @@ struct DefaultServer
 	const char* host;
 	int port;
 	BOOL tls;
+	BOOL unverified;
 };
 
-// In the order they are listed. irc.koach.com's certificate names another host,
-// so it is reached on the plain port.
+// In the order they are listed. irc.koach.com's certificate names another
+// host, so its TLS port is used without checking the certificate.
 const DefaultServer kDefaultServers[] =
 {
-	{ "Eshmaki", "eshmaki.me", 6697, TRUE },
-	{ "Koach", "irc.koach.com", 6667, FALSE },
+	{ "Eshmaki", "eshmaki.me", 6697, TRUE, FALSE },
+	{ "Koach", "irc.koach.com", 6697, TRUE, TRUE },
 };
 
-const DWORD kDefaultServersVersion = 1;
+// 1: replaced the Microsoft servers. 2: Koach moved to TLS.
+const DWORD kDefaultServersVersion = 2;
 
 }
 
@@ -3023,8 +3035,17 @@ HKEY hkeyParent)
 		{
 			const DefaultServer& def = kDefaultServers[i];
 			CChatServerGroup* pNetwork = CreateGroup (def.network);
-			if (pNetwork->FindServer (def.host) == NULL)
-				pNetwork->CreateServer (def.host, def.port, def.tls);
+			CChatServer* pDefault = pNetwork->FindServer (def.host);
+			if (pDefault == NULL)
+				pDefault = pNetwork->CreateServer (def.host, def.port, def.tls);
+			else if (version == 1 && def.tls && !pDefault->m_bUseTls)
+			{
+				// Version 1 put this server on its plain port.
+				pDefault->m_nPort = def.port;
+				pDefault->m_bUseTls = TRUE;
+			}
+			if (pDefault != NULL && def.unverified && pDefault->m_bUseTls)
+				pDefault->m_bAllowUnverified = TRUE;
 			CChatService* pNetworkSvc = FindService (def.network, NULL);
 			if (pNetworkSvc == NULL)
 				pNetworkSvc = CreateService (def.network, NULL);

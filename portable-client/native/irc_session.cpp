@@ -1,0 +1,307 @@
+// SPDX-License-Identifier: MIT
+#include "irc_session.h"
+
+#include "../../armortls/armor_tls.h"
+
+#include <algorithm>
+#include <cctype>
+#include <ctime>
+#include <fstream>
+#include <sstream>
+
+namespace comic_native {
+
+std::vector<SavedServer> defaultServers() {
+    // irc.koach.com's certificate names another host, so its TLS port is used
+    // without checking the certificate.
+    return {{"Eshmaki", "eshmaki.me", 6697, true, "#root", false},
+            {"Koach", "irc.koach.com", 6697, true, "", true}};
+}
+
+std::string serverLabel(const SavedServer& server) {
+    std::string label = (server.network.empty() ? server.host : server.network) + " — " + server.host + ":" +
+                        std::to_string(server.port);
+    if (!server.channel.empty()) label += "  " + server.channel;
+    if (server.tls) label += server.insecure ? "  (TLS, unchecked)" : "  (TLS)";
+    return label;
+}
+
+namespace {
+std::string lower(std::string text) {
+    for (auto& c : text) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return text;
+}
+cc_armor_bytes bytesOf(std::string_view text) {
+    return {reinterpret_cast<const uint8_t*>(text.data()), text.size()};
+}
+std::string stripPrefixes(std::string nick) {
+    // Member symbols from every server family: owner, admin, op, half-op, voice,
+    // and the IRCX and Onyx ones.
+    while (!nick.empty() && std::string_view("~&@%+.*!").find(nick.front()) != std::string_view::npos)
+        nick.erase(nick.begin());
+    return nick;
+}
+} // namespace
+
+std::vector<std::string> readPemBundle(const std::string& path) {
+    std::ifstream file(path);
+    std::vector<std::string> out;
+    std::string line, body;
+    bool inside = false;
+    while (std::getline(file, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line == "-----BEGIN CERTIFICATE-----") { inside = true; body.clear(); continue; }
+        if (line == "-----END CERTIFICATE-----") {
+            inside = false;
+            if (auto der = ircv3::base64_decode(body); der && !der->empty()) out.push_back(std::move(*der));
+            continue;
+        }
+        if (inside) body += line;
+    }
+    return out;
+}
+
+IrcSession::IrcSession(Options options, Events events)
+    : options_(std::move(options)), events_(std::move(events)), nick_(options_.nick) {}
+
+IrcSession::~IrcSession() { cc_armor_destroy(tls_); }
+
+std::string IrcSession::nickOf(const std::string& prefix) {
+    const auto bang = prefix.find('!');
+    return bang == std::string::npos ? prefix : prefix.substr(0, bang);
+}
+
+void IrcSession::fail(const std::string& reason) {
+    if (closing_) return;
+    closing_ = true;
+    if (events_.status) events_.status(reason);
+    if (events_.closed) events_.closed(reason);
+}
+
+void IrcSession::writeWire(const void* data, size_t size) {
+    if (size && events_.send) events_.send(std::string_view(static_cast<const char*>(data), size));
+}
+
+void IrcSession::writeLine(const std::string& line) {
+    if (closing_ || line.empty()) return;
+    const std::string wire = line + "\r\n";
+    if (!tls_) { writeWire(wire.data(), wire.size()); return; }
+    if (!secure_) return;
+    cc_armor_output out{};
+    if (const char* error = cc_armor_send(tls_, bytesOf(wire), &out)) { fail(std::string("TLS failed: ") + error); return; }
+    writeWire(out.wire.data, out.wire.size);
+}
+
+void IrcSession::connected() {
+    if (!options_.tls) {
+        if (events_.status) events_.status("Connected to " + options_.host + " (not encrypted); registering " + nick_ + "…");
+        writeLine(caps_.begin({"multi-prefix", "server-time", "message-tags"}));
+        writeLine("NICK " + nick_);
+        writeLine("USER " + nick_ + " 0 * :Comic Chat");
+        return;
+    }
+    std::vector<cc_armor_bytes> roots;
+    for (const auto& root : options_.roots) roots.push_back(bytesOf(root));
+    // Unchecked mode still needs one anchor to create the client; it is not used.
+    static const std::string placeholder("\x30\x03\x02\x01\x00", 5);
+    if (roots.empty() && options_.insecure) roots.push_back(bytesOf(placeholder));
+    if (roots.empty()) { fail("No trusted certificate authorities were found for TLS"); return; }
+    if (const char* error = cc_armor_create(&tls_, bytesOf(options_.host), roots.data(), roots.size(),
+                                            std::int64_t(std::time(nullptr)), 0)) {
+        fail(std::string("TLS could not start: ") + error);
+        return;
+    }
+    if (options_.insecure) {
+        if (const char* error = cc_armor_allow_unverified(tls_)) { fail(std::string("TLS could not start: ") + error); return; }
+    }
+    if (events_.status) events_.status("TLS 1.3 handshake with " + options_.host + "…");
+    cc_armor_output out{};
+    handleTls(cc_armor_start(tls_, &out), &out);
+}
+
+void IrcSession::handleTls(const char* error, const void* output) {
+    if (error) { fail(std::string("TLS failed: ") + error); return; }
+    const auto& out = *static_cast<const cc_armor_output*>(output);
+    writeWire(out.wire.data, out.wire.size);
+    if (out.ready && !secure_) {
+        secure_ = true;
+        uint16_t group = 0, suite = 0;
+        const bool known = cc_armor_session_info(tls_, &group, &suite) == 1;
+        const char* text = known ? cc_armor_describe(group, suite) : nullptr;
+        const std::string protection = text ? text : "TLS 1.3";
+        if (events_.secured) events_.secured(protection, !options_.insecure, known && group == 0x11EC);
+        if (events_.status)
+            events_.status((options_.insecure ? "Encrypted, certificate not checked: " : "Encrypted: ") + protection);
+        writeLine(caps_.begin({"multi-prefix", "server-time", "message-tags"}));
+        writeLine("NICK " + nick_);
+        writeLine("USER " + nick_ + " 0 * :Comic Chat");
+    }
+    if (out.plain.size) plain(std::string_view(reinterpret_cast<const char*>(out.plain.data), out.plain.size));
+    if (out.peer_closed) fail("The server closed the connection");
+}
+
+void IrcSession::receive(std::string_view bytes) {
+    if (closing_) return;
+    if (!tls_) { plain(bytes); return; }
+    cc_armor_output out{};
+    handleTls(cc_armor_receive(tls_, bytesOf(bytes), &out), &out);
+}
+
+void IrcSession::disconnected(const std::string& reason) {
+    const bool was = closing_;
+    closing_ = true;
+    registered_ = false;
+    if (!channel_.empty() && events_.left) events_.left(channel_);
+    channel_.clear();
+    if (!was && events_.status) events_.status(reason.empty() ? "Disconnected" : reason);
+}
+
+void IrcSession::plain(std::string_view bytes) {
+    std::vector<std::string> received;
+    if (!lines_.append(bytes, received)) { fail("The server sent a line that is too long"); return; }
+    for (const auto& line : received) {
+        if (closing_) return;
+        if (auto message = ircv3::parse(line)) handle(*message);
+    }
+}
+
+void IrcSession::handle(const ircv3::Message& m) {
+    const auto& p = m.parameters;
+    const std::string& cmd = m.command;
+    const std::string who = nickOf(m.prefix);
+    auto param = [&](size_t i) { return i < p.size() ? p[i] : std::string{}; };
+    for (const auto& reply : caps_.receive(m)) writeLine(reply);
+    if (cmd == "CAP") return;
+    if (cmd == "PING") { writeLine("PONG :" + param(0)); return; }
+    if (cmd == "ERROR") { fail(param(0).empty() ? "The server ended the connection" : param(0)); return; }
+    if (cmd == "001") {
+        registered_ = true;
+        if (!param(0).empty()) nick_ = param(0);
+        if (events_.status) events_.status("Registered on " + options_.host + " as " + nick_);
+        if (!options_.channel.empty()) join(options_.channel);
+        return;
+    }
+    if (cmd == "005") {
+        for (const auto& token : p)
+            if (token.rfind("NETWORK=", 0) == 0) {
+                network_ = token.substr(8);
+                if (events_.network) events_.network(network_);
+            }
+        return;
+    }
+    if (cmd == "433" && !registered_) {
+        nick_ += "_";
+        writeLine("NICK " + nick_);
+        return;
+    }
+    if (cmd == "353") {
+        std::istringstream names(param(p.size() ? p.size() - 1 : 0));
+        std::string nick;
+        while (names >> nick) pendingNames_.push_back(stripPrefixes(nick));
+        return;
+    }
+    if (cmd == "366") {
+        if (events_.names) events_.names(pendingNames_);
+        pendingNames_.clear();
+        return;
+    }
+    if (cmd == "JOIN") {
+        const std::string room = param(0);
+        if (lower(who) == lower(nick_)) {
+            channel_ = room;
+            pendingNames_.clear();
+            if (events_.joined) events_.joined(room);
+            if (events_.status) events_.status("Joined " + room);
+        } else if (lower(room) == lower(channel_) && events_.userJoined) {
+            events_.userJoined(who);
+        }
+        return;
+    }
+    if (cmd == "PART" || cmd == "KICK") {
+        const std::string room = param(0);
+        const std::string gone = cmd == "KICK" ? param(1) : who;
+        if (lower(room) != lower(channel_)) return;
+        if (lower(gone) == lower(nick_)) {
+            if (events_.left) events_.left(channel_);
+            if (events_.status) events_.status("Left " + channel_);
+            channel_.clear();
+        } else if (events_.userLeft) {
+            events_.userLeft(gone, cmd == "KICK" ? param(2) : param(1));
+        }
+        return;
+    }
+    if (cmd == "QUIT") {
+        if (events_.userLeft) events_.userLeft(who, param(0));
+        return;
+    }
+    if (cmd == "NICK") {
+        if (lower(who) == lower(nick_)) nick_ = param(0);
+        if (events_.renamed) events_.renamed(who, param(0));
+        return;
+    }
+    if (cmd == "PRIVMSG" || cmd == "NOTICE") {
+        const std::string target = param(0);
+        std::string text = param(1);
+        bool action = false;
+        if (text.size() > 8 && text.rfind("\001ACTION ", 0) == 0) {
+            action = true;
+            text = text.substr(8);
+            if (!text.empty() && text.back() == '\001') text.pop_back();
+        } else if (!text.empty() && text.front() == '\001') {
+            return; // other CTCP requests are not answered
+        }
+        if (cmd == "PRIVMSG" && !channel_.empty() && lower(target) == lower(channel_)) {
+            if (events_.message) events_.message(who, text, action, false);
+        } else if (events_.status) {
+            const std::string from = who.empty() ? options_.host : who;
+            events_.status((cmd == "NOTICE" ? "-" + from + "- " : "Private message from " + from + ": ") + text);
+        }
+        return;
+    }
+    // Other numerics: show the human-readable part.
+    if (!cmd.empty() && std::isdigit(static_cast<unsigned char>(cmd[0])) && p.size() > 1 && events_.status) {
+        std::string text;
+        for (size_t i = 1; i < p.size(); ++i) text += (i > 1 ? " " : "") + p[i];
+        events_.status(text);
+    }
+}
+
+void IrcSession::say(const std::string& text, SpeechMode mode, const std::string& annotation,
+                     const std::string& announcement) {
+    if (channel_.empty() || text.empty()) return;
+    if (mode == SpeechMode::action) {
+        writeLine("PRIVMSG " + channel_ + " :\001ACTION " + text + "\001");
+        if (events_.message) events_.message(nick_, text, true, true);
+        return;
+    }
+    if (!announcement.empty()) {
+        writeLine("PRIVMSG " + channel_ + " :" + announcement);
+        if (events_.message) events_.message(nick_, announcement, false, true);
+    }
+    writeLine("PRIVMSG " + channel_ + " :" + annotation + text);
+    if (events_.message) events_.message(nick_, annotation + text, false, true);
+}
+
+void IrcSession::join(const std::string& channel) {
+    if (channel.empty()) return;
+    if (!channel_.empty() && lower(channel_) != lower(channel)) part();
+    writeLine("JOIN " + channel);
+}
+
+void IrcSession::part() {
+    if (channel_.empty()) return;
+    writeLine("PART " + channel_);
+}
+
+void IrcSession::quit() {
+    if (closing_) return;
+    writeLine("QUIT :Comic Chat");
+    if (tls_ && secure_) {
+        cc_armor_output out{};
+        if (!cc_armor_close(tls_, &out)) writeWire(out.wire.data, out.wire.size);
+    }
+}
+
+void IrcSession::raw(const std::string& line) { writeLine(line); }
+
+} // namespace comic_native

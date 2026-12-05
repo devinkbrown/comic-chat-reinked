@@ -63,7 +63,7 @@ if(COMIC_CHAT_BUILD_QT_APP)
         endif()
         target_link_libraries(comic_chat_armor PUBLIC Qt6::Network "${armor_lib}")
         if(WIN32)
-            target_link_libraries(comic_chat_armor PUBLIC crypt32 advapi32 ntdll)
+            target_link_libraries(comic_chat_armor PUBLIC crypt32 advapi32 ntdll ws2_32)
             if(CMAKE_SIZEOF_VOID_P EQUAL 8)
                 add_library(classic_onyx_review SHARED EXCLUDE_FROM_ALL
                     ../v2.5-beta-1-modern/onyx_native/review_bridge.cpp
@@ -103,7 +103,7 @@ if(COMIC_CHAT_BUILD_QT_APP)
         target_link_libraries(comic_chat_art PUBLIC comic_chat_woodring)
         add_dependencies(comic_chat_art build_classic_art)
         target_link_libraries(comic_chat_art PUBLIC comic_chat_textpose Qt6::Gui)
-        add_executable(comic-chat-portable main.cpp protected_room.cpp)
+        add_executable(comic-chat-portable main.cpp protected_room.cpp fast_connect.cpp)
         if(WIN32)
             enable_language(RC)
             target_sources(comic-chat-portable PRIVATE comic-chat-portable.rc)
@@ -139,7 +139,7 @@ if(COMIC_CHAT_BUILD_QT_APP)
             set_source_files_properties("${app_icns}" "${art_bundle}" PROPERTIES
                 MACOSX_PACKAGE_LOCATION Resources GENERATED TRUE)
             set_target_properties(comic-chat-portable PROPERTIES
-                OUTPUT_NAME "Comic Chat"
+                OUTPUT_NAME "Comic Chat (Qt)"
                 MACOSX_BUNDLE TRUE
                 MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/macos/Info.plist.in"
                 MACOSX_BUNDLE_GUI_IDENTIFIER io.github.comic-chat.portable
@@ -147,6 +147,50 @@ if(COMIC_CHAT_BUILD_QT_APP)
                 MACOSX_BUNDLE_SHORT_VERSION_STRING 0.1.0
                 MACOSX_BUNDLE_BUNDLE_VERSION 0.1.0)
             install(TARGETS comic-chat-portable BUNDLE DESTINATION .)
+        endif()
+
+        # The native interfaces share one IRC session and the comic engine,
+        # which renders off screen with the same art and rules as the Qt client.
+        add_library(comic_native_session STATIC native/irc_session.cpp)
+        target_link_libraries(comic_native_session PUBLIC comic_chat_ircv3 "${armor_lib}")
+        add_dependencies(comic_native_session build_armor_tls)
+        if(WIN32)
+            target_link_libraries(comic_native_session PUBLIC crypt32 advapi32 ntdll)
+        elseif(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
+            target_link_libraries(comic_native_session PUBLIC c)
+        endif()
+        add_library(comic_native_engine STATIC native/comic_engine.cpp)
+        target_link_libraries(comic_native_engine PUBLIC comic_chat_art comic_chat_ircv3 Qt6::Widgets)
+
+        # GTK 4 interface for Linux and FreeBSD desktops.
+        find_package(PkgConfig QUIET)
+        if(PkgConfig_FOUND AND NOT APPLE AND NOT WIN32)
+            pkg_check_modules(GTK4 QUIET IMPORTED_TARGET gtk4>=4.10)
+        endif()
+        if(TARGET PkgConfig::GTK4)
+            add_executable(comic-chat-gtk native/gtk/main.cpp)
+            target_link_libraries(comic-chat-gtk PRIVATE comic_native_engine comic_native_session PkgConfig::GTK4)
+            add_dependencies(comic-chat-gtk build_classic_art)
+            include(GNUInstallDirs)
+            install(TARGETS comic-chat-gtk RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+            install(FILES native/gtk/comic-chat-gtk.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+        endif()
+
+        # Native macOS interface (AppKit and Network.framework): "Comic Chat.app".
+        if(APPLE)
+            enable_language(OBJCXX)
+            add_executable(comic-chat-mac MACOSX_BUNDLE native/macos/main.mm "${app_icns}" "${art_bundle}")
+            set_source_files_properties(native/macos/main.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+            target_link_libraries(comic-chat-mac PRIVATE comic_native_engine comic_native_session
+                "-framework Cocoa" "-framework Network" "-framework Security" "-framework UniformTypeIdentifiers")
+            set_target_properties(comic-chat-mac PROPERTIES
+                OUTPUT_NAME "Comic Chat"
+                MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/macos/Info.plist.in"
+                MACOSX_BUNDLE_GUI_IDENTIFIER io.github.comic-chat.mac
+                MACOSX_BUNDLE_ICON_FILE comic-chat.icns
+                MACOSX_BUNDLE_SHORT_VERSION_STRING 0.1.0
+                MACOSX_BUNDLE_BUNDLE_VERSION 0.1.0)
+            install(TARGETS comic-chat-mac BUNDLE DESTINATION .)
         endif()
 
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
@@ -194,7 +238,11 @@ if(BUILD_TESTING)
         target_link_libraries(classic_art_test PRIVATE comic_chat_art Qt6::Widgets)
         add_test(NAME classic_art COMMAND classic_art_test)
         set_tests_properties(classic_art PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-        add_executable(qt_irc_test tests/qt_irc_test.cpp protected_room.cpp)
+        add_executable(native_core_test tests/native_core_test.cpp)
+        target_link_libraries(native_core_test PRIVATE comic_native_engine comic_native_session)
+        add_test(NAME native_core COMMAND native_core_test)
+        set_tests_properties(native_core PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+        add_executable(qt_irc_test tests/qt_irc_test.cpp protected_room.cpp fast_connect.cpp)
         target_compile_definitions(qt_irc_test PRIVATE COMIC_CHAT_GROUP_ACCEPTANCE)
         if(TARGET comic_chat_media)
             target_link_libraries(qt_irc_test PRIVATE comic_chat_media)

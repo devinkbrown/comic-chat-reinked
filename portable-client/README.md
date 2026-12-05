@@ -22,11 +22,20 @@ The first cell shows one of the 16 original titles and the registered AVB cast i
 
 The window follows the original client's layout. The menu bar has File, Edit, View, Format, Room, Member, Favorites, Window and Help. Below the icon toolbar, a tab bar switches between the server's **status** tab, which logs connection messages, and the room. The comic or plain-text transcript fills the left side, with the composer underneath: formatting buttons, **Send**, and **Think**, **Whisper** and **Action** buttons. On the right, the member list shows each person's character icon (a plain list in plain-text mode), with your own character below it and the emotion wheel at the bottom. The title reads *Network - #room*, using the network name the server announces. **File > New Connection** opens another window, so you can be on several servers at once, each with its own status tab.
 
-**File > Connect** lists your saved servers; eshmaki.me (TLS, port 6697) and irc.koach.com (port 6667) are there to start. Choose one, or type an address, and press **Connect**. **Add** keeps the address you typed, under a network name you give it, and **Remove** deletes the selected entry. Sign-in, Onyx, certificate and typing settings are under **More options**. **Favorites > Add to Favorites** remembers the current server and room for one-click reconnection.
+**File > Connect** lists your saved servers; eshmaki.me and irc.koach.com are there to start, both over TLS on port 6697. irc.koach.com's certificate is issued for another name, so its entry accepts the certificate without verifying it (the connection is still encrypted); saved Koach entries from earlier versions move to TLS automatically. Choose one, or type an address, and press **Connect**. **Add** keeps the address you typed, under a network name you give it, and **Remove** deletes the selected entry. Sign-in, Onyx, certificate and typing settings are under **More options**. **Favorites > Add to Favorites** remembers the current server and room for one-click reconnection.
 
 **View > Chat Bubbles** picks the balloon style: **Classic** (the original Woodring balloons), **Rounded**, **Square** or **Soft** (tinted with the theme's accent colour). **View > Theme** follows the system's light or dark setting, or forces either one. Both choices are remembered.
 
-On macOS the app is a regular `Comic Chat.app` bundle: the menu bar sits at the top of the screen, About and Quit are in the application menu, the toolbar merges with the title bar, and Cmd replaces Ctrl in shortcuts.
+On macOS the Qt app is a regular `Comic Chat (Qt).app` bundle: the menu bar sits at the top of the screen, About and Quit are in the application menu, the toolbar merges with the title bar, and Cmd replaces Ctrl in shortcuts.
+
+## Native interfaces: macOS (AppKit) and GTK 4
+
+Two more front ends use each platform's own toolkit for every window, menu and dialog, and share one core with the Qt client: the IRC session (`native/irc_session.cpp`, ArmorTLS with post-quantum key exchange) and the comic engine (`native/comic_engine.cpp`), which runs the same page, balloon and pose code off screen and hands each window a finished picture. Both follow the original layout: icon toolbar with the remastered glyphs, **Status** and room tabs, comic or plain-text transcript with the composer and **Send**, **Think**, **Whisper** and **Action** buttons, member list with character icons, your character and the emotion wheel. Both have the Connect dialog with saved servers, **New Connection** for another server in its own window, **Favorites**, **Chat Bubbles**, **Theme**, character and backdrop choice, and the TLS status (*TLS verified · post-quantum*).
+
+- **`Comic Chat.app`** (`native/macos/main.mm`) is a native Cocoa app: AppKit windows, a unified toolbar, a Connect sheet, the system About panel, light and dark appearance, and settings in the user defaults. It connects through Network.framework, which races IPv6 and IPv4 (Happy Eyeballs), enables TCP_NODELAY and keepalive, and uses Multipath TCP when the server supports it. TLS trust comes from the system's anchor certificates.
+- **`comic-chat-gtk`** (`native/gtk/main.cpp`) is a GTK 4 app for Linux and FreeBSD with a GMenu menu bar, GTK dialogs, the desktop's light or dark preference and settings in `~/.config/comic-chat/gtk.ini`. It connects with GIO's `GSocketClient` (Happy Eyeballs) and sets TCP_NODELAY and keepalive. TLS trust comes from the system PEM bundle or `COMIC_CHAT_CA_FILE`.
+
+Both accept `--self-test DIR HOST PORT`, which connects to a test server, saves screenshots of each view into `DIR` and quits; CI runs it against `.github/scripts/native-fixture-server.py`.
 
 ## Toolbar and plain-text mode
 
@@ -93,7 +102,14 @@ DNS resolution is synchronous and can outlast that deadline. The loopback
 regression test covers both address families, EOF and backpressure.
 
 The Qt 6 preview uses asynchronous TCP and the statically linked Onyx ArmorTLS
-client for TLS 1.3. DNS resolution and socket I/O run through Qt, and a background
+client for TLS 1.3. ArmorTLS offers the hybrid post-quantum key exchange
+X25519MLKEM768 first and AES-256-GCM first; when the server accepts it the status
+bar reads **TLS verified · post-quantum**, and its tooltip names the key exchange
+and cipher actually negotiated. Connections race IPv6 and IPv4 addresses
+(Happy Eyeballs v2, RFC 8305: 250 ms apart, IPv6 first), and the winning socket
+gets TCP_NODELAY and keepalive (60 s idle, 15 s interval); on Linux it opens
+Multipath TCP first and falls back to TCP. The status tab says which address
+family won. DNS resolution and socket I/O run through Qt, and a background
 worker verifies the TLS handshake. On Windows, trust comes from the ROOT store and
 Windows chain policy. macOS uses the roots its Keychain trusts. Linux and FreeBSD use their installed PEM CA bundles.
 Set `COMIC_CHAT_CA_FILE` to a private PEM trust bundle to select its roots for
@@ -164,7 +180,9 @@ the C++26 features needed by this source. The core and tests need no third-party
 libraries. The optional graphical preview requires Zig 0.17.0, Python 3 and Qt 6 Widgets (6.2 or newer) and
 is included automatically when Qt is available; a missing Qt installation does
 not prevent building the core. On Linux and FreeBSD, installing the preview also
-installs a desktop application entry.
+installs a desktop application entry. When GTK 4.10 or newer is found (for example
+`libgtk-4-dev` or FreeBSD's `gtk4`), the build adds `comic-chat-gtk` and its desktop
+entry too.
 
 Put Zig on the build PATH or provide its executable with `-DARMOR_ZIG=<path>`
 in CMake or `-Darmor_zig=<path>` in Meson. Cross-builds also require the Zig
@@ -190,13 +208,16 @@ Xcode command-line tools' compiler:
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"
 cmake --build build
-open "build/Comic Chat.app"
+open "build/Comic Chat.app"         # native AppKit app
+open "build/Comic Chat (Qt).app"    # Qt app
 ```
 
-The bundle carries its icon and the artwork in `Contents/Resources`. To give it
-to someone else, run `"$(brew --prefix qt)/bin/macdeployqt" "build/Comic Chat.app"`,
-then sign it (`codesign --force --deep --sign - "build/Comic Chat.app"` for an
-ad-hoc signature). The macOS CI job builds a disk image this way.
+Each bundle carries its icon and the artwork in `Contents/Resources`. To give
+them to someone else, run `"$(brew --prefix qt)/bin/macdeployqt"` on each bundle;
+the native app also needs Qt's `platforms/libqoffscreen.dylib` in
+`Contents/PlugIns/platforms` (it draws the comic page with Qt off screen). Then
+sign them (`codesign --force --deep --sign -` for an ad-hoc signature). The macOS
+CI job builds a disk image with both apps this way.
 
 For a Visual Studio multi-configuration generator, select the same configuration for build and test.
 

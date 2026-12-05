@@ -85,6 +85,16 @@ QByteArray ArmorSession::peerFingerprint() const {
     if (!client || cc_armor_peer_fingerprint(client, fingerprint) != 1) return {};
     return QByteArray(reinterpret_cast<const char *>(fingerprint), sizeof fingerprint);
 }
+QString ArmorSession::protection() const {
+    uint16_t group = 0, suite = 0;
+    if (!client || cc_armor_session_info(client, &group, &suite) != 1) return {};
+    const char *text = cc_armor_describe(group, suite);
+    return text ? QString::fromLatin1(text) : QStringLiteral("TLS 1.3");
+}
+bool ArmorSession::postQuantum() const {
+    uint16_t group = 0, suite = 0;
+    return client && cc_armor_session_info(client, &group, &suite) == 1 && group == 0x11EC;
+}
 ArmorSession::Result ArmorSession::finish(const char *error, const cc_armor_output &out) {
     if (error) {
         reset();

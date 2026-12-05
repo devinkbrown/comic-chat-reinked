@@ -54,7 +54,7 @@ if not qt_app.disabled()
     native_libs = []
     if win
       cpp = meson.get_compiler('cpp')
-      foreach lib : ['crypt32', 'advapi32', 'ntdll']
+      foreach lib : ['crypt32', 'advapi32', 'ntdll', 'ws2_32']
         native_libs += cpp.find_library(lib)
       endforeach
     endif
@@ -108,7 +108,7 @@ if not qt_app.disabled()
     endif
     executable(
       'comic-chat-portable',
-      ['main.cpp', 'protected_room.cpp', 'armor_session.cpp', 'onyx_group.cpp', 'onyx_backup.cpp', 'onyx_directory.cpp', 'onyx_vault.cpp', 'onyx_members.cpp'],
+      ['main.cpp', 'protected_room.cpp', 'fast_connect.cpp', 'armor_session.cpp', 'onyx_group.cpp', 'onyx_backup.cpp', 'onyx_directory.cpp', 'onyx_vault.cpp', 'onyx_members.cpp'],
       app_resources,
       dependencies: [qt6_widgets, qt_print, qt_media, ircv3_dep, armor_dep],
       cpp_args: print_args + media_args,
@@ -128,7 +128,7 @@ if not qt_app.disabled()
     test('classic_art', art_test, env: ['QT_QPA_PLATFORM=offscreen'])
     qt_irc_test = executable(
       'qt_irc_test',
-      ['tests/qt_irc_test.cpp', 'protected_room.cpp', 'armor_session.cpp', 'onyx_group.cpp', 'onyx_backup.cpp', 'onyx_directory.cpp', 'onyx_vault.cpp', 'onyx_members.cpp'],
+      ['tests/qt_irc_test.cpp', 'protected_room.cpp', 'fast_connect.cpp', 'armor_session.cpp', 'onyx_group.cpp', 'onyx_backup.cpp', 'onyx_directory.cpp', 'onyx_vault.cpp', 'onyx_members.cpp'],
       dependencies: [qt6_widgets, qt_print, qt_media, ircv3_dep, armor_dep],
       cpp_args: ['-DCOMIC_CHAT_GROUP_ACCEPTANCE'] + print_args + media_args,
       link_with: [pose_engine, art_lib],
