@@ -669,6 +669,9 @@ BOOL CChatApp::InitInstance()
 	CChat_AfxOleRegisterTypeLib( AfxGetInstanceHandle(), LIBID_iCChatLib, _T("icchat.tlb") );
 	// DUAL_SUPPORT_END
 
+	// Like mIRC, the status window is always there: server messages and the
+	// message of the day go to it.
+	m_flags0 |= F0_SHOWSTATUSWINDOW;
 	CreateStatusWnd(pDocTemplate);
 
 	// Dispatch commands specified on the command line
@@ -2233,7 +2236,13 @@ int CChatApp::DoMessageBox(LPCTSTR lpszPrompt, UINT nType, UINT nIDPrompt)
 }
 
 
-void CChatApp::OnViewStatuswindow() 
+// The status window stays open; this brings it to the front.
+void CChatApp::OnViewStatuswindow()
+{
+	ShowStatusWindow();
+}
+
+void CChatApp::ShowStatusWindow()
 {
 	CStatusView*	pStatusView = (CStatusView*) GetStatusView();
 	CChatDoc*		pStatusDoc  = pStatusView ? (CChatDoc*) pStatusView->GetDocument() : NULL;
@@ -2242,23 +2251,9 @@ void CChatApp::OnViewStatuswindow()
 	if (!pStatusDoc || !pFrame)
 		return;
 
-	theApp.m_flags0 ^= F0_SHOWSTATUSWINDOW;
-	if (theApp.m_flags0 & F0_SHOWSTATUSWINDOW)
-	{
-		pFrame->ActivateFrame();
-		SetActiveTab(pStatusDoc);
-	}
-	else
-	{
-		if (!theApp.m_bEmbedded)
-		{
-			CMDIFrameWnd *wnd = (CMDIFrameWnd*)AfxGetMainWnd();
-			if (wnd->MDIGetActive () == pFrame)
-				wnd->MDINext();
-		}
-		BOOL bVisible = pFrame->IsWindowVisible();
-		pFrame->ShowWindow(SW_HIDE);
-	}
+	theApp.m_flags0 |= F0_SHOWSTATUSWINDOW;
+	pFrame->ActivateFrame();
+	SetActiveTab(pStatusDoc);
 	if (!theApp.m_bEmbedded)
 		// Doesn't do it immediately, does it on a PostMessage.
 		((CMainFrame*)::AfxGetMainWnd ())->AutoArrangeWindows ();
@@ -2272,7 +2267,7 @@ void CChatApp::OnViewStatuswindow()
 
 void CChatApp::OnUpdateViewStatuswindow(CCmdUI* pCmdUI) 
 {
-	pCmdUI->SetCheck(ISTRUE(theApp.m_flags0 & F0_SHOWSTATUSWINDOW));
+	pCmdUI->SetCheck(TRUE);
 }
 
 

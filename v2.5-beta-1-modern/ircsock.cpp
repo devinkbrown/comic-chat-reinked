@@ -2484,7 +2484,7 @@ void CIrcSocket::HandleCommand(CString& strLine, char *szLine, PIRCPARSE pParse,
 					}
 				}
 				else
-					if (!*pParse->nick && !*pParse->user)
+					if (!*pParse->user)		// from the server itself
 						pIrcPrint->SetFormat(PT_LASTSTRING, szLine, ui::Tone::Notice);
 			break;
 		}
@@ -2801,10 +2801,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 					m_strLUSER += "\n";
 				}
 
-				if (pQuery && pQuery->GetQueryPurpose() == qpLUsersMOTD)
-					pIrcPrint->SetFormat(PT_NONE);
-				else
-					pIrcPrint->SetFormat(PT_WHOLESTRING, strLine, ui::Tone::Info, 0, RPL_GLOBALUSERS == pParse->uCode);
+				pIrcPrint->SetFormat(PT_WHOLESTRING, strLine, ui::Tone::Info, 0, RPL_GLOBALUSERS == pParse->uCode);
 			}
 			break;
 		}
@@ -3592,7 +3589,9 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 
 		case RPL_MOTDSTART:		// 375
 		{
-			pIrcPrint->SetFormat(PT_NONE);
+			// The message of the day goes to the status window, under its heading.
+			strLine = pParse->lastString ? pParse->lastString : "Message of the Day";
+			pIrcPrint->SetFormat(PT_WHOLESTRING, strLine, ui::Tone::Accent, 0, TRUE);
 			break;
 		}
 
@@ -3614,11 +3613,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 				strLine += "\r";
 			}
 
-			CCQuery* pQuery = m_queries.FindQuery(ctLUsersMOTD, NULL);
-			if (pQuery && pQuery->GetQueryPurpose() == qpLUsersMOTD)
-				pIrcPrint->SetFormat(PT_NONE);
-			else
-				pIrcPrint->SetFormat(PT_WHOLESTRING, strLine, ui::Tone::Text);
+			pIrcPrint->SetFormat(PT_WHOLESTRING, strLine, ui::Tone::Text);
 			break;
 		}
 
@@ -3631,8 +3626,9 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 
 			if (pQuery)
 			{
-				if ((pQuery->GetQueryPurpose() == qpLUsersMOTD || (theApp.m_flags1 & F1_SHOWMOTD)) && (!m_strMOTD.IsEmpty() || !m_strLUSER.IsEmpty()))
-					ShowMOTD(m_strLUSER, m_strMOTD);
+				// Asked for from the menu: bring the status window, which has it, forward.
+				if (pQuery->GetQueryPurpose() == qpLUsersMOTD)
+					theApp.ShowStatusWindow();
 
 				ASSERT(pos);
 				m_queries.FreeRemoveAt(pos);
@@ -3953,8 +3949,8 @@ void CIrcSocket::HandleErrorCode(char *szLine, PIRCPARSE pParse, CIrcPrint *pIrc
 
 			if (pQuery)
 			{
-				if ((pQuery->GetQueryPurpose() == qpLUsersMOTD || (theApp.m_flags1 & F1_SHOWMOTD)) && !m_strLUSER.IsEmpty())
-					ShowMOTD(m_strLUSER, "");
+				if (pQuery->GetQueryPurpose() == qpLUsersMOTD)
+					theApp.ShowStatusWindow();
 
 				ASSERT(pos);
 				m_queries.FreeRemoveAt(pos);

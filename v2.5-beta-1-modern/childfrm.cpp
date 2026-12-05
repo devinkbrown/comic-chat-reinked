@@ -284,8 +284,9 @@ void CChildFrame::OnClose()
 	CChatDoc *doc = (CChatDoc *) GetActiveDocument();
 	if (doc->m_bStatusView)
 	{
-		ASSERT(theApp.m_flags0 & F0_SHOWSTATUSWINDOW);
-		theApp.OnViewStatuswindow();		// don't really close... just hide status window
+		// The status window cannot be closed; minimize it instead.
+		if (!theApp.m_bEmbedded)
+			ShowWindow(SW_MINIMIZE);
 	}
 	else
 	{

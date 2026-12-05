@@ -296,6 +296,7 @@ private:
 	CFrameWnd*	CreateStatusWnd(CMultiDocTemplate *);
 
 public:
+	void		ShowStatusWindow();	// bring the status window forward
 	const char *GetBaseDir() { return ((LPCSTR) m_strBaseDir); }
 	const char *GetAvatarDir() { return ((LPCSTR) m_strAvatarDir); }
 	const char *GetBackDropDir() { return ((LPCSTR) m_strBackDropDir); }

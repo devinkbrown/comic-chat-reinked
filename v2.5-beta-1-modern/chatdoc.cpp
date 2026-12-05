@@ -2114,11 +2114,7 @@ void CChatDoc::SetTitle(LPCTSTR lpszTitle)
 void CChatDoc::OnFileClose()
 {
 	if (m_bStatusView)
-	{
-		ASSERT(theApp.m_flags0 & F0_SHOWSTATUSWINDOW);
-		theApp.OnViewStatuswindow();		// don't really close... just hide status window
-		return;
-	}
+		return;		// the status window stays open
 
 	CDocument::OnFileClose();
 }
