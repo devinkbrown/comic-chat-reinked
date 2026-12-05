@@ -28,7 +28,8 @@ QRect qrect(classic_panel::Rect r) { return {r.left,r.top,r.right-r.left,r.botto
 
 bool registerArt() {
     const QDir bin(QCoreApplication::applicationDirPath());
-    for (const auto* candidate : {"comic-chat-art.rcc", "../share/comic-chat/comic-chat-art.rcc", "../comic-chat-art.rcc"})
+    for (const auto* candidate : {"comic-chat-art.rcc", "../share/comic-chat/comic-chat-art.rcc", "../comic-chat-art.rcc",
+                                 "../Resources/comic-chat-art.rcc"})
         if (QResource::registerResource(bin.absoluteFilePath(candidate))) return true;
     return false;
 }

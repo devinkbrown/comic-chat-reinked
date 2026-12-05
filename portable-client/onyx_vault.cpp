@@ -16,6 +16,9 @@
 #pragma pop_macro("signals")
 #include <thread>
 #include <condition_variable>
+#elif defined(Q_OS_MACOS)
+#include <Security/Security.h>
+#include <memory>
 #endif
 
 namespace onyx {
@@ -150,6 +153,56 @@ bool removeSecret(const QByteArray &tag) {
     if (err)
         g_error_free(err);
     return ok;
+}
+#elif defined(Q_OS_MACOS)
+// The login keychain, as a generic password kept to this Mac.
+struct CfRelease {
+    void operator()(CFTypeRef ref) const {
+        if (ref)
+            CFRelease(ref);
+    }
+};
+using CfHandle = std::unique_ptr<const void, CfRelease>;
+CFMutableDictionaryRef keychainQuery(const QByteArray &tag) {
+    auto *query = CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CfHandle service(CFStringCreateWithCString(nullptr, "ComicChat/OnyxDevice/v1", kCFStringEncodingUTF8));
+    CfHandle account(CFStringCreateWithBytes(nullptr, reinterpret_cast<const UInt8 *>(tag.constData()), tag.size(),
+                                             kCFStringEncodingASCII, false));
+    CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
+    CFDictionarySetValue(query, kSecAttrService, service.get());
+    CFDictionarySetValue(query, kSecAttrAccount, account.get());
+    return query;
+}
+VaultStatus readSecret(const QByteArray &tag, SealedRecord &record) {
+    CfHandle owner(keychainQuery(tag));
+    auto query = static_cast<CFMutableDictionaryRef>(const_cast<void *>(owner.get()));
+    CFDictionarySetValue(query, kSecReturnData, kCFBooleanTrue);
+    CFDictionarySetValue(query, kSecMatchLimit, kSecMatchLimitOne);
+    CFTypeRef found = nullptr;
+    const OSStatus status = SecItemCopyMatching(query, &found);
+    CfHandle result(found);
+    if (status == errSecItemNotFound)
+        return VaultStatus::missing;
+    if (status != errSecSuccess || !found || CFGetTypeID(found) != CFDataGetTypeID())
+        return VaultStatus::unavailable;
+    const auto data = static_cast<CFDataRef>(found);
+    const bool good = size_t(CFDataGetLength(data)) == record.bytes.size();
+    if (good)
+        std::memcpy(record.bytes.data(), CFDataGetBytePtr(data), record.bytes.size());
+    return good ? VaultStatus::ready : VaultStatus::damaged;
+}
+bool writeSecret(const QByteArray &tag, SealedRecord &data) {
+    CfHandle owner(keychainQuery(tag));
+    auto query = static_cast<CFMutableDictionaryRef>(const_cast<void *>(owner.get()));
+    SecItemDelete(query);
+    CfHandle bytes(CFDataCreate(nullptr, data.bytes.data(), CFIndex(data.bytes.size())));
+    CFDictionarySetValue(query, kSecValueData, bytes.get());
+    CFDictionarySetValue(query, kSecAttrAccessible, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly);
+    return SecItemAdd(query, nullptr) == errSecSuccess;
+}
+bool removeSecret(const QByteArray &tag) {
+    CfHandle owner(keychainQuery(tag));
+    return SecItemDelete(static_cast<CFDictionaryRef>(owner.get())) == errSecSuccess;
 }
 #else
 VaultStatus readSecret(const QByteArray &, SealedRecord &) { return VaultStatus::unavailable; }

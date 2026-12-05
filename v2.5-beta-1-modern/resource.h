@@ -612,6 +612,18 @@
 #define ID_PRESET_FIRST                 42859
 #define ID_PRESET_LAST                  42868
 #define IDD_THEMEDLG                    294
+#define IDD_SERVEREDIT                  295
+#define IDC_SERVERLIST                  1356
+#define IDC_SERVER_ADD                  1357
+#define IDC_SERVER_EDIT                 1358
+#define IDC_SERVER_REMOVE               1359
+#define IDC_SE_NETWORK                  1360
+#define IDC_SE_ADDRESS                  1361
+#define IDC_SE_PORT                     1362
+#define IDC_SE_TLS                      1363
+#define IDC_SE_ONYX                     1364
+#define IDC_SE_PORTSPIN                 1365
+#define IDC_THEME_BUBBLES               1366
 #define IDC_THEME_PRESET                1337
 #define IDC_SWATCH_WINDOW               1338
 #define IDC_SWATCH_FACE                 1339
@@ -1211,9 +1223,9 @@
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_3D_CONTROLS                     1
-#define _APS_NEXT_RESOURCE_VALUE        295
+#define _APS_NEXT_RESOURCE_VALUE        296
 #define _APS_NEXT_COMMAND_VALUE         42869
-#define _APS_NEXT_CONTROL_VALUE         1356
+#define _APS_NEXT_CONTROL_VALUE         1367
 #define _APS_NEXT_SYMED_VALUE           103
 #endif
 #endif

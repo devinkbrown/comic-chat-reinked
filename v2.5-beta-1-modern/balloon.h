@@ -180,6 +180,10 @@ public:
 	virtual void AddArrow(CBalloon *balloon, CSpline *spline, CFormatInfo &fInfo);
 	virtual void SetBalloonTraj();
 	virtual char *SplitHeight(int iHeight, CDWordArray **pprgdwRestFormatting, char **pszURLStartInRest = NULL);
+	virtual bool HasTail() { return true; }
+protected:
+	// The Rounded and Square balloon styles.
+	void DrawShaped(CDC *pdc, bool rounded);
 };
 
 class CBWoodringWhisper : public CBWoodringNormal
@@ -197,6 +201,7 @@ public:
 	virtual void Draw(CDC *dc, POINT *ul, RECT *rect);
 	virtual CBalloon *Clone() { return (new CBWoodringThink(*this)); }
 	virtual void AddArrow(CBalloon *, CSpline *, CFormatInfo &) {}
+	virtual bool HasTail() { return false; }
 };
 
 class CBWoodringBox : public CBWoodringNormal

@@ -1355,7 +1355,34 @@ BEGIN
     DEFPUSHBUTTON   "OK",IDOK,241,125,50,14
 END
 
-IDD_THEMEDLG DIALOGEX 0, 0, 300, 290
+IDD_SERVEREDIT DIALOGEX 0, 0, 260, 186
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Add Server"
+FONT 9, "Segoe UI", 400, 0, 0x0
+BEGIN
+    LTEXT           "Add a server",IDC_HEADING,10,7,240,16
+    LTEXT           "Servers are grouped by network. Leave the network empty for a server on its own.",
+                    IDC_STATIC,10,25,240,17
+    LTEXT           "&Network name",IDC_STATIC,10,48,240,9
+    EDITTEXT        IDC_SE_NETWORK,10,58,240,13,ES_AUTOHSCROLL
+    LTEXT           "Server &address",IDC_STATIC,10,77,180,9
+    EDITTEXT        IDC_SE_ADDRESS,10,87,180,13,ES_AUTOHSCROLL
+    LTEXT           "&Port",IDC_STATIC,196,77,54,9
+    EDITTEXT        IDC_SE_PORT,196,87,54,13,ES_AUTOHSCROLL | ES_NUMBER
+    CONTROL         "",IDC_SE_PORTSPIN,"msctls_updown32",UDS_SETBUDDYINT | 
+                    UDS_ALIGNRIGHT | UDS_AUTOBUDDY | UDS_ARROWKEYS | 
+                    UDS_NOTHOUSANDS,240,87,10,13
+    CONTROL         "Encrypt the connection (&TLS)",IDC_SE_TLS,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,10,108,240,10
+    CONTROL         "This is an &Onyx server",IDC_SE_ONYX,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,10,123,240,10
+    LTEXT           "Sign-in and certificate settings are under View > Options > Servers.",
+                    IDC_STATIC,10,141,240,9
+    DEFPUSHBUTTON   "OK",IDOK,146,164,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,200,164,50,14
+END
+
+IDD_THEMEDLG DIALOGEX 0, 0, 300, 306
 STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Customize Theme"
 FONT 9, "Segoe UI", 400, 0, 0x0
@@ -1390,14 +1417,16 @@ BEGIN
     COMBOBOX        IDC_THEME_CORNERS,190,181,100,80,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT           "Ta&bs:",IDC_STATIC,14,199,40,9
     COMBOBOX        IDC_THEME_TABS,56,197,90,80,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    GROUPBOX        "Chat",IDC_STATIC,10,218,280,30
+    GROUPBOX        "Chat",IDC_STATIC,10,218,280,48
     CONTROL         "&Color each nickname",IDC_THEME_NICKS,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,14,234,134,10
     CONTROL         "Comic art on &white paper",IDC_THEME_PAPER,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,152,234,138,10
-    PUSHBUTTON      "&Import...",IDC_THEME_IMPORT,10,266,50,14
-    PUSHBUTTON      "E&xport...",IDC_THEME_EXPORT,64,266,50,14
-    PUSHBUTTON      "&Reset",IDC_THEME_RESET,118,266,44,14
-    DEFPUSHBUTTON   "OK",IDOK,186,266,50,14
-    PUSHBUTTON      "Cancel",IDCANCEL,240,266,50,14
+    LTEXT           "Chat b&ubbles:",IDC_STATIC,14,250,48,9
+    COMBOBOX        IDC_THEME_BUBBLES,64,248,84,80,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON      "&Import...",IDC_THEME_IMPORT,10,282,50,14
+    PUSHBUTTON      "E&xport...",IDC_THEME_EXPORT,64,282,50,14
+    PUSHBUTTON      "&Reset",IDC_THEME_RESET,118,282,44,14
+    DEFPUSHBUTTON   "OK",IDOK,186,282,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,240,282,50,14
 END
 
 IDD_SETUPDIALOG DIALOG DISCARDABLE  0, 0, 252, 218
@@ -1405,25 +1434,31 @@ STYLE WS_CHILD | WS_DISABLED | WS_CAPTION | WS_SYSMENU
 CAPTION "Connect"
 FONT 9, "Segoe UI"
 BEGIN
-    LTEXT           "Connect to a chat server",IDC_HEADING,10,8,232,15
-    LTEXT           "Pick a favorite or type a server address. Each server opens with its own status window and room tabs.",
-                    IDC_STATIC,10,25,232,18
+    LTEXT           "Connect to a chat server",IDC_HEADING,10,6,232,15
+    LTEXT           "Each server opens in its own status window with its own room tabs. Use File > New Connection to add another.",
+                    IDC_STATIC,10,22,232,17
     LTEXT           "Choose your comic character and background on the next tabs.",
-                    IDC_COMICSWELCOME,10,44,232,9,NOT WS_VISIBLE
-    LTEXT           "&Favorites",IDC_STATIC,10,60,100,9
-    COMBOBOX        IDC_CHATROOMS,10,71,232,80,CBS_DROPDOWNLIST | CBS_SORT | 
+                    IDC_COMICSWELCOME,10,22,232,9,NOT WS_VISIBLE
+    LTEXT           "&Servers",IDC_STATIC,10,42,100,9
+    CONTROL         "",IDC_SERVERLIST,"SysListView32",LVS_REPORT | 
+                    LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | 
+                    WS_BORDER | WS_TABSTOP,10,52,232,60
+    COMBOBOX        IDC_SERVER,10,52,232,84,CBS_DROPDOWN | CBS_AUTOHSCROLL | 
+                    WS_VSCROLL | NOT WS_VISIBLE
+    PUSHBUTTON      "&Add...",IDC_SERVER_ADD,10,115,50,14
+    PUSHBUTTON      "&Edit...",IDC_SERVER_EDIT,64,115,50,14
+    PUSHBUTTON      "&Remove",IDC_SERVER_REMOVE,118,115,50,14
+    LTEXT           "&Favorites",IDC_STATIC,10,138,44,9
+    COMBOBOX        IDC_CHATROOMS,56,136,186,80,CBS_DROPDOWNLIST | CBS_SORT | 
                     WS_VSCROLL | WS_TABSTOP
-    LTEXT           "&Server",IDC_STATIC,10,92,100,9
-    COMBOBOX        IDC_SERVER,10,103,232,84,CBS_DROPDOWN | CBS_AUTOHSCROLL | 
-                    WS_VSCROLL | WS_TABSTOP
-    GROUPBOX        "Once connected",IDC_STATIC,10,128,232,80
+    GROUPBOX        "Once connected",IDC_STATIC,10,154,232,60
     CONTROL         "&Go to chat room:",IDC_CONCHAN,"Button",
-                    BS_AUTORADIOBUTTON | WS_GROUP,16,145,76,12
+                    BS_AUTORADIOBUTTON | WS_GROUP,16,166,76,12
+    EDITTEXT        IDC_CHANNEL,94,165,142,13,ES_AUTOHSCROLL | WS_GROUP
     CONTROL         "S&how all available chat rooms",IDC_LISTCHAN,"Button",
-                    BS_AUTORADIOBUTTON,16,165,160,12
+                    BS_AUTORADIOBUTTON,16,183,160,12
     CONTROL         "Just &connect to server",IDC_CONNECTONLY,"Button",
-                    BS_AUTORADIOBUTTON,16,182,160,12
-    EDITTEXT        IDC_CHANNEL,94,144,148,14,ES_AUTOHSCROLL | WS_GROUP
+                    BS_AUTORADIOBUTTON,16,198,160,12
 END
 
 IDD_AWAYDLG DIALOG DISCARDABLE  0, 0, 186, 87
@@ -2450,7 +2485,7 @@ END
 
 STRINGTABLE DISCARDABLE 
 BEGIN
-    IDS_DEFAULT_SERVERLIST  "mschat.msn.com;mschat1.msn.com;mschat2.msn.com;mschat3.msn.com"
+    IDS_DEFAULT_SERVERLIST  "eshmaki.me;irc.koach.com"
     IDS_FAVORITE            "A shortcut to this chat room will be placed in your Favorites folder."
     ID_COMIC_FONT_NAME      "Comic Sans MS"
     IDS_ILLEGAL_NOSLASH     "Commands need to start with a slash ('/') character. For more details please see Help."
@@ -2594,7 +2629,7 @@ BEGIN
     IDS_SPECTATEONLY        "You are a spectator in this room, and not allowed to communicate."
     IDS_DEFAULT_CHANNEL     "#Microsoft_Chat"
     IDS_DEFAULT_REALNAME    "Your Full Name"
-    IDS_DEFAULT_SERVER      "mschat.msn.com"
+    IDS_DEFAULT_SERVER      "eshmaki.me"
     IDS_CHANPROP_ADMIN      "You are a host, and can change these room properties."
     IDS_CHANPROP_NOTADMIN   "You are not a host in this room, and you cannot change any properties."
     IDS_CHANPROP_TOPICONLY  "You are not a host in this room, and can only change the topic."

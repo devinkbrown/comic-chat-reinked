@@ -37,6 +37,7 @@ BEGIN_MESSAGE_MAP(CThemeDlg, CDialog)
     ON_CBN_SELCHANGE(IDC_THEME_TITLEBAR, OnOption)
     ON_CBN_SELCHANGE(IDC_THEME_CORNERS, OnOption)
     ON_CBN_SELCHANGE(IDC_THEME_TABS, OnOption)
+    ON_CBN_SELCHANGE(IDC_THEME_BUBBLES, OnOption)
     ON_BN_CLICKED(IDC_THEME_IMPORT, OnImport)
     ON_BN_CLICKED(IDC_THEME_EXPORT, OnExport)
     ON_BN_CLICKED(IDC_THEME_RESET, OnReset)
@@ -58,9 +59,11 @@ BOOL CThemeDlg::OnInitDialog()
     static const char* const titleBars[] = { "Theme colors", "Accent color", "Windows default" };
     static const char* const corners[] = { "Windows default", "Rounded", "Slightly rounded", "Square" };
     static const char* const tabs[] = { "Underline", "Filled" };
+    static const char* const bubbles[] = { "Classic", "Rounded", "Square", "Soft" };
     for (const char* name : titleBars) ((CComboBox*) GetDlgItem(IDC_THEME_TITLEBAR))->AddString(name);
     for (const char* name : corners) ((CComboBox*) GetDlgItem(IDC_THEME_CORNERS))->AddString(name);
     for (const char* name : tabs) ((CComboBox*) GetDlgItem(IDC_THEME_TABS))->AddString(name);
+    for (const char* name : bubbles) ((CComboBox*) GetDlgItem(IDC_THEME_BUBBLES))->AddString(name);
 
     Load();
     return TRUE;
@@ -82,6 +85,7 @@ void CThemeDlg::Load()
     ((CComboBox*) GetDlgItem(IDC_THEME_TITLEBAR))->SetCurSel(static_cast<int>(m_settings.titleBar));
     ((CComboBox*) GetDlgItem(IDC_THEME_CORNERS))->SetCurSel(static_cast<int>(m_settings.corners));
     ((CComboBox*) GetDlgItem(IDC_THEME_TABS))->SetCurSel(static_cast<int>(m_settings.tabs));
+    ((CComboBox*) GetDlgItem(IDC_THEME_BUBBLES))->SetCurSel(static_cast<int>(m_settings.bubbles));
     for (UINT id = IDC_SWATCH_WINDOW; id <= IDC_SWATCH_SELECTION; ++id)
         GetDlgItem(id)->Invalidate();
     m_loading = false;
@@ -201,6 +205,7 @@ void CThemeDlg::OnOption()
     m_settings.titleBar = static_cast<ui::TitleBar>(((CComboBox*) GetDlgItem(IDC_THEME_TITLEBAR))->GetCurSel());
     m_settings.corners = static_cast<ui::Corners>(((CComboBox*) GetDlgItem(IDC_THEME_CORNERS))->GetCurSel());
     m_settings.tabs = static_cast<ui::TabStyle>(((CComboBox*) GetDlgItem(IDC_THEME_TABS))->GetCurSel());
+    m_settings.bubbles = static_cast<ui::BubbleStyle>(((CComboBox*) GetDlgItem(IDC_THEME_BUBBLES))->GetCurSel());
     Apply();
 }
 

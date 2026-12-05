@@ -48,7 +48,10 @@ if(COMIC_CHAT_BUILD_QT_APP)
         add_custom_target(build_armor_tls DEPENDS "${armor_lib}")
         add_library(comic_chat_armor STATIC armor_session.cpp onyx_group.cpp onyx_directory.cpp onyx_vault.cpp onyx_members.cpp onyx_backup.cpp)
         add_dependencies(comic_chat_armor build_armor_tls)
-        if(UNIX)
+        if(APPLE)
+            # Device secrets live in the login keychain.
+            target_link_libraries(comic_chat_armor PRIVATE "-framework Security" "-framework CoreFoundation")
+        elseif(UNIX)
             find_package(PkgConfig QUIET)
             if(PkgConfig_FOUND)
                 pkg_check_modules(SECRET_SERVICE QUIET IMPORTED_TARGET "libsecret-1>=0.19")
@@ -124,6 +127,27 @@ if(COMIC_CHAT_BUILD_QT_APP)
         endif()
         target_link_libraries(comic-chat-portable PRIVATE comic_chat_art comic_chat_ircv3 comic_chat_armor Qt6::Widgets Qt6::Network)
         set_target_properties(comic-chat-portable PROPERTIES OUTPUT_NAME comic-chat-portable)
+        if(APPLE)
+            # A regular Mac app: "Comic Chat.app" with its icon, and the
+            # artwork in Contents/Resources where classic_art.cpp looks.
+            set(app_icns "${CMAKE_CURRENT_BINARY_DIR}/comic-chat.icns")
+            add_custom_command(OUTPUT "${app_icns}"
+                COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/macos/make-icns.sh" "${app_art}.png" "${app_icns}"
+                DEPENDS macos/make-icns.sh "${app_art}.png"
+                VERBATIM)
+            target_sources(comic-chat-portable PRIVATE "${app_icns}" "${art_bundle}")
+            set_source_files_properties("${app_icns}" "${art_bundle}" PROPERTIES
+                MACOSX_PACKAGE_LOCATION Resources GENERATED TRUE)
+            set_target_properties(comic-chat-portable PROPERTIES
+                OUTPUT_NAME "Comic Chat"
+                MACOSX_BUNDLE TRUE
+                MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/macos/Info.plist.in"
+                MACOSX_BUNDLE_GUI_IDENTIFIER io.github.comic-chat.portable
+                MACOSX_BUNDLE_ICON_FILE comic-chat.icns
+                MACOSX_BUNDLE_SHORT_VERSION_STRING 0.1.0
+                MACOSX_BUNDLE_BUNDLE_VERSION 0.1.0)
+            install(TARGETS comic-chat-portable BUNDLE DESTINATION .)
+        endif()
 
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
             include(GNUInstallDirs)

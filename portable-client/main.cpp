@@ -12,6 +12,16 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QSplitter>
+#include <QActionGroup>
+#include <QMenuBar>
+#include <QSettings>
+#include <QStyleHints>
+#include <QStyleFactory>
+#include <QTabBar>
+#include <QTextBrowser>
+#include <QToolTip>
+#include <QHelpEvent>
+#include <cmath>
 #include <QListWidget>
 #include <QTreeWidget>
 #include <QTextEdit>
@@ -103,6 +113,92 @@ public:
     }
 };
 
+// The local character as the original shows it beside the comic.
+class CharacterPreview final : public QWidget {
+public:
+    std::function<void(QPainter&, QRect)> paint;
+    explicit CharacterPreview(QWidget* parent = nullptr) : QWidget(parent) {
+        setObjectName("characterPreview");
+        setMinimumSize(120, 150);
+    }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.fillRect(rect(), palette().color(QPalette::Base));
+        if (paint) paint(painter, rect().adjusted(10, 10, -10, -6));
+    }
+};
+
+// The emotion wheel: eight expressions around a neutral centre. Clicking one
+// sets the expression for what is said next; the centre clears it.
+class EmotionWheel final : public QWidget {
+public:
+    std::function<void(int)> chosen;    // a comic_pose::Emotion, or -1 for neutral
+    explicit EmotionWheel(QWidget* parent = nullptr) : QWidget(parent) {
+        setObjectName("emotionWheel");
+        setMinimumSize(140, 140);
+        setMouseTracking(true);
+    }
+    int emotion() const { return current; }
+    void setEmotion(int emotion) { current = emotion; update(); }
+private:
+    struct Face { int emotion; const char* glyph; const char* name; };
+    static constexpr Face faces[8] = {
+        {0, "glyphs/shout", "Shout"}, {1, "glyphs/laugh", "Laugh"}, {2, "glyphs/happy", "Happy"},
+        {7, "glyphs/coy", "Coy"}, {10, "glyphs/bored", "Bored"}, {3, "glyphs/sad", "Sad"},
+        {9, "glyphs/scared", "Scared"}, {8, "glyphs/angry", "Angry"},
+    };
+    int current = -1;
+    QPointF centre() const { return QPointF(width() / 2.0, height() / 2.0); }
+    qreal radius() const { return std::max(20.0, std::min(width(), height()) / 2.0 - 18); }
+    QPointF position(int i) const {
+        const qreal angle = (-90.0 + 45.0 * i) * 3.14159265358979 / 180.0;
+        return centre() + QPointF(std::cos(angle), std::sin(angle)) * radius();
+    }
+    // Which face is at a point: 0..7, 8 for the centre, -1 for none.
+    int hit(QPointF at) const {
+        for (int i = 0; i < 8; ++i)
+            if (QLineF(at, position(i)).length() <= 15) return i;
+        return QLineF(at, centre()).length() <= 18 ? 8 : -1;
+    }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.fillRect(rect(), palette().color(QPalette::Window));
+        painter.setPen(QPen(palette().color(QPalette::Mid), 1));
+        painter.setBrush(palette().color(QPalette::Base));
+        painter.drawEllipse(centre(), radius() * 0.62, radius() * 0.62);
+        auto face = [&](QPointF at, const char* glyph, bool selected) {
+            if (selected) {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(palette().color(QPalette::Highlight));
+                painter.drawEllipse(at, 15, 15);
+            }
+            ClassicArt::uiIcon(glyph).paint(&painter, QRect((at - QPointF(11, 11)).toPoint(), QSize(22, 22)));
+        };
+        for (int i = 0; i < 8; ++i) face(position(i), faces[i].glyph, faces[i].emotion == current);
+        face(centre(), "glyphs/neutral", current < 0);
+    }
+    void mousePressEvent(QMouseEvent* event) override {
+        const int at = hit(event->position());
+        if (at < 0) return;
+        current = at == 8 ? -1 : faces[at].emotion;
+        update();
+        if (chosen) chosen(current);
+    }
+    bool event(QEvent* e) override {
+        if (e->type() == QEvent::ToolTip) {
+            auto* help = static_cast<QHelpEvent*>(e);
+            const int at = hit(help->pos());
+            if (at < 0) QToolTip::hideText();
+            else QToolTip::showText(help->globalPos(), at == 8 ? tr("Neutral") : tr(faces[at].name), this);
+            return true;
+        }
+        return QWidget::event(e);
+    }
+};
+
 class ChatWindow final : public QMainWindow {
 public:
 #ifdef COMIC_CHAT_NO_MAIN
@@ -124,23 +220,22 @@ public:
         const QRect available = screen ? screen->availableGeometry() : QRect(0, 0, 1180, 790);
         setMinimumSize(QSize(620, 440).boundedTo(available.size()));
         setGeometry(QStyle::alignedRect(Qt::LeftToRight, Qt::AlignCenter, preferredSize(available.size()), available));
+        // The original's layout: room tabs over the comic or text view and the
+        // say box; the members, your character and the emotion wheel beside it.
         auto *splitter = new QSplitter;
         splitter->setChildrenCollapsible(false);
-        splitter->addWidget(makeSidebar());
 
         auto *center = new QWidget;
         auto *layout = new QVBoxLayout(center);
         layout->setContentsMargins(0, 0, 0, 0);
-        auto *header = new QWidget;
-        header->setObjectName("channelHeader");
-        auto *headLayout = new QHBoxLayout(header);
-        auto *title = new QLabel("#  the-lighthouse");
-        QFont titleFont = title->font(); titleFont.setBold(true); titleFont.setPointSize(titleFont.pointSize() + 2);
-        title->setFont(titleFont);
-        headLayout->addWidget(title);
-        headLayout->addStretch();
-        headLayout->addWidget(new QLabel("●  3 in channel"));
-        layout->addWidget(header);
+        layout->setSpacing(0);
+        roomTabs = new QTabBar;
+        roomTabs->setObjectName("roomTabs");
+        roomTabs->setDocumentMode(true);
+        roomTabs->setExpanding(false);
+        roomTabs->setDrawBase(true);
+        roomTabs->addTab(ClassicArt::uiIcon("icons/chatdoc"), tr("Status"));
+        layout->addWidget(roomTabs);
 
         auto *scroll = new QScrollArea;
         scroll->setWidgetResizable(true);
@@ -159,11 +254,20 @@ public:
         textView->messageMenu = [this](QMenu& menu, const TextTranscript::Entry& e) { messageMenu(menu, e); };
         textView->notify = [this](const QString& text) { statusBar()->showMessage(text); };
         views->addWidget(textView);
+        // Each server's status window: what the server and the client report.
+        statusLog = new QTextBrowser;
+        statusLog->setObjectName("statusLog");
+        statusLog->setOpenExternalLinks(true);
+        statusLog->setFrameShape(QFrame::NoFrame);
+        views->addWidget(statusLog);
+        views->setCurrentWidget(statusLog);
+        connect(roomTabs, &QTabBar::currentChanged, this, [this](int) { showCurrentTab(); });
         layout->addWidget(views, 1);
 
         auto *compose = new QWidget;
         auto *composeLayout = new QHBoxLayout(compose);
-        composeLayout->setContentsMargins(12, 8, 12, 12);
+        composeLayout->setContentsMargins(4, 4, 4, 4);
+        composeLayout->setSpacing(2);
         input = new QTextEdit; input->setObjectName("ircComposer");
         connect(input, &QTextEdit::textChanged, this, [this] {
             if (protectedDraft && input->document()->isEmpty() && roomPolicy.allows_message(currentChannel.toStdString())) {
@@ -175,8 +279,8 @@ public:
             }
             updateTyping();
         });
-        input->setPlaceholderText("Write a message…");
-        input->setFixedHeight(72);
+        input->setPlaceholderText(tr("Type here and press Enter to say it"));
+        input->setFixedHeight(48);
         input->installEventFilter(this);
         textView->forwardKey = [this](QKeyEvent* key) {
             if (!input->isEnabled()) return;
@@ -185,9 +289,33 @@ public:
         };
         sendButton = new QPushButton("Send");
         sendButton->setIcon(ClassicArt::uiIcon("glyphs/say"));
+        sendButton->setToolTip(tr("Say (Enter)"));
         sendButton->setDefault(true);
         composeLayout->addWidget(input, 1);
+        // Format buttons are added with the Format menu's actions.
+        composeTools = new QHBoxLayout;
+        composeTools->setSpacing(0);
+        composeLayout->addLayout(composeTools);
+        auto composeButton = [&](const char* glyph, const QString& tip, auto handler) {
+            auto* button = new QToolButton;
+            button->setIcon(ClassicArt::uiIcon(glyph));
+            button->setToolTip(tip);
+            button->setAutoRaise(true);
+            button->setIconSize(QSize(20, 20));
+            connect(button, &QToolButton::clicked, this, handler);
+            composeLayout->addWidget(button);
+            return button;
+        };
         composeLayout->addWidget(sendButton);
+        composeButton("glyphs/think", tr("Think"), [this] { sendAs(classic_wire::Mode::think); });
+        composeButton("icons/whisper", tr("Whisper to the selected member"), [this] { whisperSelected(); });
+        composeButton("glyphs/action", tr("Action: say what you do"), [this] {
+            if (!input->toPlainText().trimmed().startsWith("/me ", Qt::CaseInsensitive)) {
+                QTextCursor start(input->document());
+                start.insertText("/me ");
+            }
+            sendMessage(transcriptScroll);
+        });
         composeContext = new QLabel;
         composeContext->setObjectName("composeContext");
         composeContext->setContentsMargins(14, 4, 14, 0);
@@ -198,13 +326,25 @@ public:
         connect(sendButton, &QPushButton::clicked, this, [this, scroll] { sendMessage(scroll); });
         transcriptScroll = scroll;
         splitter->addWidget(center);
-        splitter->setStretchFactor(1, 1);
-        splitter->setSizes({235, 945});
+        splitter->addWidget(makeMemberPane());
+        splitter->setStretchFactor(0, 1);
+        splitter->setStretchFactor(1, 0);
+        splitter->setSizes({880, 260});
         setCentralWidget(splitter);
         createToolbar();
         typingLabel = new QLabel;
         typingLabel->setObjectName("typingIndicator");
         statusBar()->addPermanentWidget(typingLabel);
+        membersLabel = new QLabel;
+        membersLabel->setObjectName("memberCount");
+        statusBar()->addPermanentWidget(membersLabel);
+        connect(statusBar(), &QStatusBar::messageChanged, this, [this](const QString& text) {
+            if (!text.isEmpty()) appendStatus(text);
+        });
+        canvas->castChanged = [this] { refreshMembers(); };
+        applyScheme(QSettings().value("theme", 0).toInt());
+        canvas->setBubbleStyle(QSettings().value("bubbles", 0).toInt());
+        updateTabs();
         connect(&typingTimer, &QTimer::timeout, this, [this] { refreshTyping(); });
         attachmentTimer.setSingleShot(true);
         connect(&attachmentTimer, &QTimer::timeout, this, [this] {
@@ -218,7 +358,6 @@ public:
         });
         connect(&authTimer, &QTimer::timeout, this, [this] { failAuthentication("Account authentication timed out"); });
         statusBar()->showMessage("Disconnected · choose Connect to enter an IRC server");
-        setStyleSheet("QMainWindow { background: #f5f3ee; } #channelHeader { background: #fffdf9; border-bottom: 1px solid #ded9d0; } QTextEdit { border: 1px solid #cfc9bf; border-radius: 8px; padding: 7px; background: white; } QPushButton { padding: 10px 20px; border-radius: 7px; background: #365f76; color: white; font-weight: 600; } QPushButton:hover { background: #274a60; }");
     }
     ~ChatWindow() override {
         retireCall();
@@ -289,35 +428,177 @@ private:
         closeRequested = true;
         closeConnection();
     }
-    QWidget *makeSidebar() {
-        auto *side = new QWidget;
-        side->setMinimumWidth(205);
-        side->setMaximumWidth(320);
-        auto *layout = new QVBoxLayout(side);
-        auto *brand = new QLabel("COMIC CHAT");
-        QFont bf = brand->font(); bf.setBold(true); bf.setLetterSpacing(QFont::AbsoluteSpacing, 1.2); bf.setPointSize(bf.pointSize() + 2);
-        brand->setFont(bf);
-        brand->setStyleSheet("color:#35596b; padding:12px 4px;");
-        layout->addWidget(brand);
-        auto *tree = new QTreeWidget;
-        tree->setHeaderHidden(true);
-        auto *server = new QTreeWidgetItem(tree, {"Comic Chat preview"});
-        server->setIcon(0, ClassicArt::uiIcon("icons/tosrv"));
-        auto *channels = new QTreeWidgetItem(server, {"Channels"});
-        channels->setIcon(0, ClassicArt::uiIcon("glyphs/rooms"));
-        new QTreeWidgetItem(channels, {"#  the-lighthouse"});
-        new QTreeWidgetItem(channels, {"#  town-square"});
-        new QTreeWidgetItem(channels, {"#  sketchbook"});
-        auto *direct = new QTreeWidgetItem(server, {"Direct messages"});
-        direct->setIcon(0, ClassicArt::uiIcon("icons/whisper"));
-        new QTreeWidgetItem(direct, {"Bolo"});
-        new QTreeWidgetItem(direct, {"Buck"});
-        server->setExpanded(true); channels->setExpanded(true); direct->setExpanded(true);
-        layout->addWidget(tree, 1);
-        auto *members = new QLabel("CHARACTERS\n\n●  Bolo     curious\n●  Buck    excited\n●  You       ready");
-        members->setStyleSheet("padding:12px; background:#fffdf9; border:1px solid #e0dbd2; border-radius:8px; color:#514b43;");
-        layout->addWidget(members);
-        return side;
+    QWidget *makeMemberPane() {
+        auto *pane = new QSplitter(Qt::Vertical);
+        pane->setObjectName("memberPane");
+        pane->setChildrenCollapsible(false);
+        memberList = new QListWidget;
+        memberList->setObjectName("memberList");
+        memberList->setIconSize(QSize(40, 40));
+        memberList->setViewMode(QListView::IconMode);
+        memberList->setResizeMode(QListView::Adjust);
+        memberList->setMovement(QListView::Static);
+        memberList->setGridSize(QSize(92, 70));
+        memberList->setWordWrap(true);
+        memberList->setTextElideMode(Qt::ElideRight);
+        connect(memberList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem*) { whisperSelected(); });
+        pane->addWidget(memberList);
+        preview = new CharacterPreview;
+        preview->paint = [this](QPainter& painter, QRect bounds) {
+            canvas->drawCharacter(painter, bounds, canvas->localAvatarName(), wheel ? wheel->emotion() : -1);
+        };
+        pane->addWidget(preview);
+        wheel = new EmotionWheel;
+        wheel->setFixedHeight(170);
+        wheel->chosen = [this](int) { preview->update(); };
+        pane->addWidget(wheel);
+        pane->setStretchFactor(0, 3);
+        pane->setStretchFactor(1, 2);
+        pane->setStretchFactor(2, 0);
+        pane->setSizes({300, 220, 170});
+        pane->setMinimumWidth(200);
+        return pane;
+    }
+    void refreshMembers() {
+        if (!memberList) return;
+        const QString selected = memberList->currentItem() ? memberList->currentItem()->text() : QString{};
+        memberList->clear();
+        const auto members = joined ? canvas->members() : QStringList{};
+        const qreal ratio = devicePixelRatioF();
+        for (const auto& nick : members) {
+            QPixmap icon(QSize(40, 40) * ratio);
+            icon.setDevicePixelRatio(ratio);
+            icon.fill(Qt::transparent);
+            QPainter painter(&icon);
+            canvas->drawMemberIcon(painter, nick, QRectF(0, 0, 40, 40));
+            painter.end();
+            auto* item = new QListWidgetItem(QIcon(icon), nick, memberList);
+            item->setToolTip(nick); if (memberList->viewMode() == QListView::IconMode) item->setSizeHint(QSize(88, 66));
+            if (nick == selected) memberList->setCurrentItem(item);
+        }
+        if (membersLabel) membersLabel->setText(members.isEmpty() ? QString{} : tr("%n member(s)", nullptr, int(members.size())));
+        if (preview) preview->update();
+    }
+    void whisperSelected() {
+        auto* item = memberList ? memberList->currentItem() : nullptr;
+        if (auto* recipient = privateInbox->findChild<QLineEdit*>("ircPrivateRecipient"); recipient && item)
+            recipient->setText(item->text());
+        privateInbox->show();
+        privateInbox->raise();
+        if (auto* draft = privateInbox->findChild<QLineEdit*>("ircPrivateDraft")) {
+            if (!input->toPlainText().trimmed().isEmpty() && draft->text().isEmpty()) {
+                draft->setText(input->toPlainText().trimmed());
+                input->clear();
+            }
+            draft->setFocus();
+        }
+    }
+    // The status window collects what the status bar reports.
+    void appendStatus(const QString& text) {
+        if (!statusLog || text == lastStatus) return;
+        lastStatus = text;
+        statusLog->append(QStringLiteral("<span style='color:#888888'>%1</span>&nbsp; %2")
+            .arg(QLocale().toString(QTime::currentTime(), QLocale::ShortFormat), text.toHtmlEscaped()));
+    }
+    QString networkLabel() const {
+        if (!networkName.isEmpty()) return networkName;
+        return serverName.isEmpty() ? tr("Status") : serverName;
+    }
+    // Room tabs: the server's status window, then the room. The title reads
+    // "Network - room", as the original's does.
+    void updateTabs() {
+        if (!roomTabs) return;
+        roomTabs->setTabText(0, networkLabel());
+        const bool room = joined && !currentChannel.isEmpty();
+        if (room && roomTabs->count() < 2) {
+            roomTabs->addTab(ClassicArt::uiIcon("glyphs/rooms"), currentChannel);
+            roomTabs->setCurrentIndex(1);
+        } else if (room) {
+            roomTabs->setTabText(1, currentChannel);
+        } else if (roomTabs->count() > 1) {
+            roomTabs->removeTab(1);
+        }
+        const QString network = networkLabel();
+        setWindowTitle(room ? network + " - " + currentChannel
+                            : serverName.isEmpty() ? QStringLiteral("Comic Chat") : network + " - " + tr("Status"));
+        refreshMembers();
+        showCurrentTab();
+    }
+    void showCurrentTab() {
+        if (!views || !roomTabs) return;
+        if (roomTabs->currentIndex() <= 0) views->setCurrentWidget(statusLog);
+        else views->setCurrentWidget(textModeOn ? static_cast<QWidget*>(textView) : transcriptScroll);
+    }
+    // View > Theme: follow the system, or light or dark.
+    static void applyScheme(int scheme) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+        QGuiApplication::styleHints()->setColorScheme(scheme == 1 ? Qt::ColorScheme::Light
+                                                    : scheme == 2 ? Qt::ColorScheme::Dark : Qt::ColorScheme::Unknown);
+#else
+        static const QString native = QApplication::style()->name();
+        if (scheme == 0) {
+            QApplication::setStyle(QStyleFactory::create(native));
+            QApplication::setPalette(QApplication::style()->standardPalette());
+            return;
+        }
+        QApplication::setStyle(QStyleFactory::create("Fusion"));
+        QPalette palette = QApplication::style()->standardPalette();
+        if (scheme == 2) {
+            const QColor window(32, 32, 32), base(25, 25, 25), text(235, 235, 235);
+            palette.setColor(QPalette::Window, window);
+            palette.setColor(QPalette::WindowText, text);
+            palette.setColor(QPalette::Base, base);
+            palette.setColor(QPalette::AlternateBase, window);
+            palette.setColor(QPalette::Text, text);
+            palette.setColor(QPalette::Button, QColor(45, 45, 45));
+            palette.setColor(QPalette::ButtonText, text);
+            palette.setColor(QPalette::ToolTipBase, window);
+            palette.setColor(QPalette::ToolTipText, text);
+            palette.setColor(QPalette::Mid, QColor(80, 80, 80));
+            palette.setColor(QPalette::Highlight, QColor(76, 130, 200));
+            palette.setColor(QPalette::HighlightedText, Qt::white);
+            palette.setColor(QPalette::Link, QColor(120, 170, 255));
+        }
+        QApplication::setPalette(palette);
+#endif
+    }
+    // Servers on the Connect dialog's list.
+    struct SavedServer { QString network, host; int port = 6697; bool tls = true; QString channel; };
+    static QList<SavedServer> savedServers(const char* group = "servers") {
+        QSettings settings;
+        QList<SavedServer> out;
+        const int count = settings.beginReadArray(group);
+        for (int i = 0; i < count; ++i) {
+            settings.setArrayIndex(i);
+            out.append({settings.value("network").toString(), settings.value("host").toString(),
+                        settings.value("port", 6697).toInt(), settings.value("tls", true).toBool(),
+                        settings.value("channel").toString()});
+        }
+        settings.endArray();
+        // The servers Comic Chat shipped with are gone; these are today's.
+        if (QString(group) == "servers" && out.isEmpty() && !settings.value("serversSaved").toBool())
+            out = {{"Eshmaki", "eshmaki.me", 6697, true, "#root"}, {"Koach", "irc.koach.com", 6667, false, {}}};
+        return out;
+    }
+    static void saveServers(const QList<SavedServer>& list, const char* group = "servers") {
+        QSettings settings;
+        settings.beginWriteArray(group, int(list.size()));
+        for (int i = 0; i < list.size(); ++i) {
+            settings.setArrayIndex(i);
+            settings.setValue("network", list[i].network);
+            settings.setValue("host", list[i].host);
+            settings.setValue("port", list[i].port);
+            settings.setValue("tls", list[i].tls);
+            settings.setValue("channel", list[i].channel);
+        }
+        settings.endArray();
+        if (QString(group) == "servers") settings.setValue("serversSaved", true);
+    }
+    static QString serverLabel(const SavedServer& entry) {
+        const QString name = entry.network.isEmpty() ? entry.host : entry.network;
+        QString label = QStringLiteral("%1 \u2014 %2:%3").arg(name, entry.host).arg(entry.port);
+        if (!entry.channel.isEmpty()) label += "  " + entry.channel;
+        return label + (entry.tls ? QStringLiteral("  \U0001F512") : QString{});
     }
 #ifdef COMIC_CHAT_MULTIMEDIA
     QPointer<OnyxCallDialog> mediaCall;
@@ -338,7 +619,14 @@ private:
     }
     void createToolbar() {
         auto *bar = addToolBar("Main");
+        bar->setObjectName("mainToolbar");
         bar->setMovable(false);
+        bar->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        bar->setIconSize(QSize(24, 24));
+#ifdef Q_OS_MACOS
+        // On the Mac the toolbar shares the title bar, as native apps do.
+        setUnifiedTitleAndToolBarOnMac(true);
+#endif
         deviceReview=new DeviceReviewDialog(this);
         protectedRoom=new ProtectedRoom(this,{
             [this]{return canReviewDevices();},[this]{return groupCapable();},
@@ -431,14 +719,7 @@ private:
             messagesAction->setText(count ? tr("Private messages (%1)").arg(count) : tr("Private messages"));
         };
         connect(messagesAction, &QAction::triggered, this, [this] { privateInbox->show(); privateInbox->raise(); });
-        auto* textStyle=new QToolButton(bar);
-        textStyle->setText(tr("Text style"));
-        textStyle->setIcon(ClassicArt::uiIcon("glyphs/bold"));
-        textStyle->setToolTip(textStyle->text());
-        textStyle->setPopupMode(QToolButton::InstantPopup);
-        auto* styleMenu=new QMenu(textStyle);
-        textStyle->setMenu(styleMenu);
-        bar->addWidget(textStyle);
+        auto* styleMenu=new QMenu(tr("F&ormat"),this);
         auto addStyle=[&](const QString& name,const QString& glyph,QKeySequence shortcut,auto change,auto enabled) {
             auto* action=styleMenu->addAction(ClassicArt::uiIcon(glyph),name);
             action->setCheckable(true);
@@ -454,6 +735,13 @@ private:
             connect(input,&QTextEdit::currentCharFormatChanged,action,[action,enabled](const QTextCharFormat& format) {
                 action->setChecked(enabled(format));
             });
+            // The say box carries the same buttons, as the original's does.
+            auto* button=new QToolButton;
+            button->setDefaultAction(action);
+            button->setAutoRaise(true);
+            button->setIconSize(QSize(18,18));
+            button->setToolButtonStyle(Qt::ToolButtonIconOnly);
+            composeTools->addWidget(button);
         };
         addStyle(tr("Bold"),"glyphs/bold",QKeySequence::Bold,[](auto& f,bool on){f.setFontWeight(on?QFont::Bold:QFont::Normal);},
                  [](const auto& f){return f.fontWeight()>=QFont::Bold;});
@@ -462,6 +750,14 @@ private:
         addStyle(tr("Underline"),"glyphs/underline",QKeySequence::Underline,[](auto& f,bool on){f.setFontUnderline(on);},
                  [](const auto& f){return f.fontUnderline();});
         auto* colors=styleMenu->addMenu(ClassicArt::uiIcon("glyphs/palette"), tr("Text color"));
+        auto* colorButton=new QToolButton;
+        colorButton->setIcon(ClassicArt::uiIcon("glyphs/palette"));
+        colorButton->setToolTip(tr("Text color"));
+        colorButton->setAutoRaise(true);
+        colorButton->setIconSize(QSize(18,18));
+        colorButton->setPopupMode(QToolButton::InstantPopup);
+        colorButton->setMenu(colors);
+        composeTools->addWidget(colorButton);
         const QStringList names={"White","Black","Navy","Green","Red","Maroon","Purple","Olive",
                                  "Yellow","Lime","Teal","Cyan","Blue","Magenta","Gray","Silver"};
         for (int i=0;i<names.size();++i)
@@ -501,7 +797,8 @@ private:
         });
         bar->addSeparator();
 #ifdef COMIC_CHAT_MULTIMEDIA
-        connect(bar->addAction(ClassicArt::uiIcon("glyphs/sound"), tr("Room call")), &QAction::triggered, this, [this] {
+        callAction = bar->addAction(ClassicArt::uiIcon("glyphs/sound"), tr("Room call"));
+        connect(callAction, &QAction::triggered, this, [this] {
             if (mediaCall) { mediaCall->raise(); mediaCall->activateWindow(); return; }
             if (!canCall(currentChannel)) {
                 statusBar()->showMessage(tr("Native calls require a joined Onyx room with verified TLS and a room policy permitting unencrypted media."));
@@ -515,7 +812,8 @@ private:
             mediaCall->show();
         });
 #endif
-        connect(bar->addAction(ClassicArt::uiIcon("glyphs/rooms"), tr("Protected Onyx room")),&QAction::triggered,this,[this]{
+        auto* protectedAction=bar->addAction(ClassicArt::uiIcon("glyphs/rooms"), tr("Protected Onyx room"));
+        connect(protectedAction,&QAction::triggered,this,[this]{
             if(canReviewDevices()){protectedRoom->show();protectedRoom->raise();}
             else statusBar()->showMessage(tr("Connect to Onyx over verified TLS and sign in first."));
         });
@@ -593,13 +891,156 @@ private:
                 statusBar()->showMessage(tr("The comic could not be printed at this paper size"));
         });
 #endif
-        auto* spring=new QWidget(bar);
-        spring->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);
-        bar->addWidget(spring);
-        auto *aboutAction = bar->addAction(ClassicArt::uiIcon("icons/chatdoc"), "About");
-        connect(aboutAction, &QAction::triggered, this, [this] {
-            statusBar()->showMessage("Qt 6 IRC preview · plaintext and optional TLS connections");
+        createMenus({connectAction, joinAction, leaveAction, poseAction, messagesAction, reviewDevices,
+                     protectedAction, fonts, styleMenu});
+    }
+    struct MenuActions {
+        QAction *connect, *join, *leave, *pose, *messages, *reviewDevices, *protectedRoom, *fonts;
+        QMenu* format;
+    };
+    // The original's menus: File, Edit, View, Format, Room, Member, Favorites,
+    // Window and Help. On a Mac they become the system menu bar.
+    void createMenus(const MenuActions& a) {
+        auto* bar = menuBar();
+        auto add = [this](QMenu* menu, const QString& text, auto handler, QKeySequence keys = {}) {
+            auto* action = menu->addAction(text);
+            if (!keys.isEmpty()) action->setShortcut(keys);
+            connect(action, &QAction::triggered, this, handler);
+            return action;
+        };
+
+        auto* file = bar->addMenu(tr("&File"));
+        add(file, tr("&New Connection..."), [] {
+            auto* other = new ChatWindow;
+            other->setAttribute(Qt::WA_DeleteOnClose);
+            other->show();
+            QTimer::singleShot(0, other, [other] { other->showConnectDialog(); });
+        }, QKeySequence::New);
+        file->addAction(a.connect);
+        add(file, tr("&Disconnect"), [this] {
+            if (socket && socket->state() != QAbstractSocket::UnconnectedState) closeConnection();
         });
+        file->addSeparator();
+        if (pdfAction) file->addAction(pdfAction);
+        if (printAction) file->addAction(printAction);
+        file->addSeparator();
+        auto* quit = add(file, tr("E&xit"), [] { QApplication::closeAllWindows(); }, QKeySequence::Quit);
+        quit->setMenuRole(QAction::QuitRole);
+
+        auto* edit = bar->addMenu(tr("&Edit"));
+        auto forward = [](const char* slot) {
+            return [slot] { if (auto* focus = QApplication::focusWidget()) QMetaObject::invokeMethod(focus, slot); };
+        };
+        add(edit, tr("&Undo"), forward("undo"), QKeySequence::Undo);
+        add(edit, tr("&Redo"), forward("redo"), QKeySequence::Redo);
+        edit->addSeparator();
+        add(edit, tr("Cu&t"), forward("cut"), QKeySequence::Cut);
+        add(edit, tr("&Copy"), forward("copy"), QKeySequence::Copy);
+        add(edit, tr("&Paste"), forward("paste"), QKeySequence::Paste);
+        edit->addSeparator();
+        add(edit, tr("Select &All"), forward("selectAll"), QKeySequence::SelectAll);
+
+        auto* view = bar->addMenu(tr("&View"));
+        view->addAction(comicViewAction);
+        view->addAction(textViewAction);
+        view->addSeparator();
+        for (auto* toolbar : findChildren<QToolBar*>()) {
+            auto* toggle = toolbar->toggleViewAction();
+            toggle->setText(tr("&Toolbar"));
+            view->addAction(toggle);
+        }
+        auto* statusToggle = view->addAction(tr("&Status Bar"));
+        statusToggle->setCheckable(true);
+        statusToggle->setChecked(true);
+        connect(statusToggle, &QAction::toggled, statusBar(), &QWidget::setVisible);
+        auto* memberToggle = view->addAction(tr("&Member List"));
+        memberToggle->setCheckable(true);
+        memberToggle->setChecked(true);
+        connect(memberToggle, &QAction::toggled, this, [this](bool on) {
+            if (auto* pane = findChild<QWidget*>("memberPane")) pane->setVisible(on);
+        });
+        view->addSeparator();
+        auto* theme = view->addMenu(tr("T&heme"));
+        auto* themes = new QActionGroup(this);
+        const QStringList themeNames{tr("Match &System"), tr("&Light"), tr("&Dark")};
+        for (int i = 0; i < themeNames.size(); ++i) {
+            auto* choice = theme->addAction(themeNames[i]);
+            choice->setCheckable(true);
+            choice->setChecked(QSettings().value("theme", 0).toInt() == i);
+            themes->addAction(choice);
+            connect(choice, &QAction::triggered, this, [i] { QSettings().setValue("theme", i); applyScheme(i); });
+        }
+        auto* bubbles = view->addMenu(tr("Chat &Bubbles"));
+        auto* bubbleGroup = new QActionGroup(this);
+        const QStringList bubbleNames{tr("&Classic"), tr("&Rounded"), tr("S&quare"), tr("&Soft")};
+        for (int i = 0; i < bubbleNames.size(); ++i) {
+            auto* choice = bubbles->addAction(bubbleNames[i]);
+            choice->setCheckable(true);
+            choice->setChecked(QSettings().value("bubbles", 0).toInt() == i);
+            bubbleGroup->addAction(choice);
+            connect(choice, &QAction::triggered, this, [this, i] { QSettings().setValue("bubbles", i); canvas->setBubbleStyle(i); });
+        }
+        view->addAction(a.fonts);
+
+        a.format->setTitle(tr("F&ormat"));
+        bar->addMenu(a.format);
+
+        auto* room = bar->addMenu(tr("&Room"));
+        room->addAction(a.join);
+        room->addAction(a.leave);
+        room->addSeparator();
+        if (markReadAction) room->addAction(markReadAction);
+        if (historyAction) room->addAction(historyAction);
+        room->addSeparator();
+        room->addAction(a.protectedRoom);
+        if (callAction) room->addAction(callAction);
+
+        auto* member = bar->addMenu(tr("&Member"));
+        add(member, tr("&Whisper..."), [this] { whisperSelected(); });
+        member->addAction(a.messages);
+        member->addAction(a.pose);
+        member->addSeparator();
+        member->addAction(a.reviewDevices);
+
+        auto* favorites = bar->addMenu(tr("F&avorites"));
+        connect(favorites, &QMenu::aboutToShow, this, [this, favorites] {
+            favorites->clear();
+            auto* save = favorites->addAction(tr("&Add to Favorites"));
+            save->setEnabled(registered && !serverName.isEmpty());
+            connect(save, &QAction::triggered, this, [this] {
+                auto list = savedServers("favorites");
+                list.append({networkLabel(), serverName, int(connectionPort), useTls, currentChannel});
+                saveServers(list, "favorites");
+                statusBar()->showMessage(tr("Added %1 to your favorites").arg(currentChannel.isEmpty() ? serverName : currentChannel));
+            });
+            const auto list = savedServers("favorites");
+            if (!list.isEmpty()) favorites->addSeparator();
+            for (int i = 0; i < list.size(); ++i) {
+                const auto entry = list[i];
+                connect(favorites->addAction(serverLabel(entry)), &QAction::triggered, this, [this, entry] {
+                    connectPreset = entry;
+                    showConnectDialog();
+                });
+            }
+            if (!list.isEmpty()) {
+                favorites->addSeparator();
+                connect(favorites->addAction(tr("&Clear Favorites")), &QAction::triggered, this, [] { saveServers({}, "favorites"); });
+            }
+        });
+
+        auto* window = bar->addMenu(tr("&Window"));
+        add(window, tr("&Status"), [this] { roomTabs->setCurrentIndex(0); }, QKeySequence(tr("Ctrl+1")));
+        add(window, tr("&Room"), [this] { if (roomTabs->count() > 1) roomTabs->setCurrentIndex(1); }, QKeySequence(tr("Ctrl+2")));
+        window->addSeparator();
+        add(window, tr("Mi&nimize"), [this] { showMinimized(); }, QKeySequence(tr("Ctrl+M")));
+
+        auto* help = bar->addMenu(tr("&Help"));
+        auto* about = add(help, tr("&About Comic Chat"), [this] {
+            QMessageBox::about(this, tr("About Comic Chat"),
+                tr("<b>Comic Chat</b><p>A portable Comic Chat client for IRC and Onyx servers, "
+                   "with the original comic art.</p><p>Built with Qt %1.</p>").arg(QString::fromLatin1(qVersion())));
+        });
+        about->setMenuRole(QAction::AboutRole);
     }
     bool eventFilter(QObject *watched, QEvent *event) override {
         if (watched == input && event->type() == QEvent::KeyPress) {
@@ -622,12 +1063,13 @@ private:
             return;
         }
         QDialog dialog(this);
-        dialog.setWindowTitle("Connect to IRC");
-        auto *form = new QFormLayout(&dialog);
-        auto *server = new QLineEdit("irc.libera.chat"); server->setObjectName("ircServer");
+        dialog.setWindowTitle(tr("Chat Connection"));
+        auto *server = new QLineEdit; server->setObjectName("ircServer");
+        server->setPlaceholderText(tr("Server address, such as eshmaki.me"));
         auto *port = new QSpinBox; port->setObjectName("ircPort"); port->setRange(1, 65535); port->setValue(6697);
-        auto *nick = new QLineEdit("ComicGuest"); nick->setObjectName("ircNickname");
-        auto *channel = new QLineEdit("#comic-chat"); channel->setObjectName("ircChannel");
+        auto *nick = new QLineEdit(QSettings().value("nick", "ComicGuest").toString()); nick->setObjectName("ircNickname");
+        auto *channel = new QLineEdit; channel->setObjectName("ircChannel");
+        channel->setPlaceholderText(tr("Leave empty to just connect"));
         auto *tls = new QCheckBox("Use TLS encryption"); tls->setObjectName("ircTls"); tls->setChecked(true);
         auto *onyx = new QCheckBox("Require Onyx room policy checks"); onyx->setObjectName("ircOnyx");
         auto *auth = new QComboBox; auth->setObjectName("ircAuth");
@@ -709,23 +1151,128 @@ private:
             pinned->setEnabled(checked);
         });
         applyInsecure(insecure->isChecked());
-        form->addRow("",onyx);
-        form->addRow("Server", server); form->addRow("Port", port);
-        form->addRow("Nickname", nick); form->addRow("Channel", channel); form->addRow("", tls);
-        form->addRow("Authentication", auth); form->addRow("Account", account); form->addRow("Password or token", secret);
-        form->addRow(tr("Onyx session"), attachment);
-        form->addRow(tr("Client certificate"), certificateRow);
-        form->addRow(tr("Trusted server certificate"), pinned);
-        form->addRow("", insecure);
+
+        // Laid out as the original's Connect page: the servers you keep, the
+        // one to use, then where to go once connected.
+        auto *outer = new QVBoxLayout(&dialog);
+        auto *heading = new QLabel(tr("Connect to a chat server"));
+        QFont headingFont = heading->font();
+        headingFont.setPointSizeF(headingFont.pointSizeF() * 1.4);
+        headingFont.setBold(true);
+        heading->setFont(headingFont);
+        outer->addWidget(heading);
+        auto *intro = new QLabel(tr("Pick a server or type an address. Each server opens with its own status tab; "
+                                    "use File > New Connection to be on another at the same time."));
+        intro->setWordWrap(true);
+        outer->addWidget(intro);
+        outer->addSpacing(4);
+        auto *serversLabel = new QLabel(tr("&Servers")); outer->addWidget(serversLabel);
+        auto *listRow = new QHBoxLayout;
+        auto *serverList = new QListWidget;
+        serverList->setObjectName("ircServerList"); serversLabel->setBuddy(serverList);
+        serverList->setMinimumHeight(96);
+        serverList->setAlternatingRowColors(true);
+        listRow->addWidget(serverList, 1);
+        auto *listButtons = new QVBoxLayout;
+        auto *addServer = new QPushButton(tr("&Add"));
+        addServer->setToolTip(tr("Keep the server below on this list"));
+        auto *removeServer = new QPushButton(tr("&Remove"));
+        listButtons->addWidget(addServer);
+        listButtons->addWidget(removeServer);
+        listButtons->addStretch();
+        listRow->addLayout(listButtons);
+        outer->addLayout(listRow);
+        auto servers = savedServers();
+        auto fillServers = [=](const QList<SavedServer>& list) {
+            serverList->clear();
+            for (const auto& entry : list) serverList->addItem(serverLabel(entry));
+        };
+        fillServers(servers);
+        auto useServer = [=](const SavedServer& entry) {
+            server->setText(entry.host);
+            port->setValue(entry.port);
+            if (tls->isEnabled()) tls->setChecked(entry.tls);
+            channel->setText(entry.channel);
+        };
+        connect(serverList, &QListWidget::currentRowChanged, &dialog, [&servers, useServer](int row) {
+            if (row >= 0 && row < servers.size()) useServer(servers[row]);
+        });
+        connect(serverList, &QListWidget::itemDoubleClicked, &dialog, &QDialog::accept);
+        connect(addServer, &QPushButton::clicked, &dialog, [&, fillServers] {
+            const QString host = server->text().trimmed();
+            if (host.isEmpty()) { server->setFocus(); return; }
+            bool ok = false;
+            const QString network = QInputDialog::getText(&dialog, tr("Add Server"), tr("Network name for %1:").arg(host),
+                                                          QLineEdit::Normal, host, &ok).trimmed();
+            if (!ok) return;
+            servers.prepend({network == host ? QString{} : network, host, port->value(), tls->isChecked(), channel->text().trimmed()});
+            saveServers(servers);
+            fillServers(servers);
+            serverList->setCurrentRow(0);
+        });
+        connect(removeServer, &QPushButton::clicked, &dialog, [&, fillServers] {
+            const int row = serverList->currentRow();
+            if (row < 0 || row >= servers.size()) return;
+            servers.removeAt(row);
+            saveServers(servers);
+            fillServers(servers);
+        });
+
+        auto *form = new QFormLayout;
+        form->addRow(tr("Ser&ver"), server);
+        form->addRow(tr("&Port"), port);
+        form->addRow(tr("&Nickname"), nick);
+        form->addRow(tr("&Go to room"), channel);
+        form->addRow("", tls);
+        outer->addLayout(form);
+
+        // Sign-in and certificates, out of the way until wanted.
+        auto *more = new QToolButton;
+        more->setText(tr("More options"));
+        more->setCheckable(true);
+        more->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        more->setArrowType(Qt::RightArrow);
+        more->setAutoRaise(true);
+        outer->addWidget(more);
+        auto *advanced = new QWidget;
+        auto *advancedForm = new QFormLayout(advanced);
+        advancedForm->setContentsMargins(0, 0, 0, 0);
+        advancedForm->addRow("", onyx);
+        advancedForm->addRow(tr("Authentication"), auth);
+        advancedForm->addRow(tr("Account"), account);
+        advancedForm->addRow(tr("Password or token"), secret);
+        advancedForm->addRow(tr("Onyx session"), attachment);
+        advancedForm->addRow(tr("Client certificate"), certificateRow);
+        advancedForm->addRow(tr("Trusted server certificate"), pinned);
+        advancedForm->addRow("", insecure);
         auto *typing = new QCheckBox(tr("Let others see when I am typing"));
         typing->setObjectName("ircTyping");
         typing->setChecked(shareTyping);
-        form->addRow("", typing);
+        advancedForm->addRow("", typing);
+        outer->addWidget(advanced);
+        const bool showAdvanced = !clientCertificatePath.isEmpty() || !pinnedServerText.isEmpty() || allowUnverifiedTls;
+        advanced->setVisible(showAdvanced);
+        more->setChecked(showAdvanced);
+        more->setArrowType(showAdvanced ? Qt::DownArrow : Qt::RightArrow);
+        connect(more, &QToolButton::toggled, &dialog, [&dialog, more, advanced](bool on) {
+            advanced->setVisible(on);
+            more->setArrowType(on ? Qt::DownArrow : Qt::RightArrow);
+            dialog.adjustSize();
+        });
+
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-        form->addRow(buttons);
+        buttons->button(QDialogButtonBox::Ok)->setText(tr("Connect"));
+        outer->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        if (connectPreset) {
+            useServer(*std::exchange(connectPreset, std::nullopt));
+        } else if (!servers.isEmpty()) {
+            serverList->setCurrentRow(0);
+        }
+        dialog.resize(dialog.sizeHint().expandedTo(QSize(460, 0)));
         if (dialog.exec() != QDialog::Accepted) return;
+        QSettings().setValue("nick", nick->text().trimmed());
         serverName = server->text().trimmed(); nickName = nick->text().trimmed();
         pendingChannel = channel->text().trimmed();
         if (serverName.isEmpty() || nickName.isEmpty()) { statusBar()->showMessage("Server and nickname are required"); return; }
@@ -788,7 +1335,7 @@ private:
             statusBar()->showMessage(tr("Resume requires the same TLS host, port and account as the remembered attachment."));
             return;
         }
-        currentChannel.clear();
+        currentChannel.clear(); updateTabs();
         setComposerEnabled(false);
         if (!socket) {
             socket = new QTcpSocket(this);
@@ -812,7 +1359,7 @@ private:
                 handshakeTimer.stop();
                 authTimer.stop();
                 eraseBytes(authSecret);
-                registered = joined = false; currentChannel.clear(); setComposerEnabled(false); roomPolicy.reset();
+                registered = joined = false; currentChannel.clear(); updateTabs(); setComposerEnabled(false); roomPolicy.reset();
                 session.reset(nickName.toStdString());
                 latestRoomTime = pendingReadTime = QDateTime{};
                 authenticatedDeviceReview=false; deviceReview->reset();
@@ -1447,6 +1994,9 @@ private:
             observeRedactionLogin(message);
             if (message.command=="005" && (!registered || message.prefix!=registrationServer ||
                 message.tags.contains("batch") || message.tags.contains("label"))) continue;
+            if (message.command=="005")
+                for (const auto& token : message.parameters)
+                    if (token.starts_with("NETWORK=")) { networkName = QString::fromStdString(token.substr(8)); updateTabs(); }
             const bool bouncer = accountCapability("onyx/bouncer") && capabilities.enabled("batch") &&
                                  capabilities.enabled("message-tags") && capabilities.enabled("server-time");
             const auto replay = history.receive(message, bouncer);
@@ -1691,7 +2241,7 @@ private:
                 if (change.kind == SessionKind::joined) {
                     const QString channel = QString::fromStdString(session.channel());
                     const bool changed = change.changed;
-                    currentChannel = channel; joined = true;
+                    currentChannel = channel; joined = true; updateTabs();
                     statusBar()->showMessage("Joined " + currentChannel + " on " + serverName);
                     if (changed) {
                         retireCall();
@@ -1743,7 +2293,7 @@ private:
                 if (change.kind == SessionKind::left) {
                     retireCall();
                     joined = false;
-                    currentChannel.clear();
+                    currentChannel.clear(); updateTabs();
                     if(protectedRoom)protectedRoom->select({});clearPrivateTranscript();clearProtectedDraft();
                     roomPolicy.select({});
                     history.select({});
@@ -1777,7 +2327,7 @@ private:
                     statusBar()->showMessage("IRC " + command + ": " + parameter(message.parameters.size() - 1));
                 if (command == "433" && !registered) {
                     registered = joined = false;
-                    currentChannel.clear();
+                    currentChannel.clear(); updateTabs();
                     setComposerEnabled(false);
                 }
             } else if (command == "ERROR" && !message.parameters.empty())
@@ -1790,10 +2340,18 @@ private:
         entry.formats = std::move(formats);
         textView->addEntry(std::move(entry));
     }
-    bool textMode() const { return views && views->currentWidget() == textView; }
+    bool textMode() const { return textModeOn; }
     // View > Comic Strip / Plain Text. Both views keep receiving the room.
     void showTextView(bool text) {
-        views->setCurrentWidget(text ? static_cast<QWidget*>(textView) : transcriptScroll);
+        textModeOn = text;
+        if (roomTabs && roomTabs->count() > 1) roomTabs->setCurrentIndex(1);
+        showCurrentTab();
+        if (memberList) {
+            memberList->setViewMode(text ? QListView::ListMode : QListView::IconMode);
+            memberList->setIconSize(text ? QSize(20, 20) : QSize(40, 40));
+            memberList->setGridSize(text ? QSize() : QSize(92, 70));
+            refreshMembers();
+        }
         if (comicViewAction) comicViewAction->setChecked(!text);
         if (textViewAction) textViewAction->setChecked(text);
         if (pdfAction) pdfAction->setText(text ? tr("Save transcript as PDF") : tr("Save comic as PDF"));
@@ -2173,6 +2731,11 @@ private:
         eraseBytes(encoded);
         if(!sealed.isEmpty() && writeProtected("@+onyx/e2ee=mls PRIVMSG "+currentChannel.toUtf8()+" :"+sealed))input->clear();
     }
+    void sendAs(classic_wire::Mode mode) {
+        composeMode = mode;
+        sendMessage(transcriptScroll);
+        composeMode = classic_wire::Mode::say;
+    }
     void sendMessage(QScrollArea *scroll) {
         if (runCommand()) return;
         if (!registered || !joined || currentChannel.isEmpty()) { statusBar()->showMessage("Join an IRC channel before sending messages"); return; }
@@ -2195,6 +2758,40 @@ private:
         }
         const QByteArray head = editing ? "EDIT " + currentChannel.toUtf8() + " " + editingId.toUtf8() + " :"
                                         : "PRIVMSG " + currentChannel.toUtf8() + " :";
+        // Think balloons and the emotion wheel's expression ride in the
+        // original's pose annotation, ahead of the words.
+        const auto mode = std::exchange(composeMode, classic_wire::Mode::say);
+        const int emotion = wheel ? wheel->emotion() : -1;
+        if (!editing && !encoded.startsWith("\001ACTION") && (mode != classic_wire::Mode::say || emotion >= 0)) {
+            const auto& art = canvas->artwork();
+            const QString avatar = canvas->localAvatarName();
+            if (const auto* pack = art.avatarPack(avatar)) {
+                std::vector<ClassicExpression> wanted;
+                if (emotion >= 0) wanted.push_back({static_cast<comic_pose::Emotion>(emotion), 1});
+                const auto actor = art.select(avatar, wanted);
+                auto wirePose = [](const ArtPose& pose, int index) {
+                    const int code = pose.wireEmotion == 0 || pose.wireEmotion == 9 ? 1 : pose.wireEmotion;
+                    return classic_wire::Pose{index, code, int(pose.intensity * 10)};
+                };
+                classic_wire::Display info;
+                info.requested = emotion >= 0;
+                info.mode = mode;
+                if (actor.body >= 0 && actor.body < pack->bodies.size()) {
+                    const bool single = pack->faces.empty();
+                    info.gesture = single ? classic_wire::Pose{actor.body, 1, 0} : wirePose(pack->bodies[actor.body], actor.body);
+                    info.expression = single ? wirePose(pack->bodies[actor.body], 0)
+                                    : actor.face >= 0 && actor.face < pack->faces.size() ? wirePose(pack->faces[actor.face], actor.face)
+                                    : classic_wire::Pose{0, 1, 0};
+                    if (info.requested && pack->wireName != announcedSelf) {
+                        const auto announcement = QByteArray("# Appears as ") + pack->wireName.toUtf8();
+                        if (!sendRawBytes(head + announcement)) return;
+                        canvas->displayData(nickName, announcement.toStdString());
+                        announcedSelf = pack->wireName;
+                    }
+                    encoded.prepend(QByteArray::fromStdString(classic_wire::encode(info, true)));
+                }
+            }
+        }
         if (encoded.contains('\r') || encoded.contains('\n') || encoded.size() > 510 - head.size()) {
             statusBar()->showMessage("Message must fit on one IRC line (510 bytes maximum)"); return;
         }
@@ -2209,6 +2806,18 @@ private:
         scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());
     }
     ComicCanvas *canvas = nullptr;
+    QTabBar *roomTabs = nullptr;
+    QTextBrowser *statusLog = nullptr;
+    QString lastStatus, networkName;
+    QListWidget *memberList = nullptr;
+    QLabel *membersLabel = nullptr;
+    CharacterPreview *preview = nullptr;
+    EmotionWheel *wheel = nullptr;
+    QHBoxLayout *composeTools = nullptr;
+    QAction *callAction = nullptr;
+    bool textModeOn = false;
+    classic_wire::Mode composeMode = classic_wire::Mode::say;
+    std::optional<SavedServer> connectPreset;
     QTextEdit *input = nullptr;
     QPushButton *sendButton = nullptr;
     QScrollArea *transcriptScroll = nullptr;

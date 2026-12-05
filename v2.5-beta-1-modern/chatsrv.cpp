@@ -710,7 +710,7 @@ CChatServiceList::ReadFromRegistry()
 			}
 			else
 			{
-				strOldSettings.LoadString (IDS_DEFAULT_SERVERLIST);
+				// The shipped servers are gone; SeedDefaultServers adds today's.
 			}
 
 		}
@@ -799,6 +799,8 @@ CChatServiceList::ReadFromRegistry()
 		RegSetValueEx (hkey, "PrepopulatedServers", 0, REG_SZ, 
 			(PBYTE)&szPsFileName, lstrlen (szPsFileName) + 1);
 	}
+
+	SeedDefaultServers (hkey);
 
 	ReleaseRegistryKey (hkey);
 	ReleaseRegistryKey (hkeySvc);
@@ -2907,4 +2909,135 @@ LPCSTR psz)
 	}
 	
 	return 0;
+}
+
+// =================================================================================
+// Default servers
+
+namespace {
+
+// The Microsoft and MSN chat servers Comic Chat shipped with no longer exist.
+bool IsRetiredServer(LPCSTR pszName)
+{
+	if (pszName == NULL)
+		return false;
+	CString name (pszName);
+	name.MakeLower ();
+	const int colon = name.Find (':');
+	if (colon >= 0)
+		name = name.Left (colon);
+	static const char* const suffixes[] = { ".msn.com", ".microsoft.com" };
+	for (const char* suffix : suffixes)
+	{
+		const int n = name.GetLength (), m = lstrlen (suffix);
+		if (n > m && name.Mid (n - m) == suffix)
+			return true;
+	}
+	return false;
+}
+
+struct DefaultServer
+{
+	const char* network;
+	const char* host;
+	int port;
+	BOOL tls;
+};
+
+// In the order they are listed. irc.koach.com's certificate names another host,
+// so it is reached on the plain port.
+const DefaultServer kDefaultServers[] =
+{
+	{ "Eshmaki", "eshmaki.me", 6697, TRUE },
+	{ "Koach", "irc.koach.com", 6667, FALSE },
+};
+
+const DWORD kDefaultServersVersion = 1;
+
+}
+
+// Once per user: takes the retired Microsoft servers out of the list and puts
+// the current default networks at the top of it.
+void
+CChatServiceList::SeedDefaultServers(
+HKEY hkeyParent)
+{
+	DWORD version = 0, cbData = sizeof(version);
+	if (hkeyParent == NULL ||
+		(RegQueryValueEx (hkeyParent, "DefaultServers", 0, NULL, (LPBYTE)&version, &cbData) == ERROR_SUCCESS &&
+		 version >= kDefaultServersVersion))
+	{
+		return;
+	}
+
+	TRY
+	{
+		CString msGroup, msnGroup;
+		msGroup.LoadString (IDS_PREDEFGROUP_MS);
+		msnGroup.LoadString (IDS_PREDEFGROUP_MSN);
+
+		// Networks made only of retired servers, and the retired servers themselves.
+		CChatServerGroup* pGroup = m_listSrvGroups.GetHead ();
+		while (pGroup != NULL)
+		{
+			CChatServerGroup* pNext = m_listSrvGroups.GetNext (pGroup);
+			CChatServer* pServer = NULL;
+			CStringArray retired;
+			int total = 0;
+			while (pGroup->EnumServers (pServer))
+			{
+				total++;
+				if (IsRetiredServer (pServer->m_pszName))
+					retired.Add (pServer->m_pszName);
+			}
+			const bool msNetwork = !lstrcmpi (pGroup->m_pszName, msGroup) || !lstrcmpi (pGroup->m_pszName, msnGroup);
+			if (msNetwork || (total > 0 && retired.GetSize () == total && lstrcmpi (pGroup->m_pszName, UNASSOCIATED_GROUP)))
+			{
+				RemoveReferences (pGroup->m_pszName, NULL);
+				DestroyGroup (pGroup);
+			}
+			else
+			{
+				for (INT_PTR i = 0; i < retired.GetSize (); i++)
+				{
+					RemoveReferences (pGroup->m_pszName, retired[i]);
+					if (CChatServer* pOld = pGroup->FindServer (retired[i]))
+						pGroup->DestroyServer (pOld);
+				}
+			}
+			pGroup = pNext;
+		}
+
+		// Any list entry still naming a retired server.
+		CChatService* pSvc = m_listServices.GetHead ();
+		while (pSvc != NULL)
+		{
+			CChatService* pNextSvc = m_listServices.GetNext (pSvc);
+			if (IsRetiredServer (pSvc->GetServer ()))
+				DestroyService (pSvc);
+			pSvc = pNextSvc;
+		}
+
+		// The defaults, last one first, so the first ends up on top.
+		for (int i = _countof(kDefaultServers) - 1; i >= 0; i--)
+		{
+			const DefaultServer& def = kDefaultServers[i];
+			CChatServerGroup* pNetwork = CreateGroup (def.network);
+			if (pNetwork->FindServer (def.host) == NULL)
+				pNetwork->CreateServer (def.host, def.port, def.tls);
+			CChatService* pNetworkSvc = FindService (def.network, NULL);
+			if (pNetworkSvc == NULL)
+				pNetworkSvc = CreateService (def.network, NULL);
+			MoveServiceToTop (pNetworkSvc);
+		}
+
+		m_bSvcListModified = TRUE;
+		WriteToRegistry ();
+		version = kDefaultServersVersion;
+		RegSetValueEx (hkeyParent, "DefaultServers", 0, REG_DWORD, (const BYTE*)&version, sizeof(version));
+	}
+	CATCH_ALL(e)
+	{
+	}
+	END_CATCH_ALL
 }

@@ -61,7 +61,13 @@ if not qt_app.disabled()
     vault_defs = []
     if not win
       qt6_widgets = declare_dependency(dependencies: [qt6_widgets, dependency('threads')])
-      vault_service = dependency('libsecret-1', version: '>=0.19', required: false)
+      if host_machine.system() == 'darwin'
+        # macOS keeps device secrets in the Keychain.
+        native_libs += dependency('appleframeworks', modules: ['Security', 'CoreFoundation'])
+        vault_service = dependency('', required: false)
+      else
+        vault_service = dependency('libsecret-1', version: '>=0.19', required: false)
+      endif
       if vault_service.found()
         native_libs += vault_service
         vault_defs = ['-DCOMIC_CHAT_HAS_LIBSECRET']

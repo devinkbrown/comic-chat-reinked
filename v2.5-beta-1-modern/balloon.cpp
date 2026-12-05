@@ -28,6 +28,7 @@
 #include "panel.h"
 #include "format.h"
 #include "ccommon.h"
+#include "uitheme.h"
 #include <ctype.h>
 #include <stdlib.h>
 #include <math.h>
@@ -1576,7 +1577,18 @@ BOOL CBWoodringNormal::ComputeInternals(CDC &dc, bool useLegacyRandom)
 
 void CBWoodringNormal::Draw(CDC* pdc, POINT *ul, RECT *dmgArea)
 {
-	CPen*		pOldPen = pdc->SelectObject(m_byteDashed ? &m_nimbusPen : &m_pen);
+	const ui::BubbleStyle style = ui::Bubbles();
+	// Caption boxes have no spline and keep their own shape.
+	if (m_spline && (style == ui::BubbleStyle::Rounded || style == ui::BubbleStyle::Square))
+	{
+		DrawShaped(pdc, style == ui::BubbleStyle::Rounded);
+		return;
+	}
+	const bool soft = style == ui::BubbleStyle::Soft;
+	CPen softPen(PS_SOLID, 22, ui::BubbleInk());
+	CPen softNimbus(PS_SOLID, 100, ui::BubbleFill());
+	CPen* outline = soft ? &softPen : &m_pen;
+	CPen*		pOldPen = pdc->SelectObject(m_byteDashed ? (soft ? &softNimbus : &m_nimbusPen) : outline);
 	// use comic font by default
 	CFont*		pOldFont = pdc->SelectObject(m_fontI->m_font);
 	COLORREF	crOldColor = pdc->SetTextColor(m_fontI->m_crDefaultForeColor);
@@ -1587,14 +1599,124 @@ void CBWoodringNormal::Draw(CDC* pdc, POINT *ul, RECT *dmgArea)
 	m_traj->Draw(pdc);
 
 	CBrush brush;
-	brush.CreateSolidBrush(RGB(255, 255, 255));
+	brush.CreateSolidBrush(soft ? ui::BubbleFill() : RGB(255, 255, 255));
 	CBrush *pOldBrush = pdc->SelectObject(&brush);
 	pdc->StrokeAndFillPath();
 
 	if (m_byteDashed)
 	{
-		pdc->SelectObject(&m_pen);
+		pdc->SelectObject(outline);
 		m_traj->Dash(pdc);
+	}
+
+	pdc->SetBkMode(TRANSPARENT);
+	DrawText(pdc);
+
+	pdc->OffsetWindowOrg(m_bbox.Left, m_bbox.Top);
+	pdc->SelectObject(pOldBrush);
+	pdc->SelectObject(pOldPen);
+	pdc->SelectObject(pOldFont);
+	pdc->SetTextColor(crOldColor);
+}
+
+// A rounded or square balloon around the text, with a tail to the speaker.
+// The outline is stroked twice as wide as the classic pen, then both shapes
+// are filled without a pen: the fill hides the inner half of every stroke, so
+// the body and the tail read as one outline.
+void CBWoodringNormal::DrawShaped(CDC* pdc, bool rounded)
+{
+	CFont*		pOldFont = pdc->SelectObject(m_fontI->m_font);
+	COLORREF	crOldColor = pdc->SetTextColor(m_fontI->m_crDefaultForeColor);
+	pdc->OffsetWindowOrg(-m_bbox.Left, -m_bbox.Top);
+
+	// Balloon coordinates run upward: Top is above Bottom.
+	// The lines are shifted about, so the box is measured from where they are.
+	const SRECT& text = m_fInfo->m_bbox;
+	int textLeft = text.Left, textRight = text.Right;
+	for (int i = 0; i < m_fInfo->m_nLines; i++)
+	{
+		textLeft = (std::min)(textLeft, m_fInfo->m_rgiLeftX[i]);
+		textRight = (std::max)(textRight, m_fInfo->m_rgiLeftX[i] + m_fInfo->m_rgiWidths[i]);
+	}
+	const int padX = rounded ? 80 : 60, padY = rounded ? 60 : 45;
+	const int left = textLeft - padX;
+	const int right = textRight + padX;
+	const int bottom = text.Bottom - padY;
+	const int top = text.Top + padY;
+	const int height = top - bottom, width = right - left;
+	const int radius = rounded ? std::min<int>((std::min)(height, width) / 2, m_fontI->m_lineHeight) : 0;
+
+	// The tail goes where the classic balloon's would.
+	bool tail = HasTail() && m_speaker != NULL && m_fInfo->m_nLines > 0;
+	POINT tip = {0, 0};
+	int attach = (left + right) / 2;
+	if (tail)
+	{
+		CSpline* scratch = m_spline->Clone();
+		SRECT cloud;
+		GetCloudBBox(&cloud);
+		const int last = m_fInfo->m_nLines - 1;
+		const auto arrow = woodring_geometry::addArrow(scratch, {m_fInfo->m_rgiLeftX[last], m_fInfo->m_rgiWidths[last]},
+			text.Bottom, cloud.Bottom, m_routeRgn.Left, m_routeRgn.Right,
+			{m_bbox.Left, m_bbox.Top}, {m_speaker->m_arrowX, m_speaker->m_bbox.Top});
+		delete scratch;
+		tip = arrow.tip;
+		attach = (arrow.left.x + arrow.right.x) / 2;
+	}
+	const int halfBase = (std::max)(40, (std::min)(width / 6, 90));
+	attach = (std::max)(left + radius + halfBase, (std::min)(right - radius - halfBase, attach));
+	if (tip.y >= bottom)
+		tail = false;
+	const int baseY = bottom + (std::min)(height / 2, 60);
+
+	auto bodyPath = [&]() {
+		if (rounded)
+			pdc->RoundRect(left, top, right, bottom, radius * 2, radius * 2);
+		else
+			pdc->Rectangle(left, top, right, bottom);
+	};
+	auto tailPath = [&]() {
+		pdc->BeginPath();
+		pdc->MoveTo(attach - halfBase, baseY);
+		if (rounded)
+		{
+			const POINT out[] = {
+				{attach - halfBase / 2, (baseY + tip.y) / 2}, tip, tip,
+				tip, {attach + halfBase / 2, (baseY + tip.y) / 2}, {attach + halfBase, baseY},
+			};
+			pdc->PolyBezierTo(out, _countof(out));
+		}
+		else
+		{
+			pdc->LineTo(tip);
+			pdc->LineTo(attach + halfBase, baseY);
+		}
+		pdc->CloseFigure();
+		pdc->EndPath();
+	};
+
+	const COLORREF ink = RGB(0, 0, 0);
+	LOGBRUSH lb = { BS_SOLID, ink, 0 };
+	const DWORD dash = m_byteDashed ? PS_DASH : PS_SOLID;
+	CPen pen;
+	pen.Attach(ExtCreatePen(PS_GEOMETRIC | dash | PS_ENDCAP_FLAT | PS_JOIN_ROUND, 2 * 28, &lb, 0, NULL));
+	CPen* pOldPen = pdc->SelectObject(&pen);
+	CBrush* pOldBrush = (CBrush*) pdc->SelectStockObject(NULL_BRUSH);
+	bodyPath();
+	if (tail)
+	{
+		tailPath();
+		pdc->StrokePath();
+	}
+
+	CBrush paper(RGB(255, 255, 255));
+	pdc->SelectStockObject(NULL_PEN);
+	pdc->SelectObject(&paper);
+	bodyPath();
+	if (tail)
+	{
+		tailPath();
+		pdc->FillPath();
 	}
 
 	pdc->SetBkMode(TRANSPARENT);
@@ -1632,9 +1754,11 @@ void CBWoodringThink::Draw(CDC* pdc, POINT *ul, RECT *dmgArea)
 	bubbleTail.x = m_speaker->m_arrowX;
 	bubbleTail.y = m_speaker->m_bbox.Top + 200;  // for now
 
-	CPen	*pOldPen = pdc->SelectObject(&m_pen);
+	const bool soft = ui::Bubbles() == ui::BubbleStyle::Soft;
+	CPen	softPen(PS_SOLID, 22, ui::BubbleInk());
+	CPen	*pOldPen = pdc->SelectObject(soft ? &softPen : &m_pen);
 	CBrush	brush;
-	brush.CreateSolidBrush(RGB(255, 255, 255));
+	brush.CreateSolidBrush(soft ? ui::BubbleFill() : RGB(255, 255, 255));
 	CBrush	*pOldBrush = pdc->SelectObject(&brush);
 
     woodring_geometry::thoughtTail(bubbleEntry,bubbleTail,[&](int left,int top,int right,int bottom) {

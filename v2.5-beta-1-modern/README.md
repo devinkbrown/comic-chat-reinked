@@ -214,6 +214,19 @@ regression test are described in [DPI awareness](../docs/dpi-awareness.md).
   and pose (44 files, 745 poses). `tests\test-avatar-art.ps1` runs both.
 - **Art downloads accept only `http://` and `https://` URLs**, so a character or
   backdrop reference cannot make WinINet open a local file or another scheme.
+- **Current default servers** — the Microsoft and MSN chat servers no longer
+  exist. On first run the client removes those entries and adds **Eshmaki**
+  (`eshmaki.me`, TLS on 6697) and **Koach** (`irc.koach.com`, port 6667) at the
+  top of the server list; servers you added yourself are kept.
+- **Multi-server Connect page** — **Connect** lists your saved servers by network,
+  address and security. **Add…** and **Edit…** open a small dialog for the network
+  name, address, port, TLS and Onyx; **Remove** deletes an entry after asking.
+  Double-click a server to connect. Sign-in details stay in
+  **View > Options > Servers**.
+- **Chat bubble styles** — **View > Theme > Customize...** has a **Chat bubbles** choice:
+  Classic (the original Woodring balloons), Rounded, Square, or Soft (outlined
+  and tinted with the theme's accent colour). High-contrast mode always uses
+  Classic.
 
 ## Plain-text view
 

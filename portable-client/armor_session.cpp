@@ -9,6 +9,9 @@
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #include <wincrypt.h>
+#elif defined(Q_OS_MACOS)
+#include <QSslCertificate>
+#include <QSslConfiguration>
 #endif
 
 namespace {
@@ -55,6 +58,14 @@ QList<QByteArray> trustRoots(bool &systemWindows) {
     return roots;
 #else
     Q_UNUSED(systemWindows);
+#ifdef Q_OS_MACOS
+    // The roots the Keychain trusts, including ones the user or their
+    // organization added; /etc/ssl/cert.pem below is the fallback.
+    QList<QByteArray> keychain;
+    for (const auto &cert : QSslConfiguration::systemCaCertificates())
+        keychain.append(cert.toDer());
+    if (!keychain.isEmpty()) return keychain;
+#endif
     for (const auto *name : {"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
                              "/etc/ssl/cert.pem", "/usr/local/share/certs/ca-root-nss.crt"}) {
         if (QFile::exists(QString::fromLatin1(name))) return readPemRoots(QString::fromLatin1(name));

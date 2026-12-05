@@ -119,3 +119,65 @@ jobs:
             meson compile -C build/portable-meson -j 2
             meson compile -C build/portable-meson -j 2 qt_irc_test onyx_call_test
             meson test -C build/portable-meson --print-errorlogs --no-suite keyring
+
+  macos:
+    name: macOS app bundle
+    runs-on: macos-15
+    timeout-minutes: 50
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+
+      - name: Install Qt and Ninja
+        run: brew install qt ninja
+
+      - name: Install Zig 0.17.0
+        working-directory: ${{ runner.temp }}
+        run: |
+          archive=zig-aarch64-macos-0.17.0.tar.xz
+          curl -fsSLo "$archive" "https://ziglang.org/download/0.17.0/$archive"
+          echo "b607e9b9234790a008116ae5bdb71c6243b84b9fb42a53a9e70fde41c06c536a  $archive" | shasum -a 256 --check
+          tar -xf "$archive"
+          echo "$PWD/zig-aarch64-macos-0.17.0" >> "$GITHUB_PATH"
+
+      - name: Build and run portable tests
+        working-directory: portable-client
+        run: |
+          set -eux
+          cmake -G Ninja -S . -B ../build/portable-macos -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"
+          cmake --build ../build/portable-macos --parallel 3
+          cmake --build ../build/portable-macos --target comic-chat-portable qt_irc_test onyx_call_test --parallel 3
+          QT_QPA_PLATFORM=offscreen ctest --test-dir ../build/portable-macos --output-on-failure --timeout 300 -E '^onyx_vault$'
+          test -f "../build/portable-macos/Comic Chat.app/Contents/Resources/comic-chat-art.rcc"
+          test -f "../build/portable-macos/Comic Chat.app/Contents/Resources/comic-chat.icns"
+
+      - name: Test the Keychain vault in a disposable keychain
+        run: |
+          set -eu
+          keychain="$RUNNER_TEMP/onyx-ci.keychain-db"
+          security create-keychain -p ci-fixture "$keychain"
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p ci-fixture "$keychain"
+          previous=$(security default-keychain -d user | tr -d ' "')
+          security list-keychains -d user -s "$keychain"
+          security default-keychain -d user -s "$keychain"
+          status=0
+          build/portable-macos/onyx_vault_test --require-vault || status=$?
+          security default-keychain -d user -s "$previous"
+          security delete-keychain "$keychain"
+          exit $status
+
+      - name: Package Comic Chat.app
+        working-directory: build/portable-macos
+        run: |
+          set -eux
+          "$(brew --prefix qt)/bin/macdeployqt" "Comic Chat.app"
+          codesign --force --deep --sign - "Comic Chat.app"
+          codesign --verify --deep "Comic Chat.app"
+          hdiutil create -volname "Comic Chat" -srcfolder "Comic Chat.app" -ov -format UDZO comic-chat-macos.dmg
+
+      - name: Upload the disk image
+        uses: actions/upload-artifact@v4
+        with:
+          name: comic-chat-macos
+          path: build/portable-macos/comic-chat-macos.dmg

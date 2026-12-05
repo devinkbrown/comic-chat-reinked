@@ -16,7 +16,7 @@ This repository contains three kinds of code:
 
 - **Historical snapshots** (`v1.0-pre/`, `v1.0/`, `v2.1b/`, `v2.5-beta-1/`, `artifacts/`) exactly as Microsoft published them.
 - **The original 2.5 Windows client under modernization** (`v2.5-beta-1-modern/`): Win32 and x64 builds, per-monitor DPI awareness, verified TLS through ArmorTLS, IRCv3 and Onyx account and protected-room support.
-- **A portable Qt 6 client** (`portable-client/`) for Windows, Linux and FreeBSD that reuses the original comic engine and original-format art, with Onyx accounts, protected rooms and room voice and video calls.
+- **A portable Qt 6 client** (`portable-client/`) for Windows, macOS, Linux and FreeBSD that reuses the original comic engine and original-format art, with Onyx accounts, protected rooms and room voice and video calls.
 
 All modern code is preview quality. See the release notes and verification reports for what has and has not been tested.
 
@@ -78,7 +78,7 @@ This repository contains source snapshots spanning the development history of Co
 | [`artifacts/`](artifacts/) | January 1998 | SDK, companion tools, JChat, documentation |
 | [`v1.0-pre-modern/`](v1.0-pre-modern/) | 2026 | Modernized v1.0-pre: builds with current Visual Studio, DPI-aware UI scaling, native TLS |
 | [`v2.5-beta-1-modern/`](v2.5-beta-1-modern/) | 2026 | Original 2.5 MFC client under modernization: Win32 and x64 builds, per-monitor DPI awareness, remastered art and modern IRC support |
-| [`portable-client/`](portable-client/) | 2026 | Qt-based Linux, FreeBSD and Windows preview using original comic-engine components and art formats |
+| [`portable-client/`](portable-client/) | 2026 | Qt-based Windows, macOS, Linux and FreeBSD preview using original comic-engine components and art formats |
 | [`docs/`](docs/) | — | Modernization write-ups and documentation |
 
 See [`file dates.txt`](file%20dates.txt) for the original file modification timestamps from each archive.
@@ -136,7 +136,7 @@ The 2.5 client declares **PerMonitorV2 DPI awareness** and scales its original c
 
 ### Portable Qt client
 
-The portable client needs a C++26 compiler, Qt 6 (Widgets, Network, PrintSupport, Multimedia), libsecret on Unix, Python 3, Ninja, Zig 0.17.0 and either CMake 3.25+ or Meson 1.8+.
+The portable client needs a C++26 compiler, Qt 6 (Widgets, Network, PrintSupport, Multimedia), libsecret on Linux and FreeBSD, Python 3, Ninja, Zig 0.17.0 and either CMake 3.25+ or Meson 1.8+.
 
 ```sh
 cmake -S portable-client -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -144,7 +144,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-See [`portable-client/README.md`](portable-client/README.md) for features, Onyx protocol details, call privacy and per-platform package names.
+See [`portable-client/README.md`](portable-client/README.md) for features, Onyx protocol details, call privacy, macOS build steps and per-platform package names.
 
 ### Cloud builds
 

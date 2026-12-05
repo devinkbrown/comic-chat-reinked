@@ -217,6 +217,7 @@ void Save(const ThemeSettings& t)
     WriteDword("TitleBar", static_cast<DWORD>(t.titleBar));
     WriteDword("Corners", static_cast<DWORD>(t.corners));
     WriteDword("Tabs", static_cast<DWORD>(t.tabs));
+    WriteDword("Bubbles", static_cast<DWORD>(t.bubbles));
     WriteDword("NickColors", t.nickColors);
     WriteDword("PaperArt", t.paperArt);
     RegSetKeyValueA(HKEY_CURRENT_USER, kThemeKey, "Preset", REG_SZ, t.preset, static_cast<DWORD>(strlen(t.preset) + 1));
@@ -229,6 +230,7 @@ void Clamp(ThemeSettings& t)
     if (static_cast<DWORD>(t.titleBar) > 2) t.titleBar = TitleBar::Theme;
     if (static_cast<DWORD>(t.corners) > 3) t.corners = Corners::Default;
     if (static_cast<DWORD>(t.tabs) > 1) t.tabs = TabStyle::Underline;
+    if (static_cast<DWORD>(t.bubbles) > 3) t.bubbles = BubbleStyle::Classic;
     auto color = [](COLORREF& c) { if (c != CLR_INVALID) c &= 0xFFFFFF; };
     color(t.accent);
     color(t.link);
@@ -265,6 +267,7 @@ const char* const kModeNames[] = { "system", "light", "dark", "custom" };
 const char* const kTitleNames[] = { "theme", "accent", "windows" };
 const char* const kCornerNames[] = { "default", "round", "small", "square" };
 const char* const kTabNames[] = { "underline", "filled" };
+const char* const kBubbleNames[] = { "classic", "rounded", "square", "soft" };
 
 template <size_t N>
 int IndexOf(const char* const (&names)[N], const char* value, int fallback)
@@ -300,6 +303,7 @@ void LoadTheme()
     t.titleBar = static_cast<TitleBar>(ReadDword("TitleBar", 0));
     t.corners = static_cast<Corners>(ReadDword("Corners", 0));
     t.tabs = static_cast<TabStyle>(ReadDword("Tabs", 0));
+    t.bubbles = static_cast<BubbleStyle>(ReadDword("Bubbles", 0));
     t.nickColors = ReadDword("NickColors", 1) != 0;
     t.paperArt = ReadDword("PaperArt", 0) != 0;
     DWORD size = sizeof(t.preset);
@@ -367,6 +371,7 @@ bool ExportTheme(const char* path, const ThemeSettings& t)
     WritePrivateProfileStringA("Theme", "TitleBar", kTitleNames[static_cast<int>(t.titleBar)], path);
     WritePrivateProfileStringA("Theme", "Corners", kCornerNames[static_cast<int>(t.corners)], path);
     WritePrivateProfileStringA("Theme", "Tabs", kTabNames[static_cast<int>(t.tabs)], path);
+    WritePrivateProfileStringA("Theme", "Bubbles", kBubbleNames[static_cast<int>(t.bubbles)], path);
     WritePrivateProfileStringA("Theme", "NicknameColors", t.nickColors ? "yes" : "no", path);
     const BOOL written = WritePrivateProfileStringA("Theme", "PaperArt", t.paperArt ? "yes" : "no", path);
     WritePrivateProfileStringA(nullptr, nullptr, nullptr, path);   // flush (this always returns FALSE)
@@ -402,6 +407,8 @@ bool ImportTheme(const char* path, ThemeSettings& t)
     in.corners = static_cast<Corners>(IndexOf(kCornerNames, text, static_cast<int>(in.corners)));
     GetPrivateProfileStringA("Theme", "Tabs", "", text, sizeof(text), path);
     in.tabs = static_cast<TabStyle>(IndexOf(kTabNames, text, static_cast<int>(in.tabs)));
+    GetPrivateProfileStringA("Theme", "Bubbles", "", text, sizeof(text), path);
+    in.bubbles = static_cast<BubbleStyle>(IndexOf(kBubbleNames, text, static_cast<int>(in.bubbles)));
     GetPrivateProfileStringA("Theme", "NicknameColors", in.nickColors ? "yes" : "no", text, sizeof(text), path);
     in.nickColors = !_stricmp(text, "yes");
     GetPrivateProfileStringA("Theme", "PaperArt", in.paperArt ? "yes" : "no", text, sizeof(text), path);
@@ -428,6 +435,12 @@ bool DarkMode() { return s_dark && !HighContrast(); }
 COLORREF PreviousText() { return HighContrast() ? GetSysColor(COLOR_WINDOWTEXT) : s_previous.text; }
 
 COLORREF ArtPaper() { return s_settings.paperArt || HighContrast() ? RGB(255, 255, 255) : Window(); }
+
+BubbleStyle Bubbles() { return HighContrast() ? BubbleStyle::Classic : s_settings.bubbles; }
+
+// Soft balloons: a pale wash of the accent, outlined in a deep shade of it.
+COLORREF BubbleFill() { return Mix(Accent(), RGB(255, 255, 255), 86); }
+COLORREF BubbleInk() { return Mix(Accent(), RGB(0, 0, 0), 45); }
 
 bool HighContrast()
 {

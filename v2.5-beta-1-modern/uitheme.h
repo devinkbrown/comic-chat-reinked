@@ -30,6 +30,8 @@ enum class ThemeMode { System = 0, Light = 1, Dark = 2, Custom = 3 };
 enum class TitleBar { Theme = 0, Accent = 1, Windows = 2 };
 enum class Corners { Default = 0, Round = 1, Small = 2, Square = 3 };
 enum class TabStyle { Underline = 0, Filled = 1 };
+// How speech balloons are drawn in the comic view.
+enum class BubbleStyle { Classic = 0, Rounded = 1, Square = 2, Soft = 3 };
 
 // The colours a palette is made from; the rest are worked out from them.
 struct Colors {
@@ -50,6 +52,7 @@ struct ThemeSettings {
     TitleBar titleBar = TitleBar::Theme;
     Corners corners = Corners::Default;
     TabStyle tabs = TabStyle::Underline;
+    BubbleStyle bubbles = BubbleStyle::Classic;
     bool nickColors = true;             // each nickname in its own colour
     bool paperArt = false;              // comic art on white paper in any theme
 };
@@ -95,6 +98,10 @@ COLORREF PreviousText();    // the text colour before the last change
 bool HighContrast();
 // Behind comic art: white paper, or the window colour.
 COLORREF ArtPaper();
+// The balloon style, and the fill and outline the Soft style uses.
+BubbleStyle Bubbles();
+COLORREF BubbleFill();
+COLORREF BubbleInk();
 
 COLORREF Window();          // background of text areas
 COLORREF WindowText();

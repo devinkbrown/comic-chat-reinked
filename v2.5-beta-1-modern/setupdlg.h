@@ -153,9 +153,20 @@ protected:
 	afx_msg void OnChangeServerTyped();
 	afx_msg void OnConnectOnly();
 	//}}AFX_MSG
+	afx_msg void OnServerSelected(NMHDR* pNMHDR, LRESULT* pResult);
+	afx_msg void OnServerActivated(NMHDR* pNMHDR, LRESULT* pResult);
+	afx_msg void OnAddServer();
+	afx_msg void OnEditServer();
+	afx_msg void OnRemoveServer();
 	DECLARE_MESSAGE_MAP()
 
 	void EnableParentOK(BOOL bEnable);
+	// The server list: one row for each network or server in the service list.
+	CListCtrl	m_serverList;
+	bool		m_fillingServers = false;
+	void		FillServerList(LPCSTR pszSelect);
+	CChatService* SelectedService();
+	void		UpdateServerButtons();
 	void OnConchanAux(BOOL);
 
 	static const DWORD	m_nHelpIDs[];
@@ -163,6 +174,29 @@ protected:
 };
 
 /////////////////////////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////////////////////////
+// CServerEditDlg: adds a server to the list, or changes one.
+
+class CServerEditDlg : public CDialog
+{
+public:
+	CServerEditDlg(CWnd* pParent, bool bAdding);
+	enum { IDD = IDD_SERVEREDIT };
+	CString	m_strNetwork;
+	CString	m_strAddress;
+	UINT	m_nPort = 6697;
+	BOOL	m_bTls = TRUE;
+	BOOL	m_bOnyx = FALSE;
+	bool	m_bAdding;
+	bool	m_bNetworkFixed = false;	// editing a network: its name stays
+protected:
+	virtual BOOL OnInitDialog();
+	virtual void DoDataExchange(CDataExchange* pDX);
+	afx_msg void OnTlsClicked();
+	afx_msg void OnAddressChanged();
+	DECLARE_MESSAGE_MAP()
+};
+
 /////////////////////////////////////////////////////////////////////////////
 // CNicknameDlg dialog
 

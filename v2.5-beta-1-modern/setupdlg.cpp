@@ -194,6 +194,11 @@ BEGIN_MESSAGE_MAP(CSetupPage, CCSPropertyPage)
 	ON_CBN_EDITCHANGE(IDC_SERVER, OnChangeServerTyped)
 	ON_CBN_SELCHANGE(IDC_SERVER, OnChangeServer)
 	//}}AFX_MSG_MAP
+	ON_NOTIFY(LVN_ITEMCHANGED, IDC_SERVERLIST, OnServerSelected)
+	ON_NOTIFY(NM_DBLCLK, IDC_SERVERLIST, OnServerActivated)
+	ON_BN_CLICKED(IDC_SERVER_ADD, OnAddServer)
+	ON_BN_CLICKED(IDC_SERVER_EDIT, OnEditServer)
+	ON_BN_CLICKED(IDC_SERVER_REMOVE, OnRemoveServer)
 END_MESSAGE_MAP()
 
 /////////////////////////////////////////////////////////////////////////////
@@ -203,7 +208,19 @@ BOOL
 CSetupPage::OnInitDialog()
 {
 	m_serverCtl.ReplaceControl (this, IDC_SERVER);
-	return CCSPropertyPage::OnInitDialog ();
+	const BOOL result = CCSPropertyPage::OnInitDialog ();
+	// The list below stands in for the old server box, which stays hidden
+	// and carries the chosen address.
+	m_serverCtl.ShowWindow (SW_HIDE);
+	m_serverList.SubclassDlgItem (IDC_SERVERLIST, this);
+	m_serverList.SetExtendedStyle (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
+	CRect rc;
+	m_serverList.GetClientRect (&rc);
+	const int width = rc.Width () - GetSystemMetrics (SM_CXVSCROLL);
+	m_serverList.InsertColumn (0, "Network", LVCFMT_LEFT, width * 29 / 100);
+	m_serverList.InsertColumn (1, "Address", LVCFMT_LEFT, width * 43 / 100);
+	m_serverList.InsertColumn (2, "Security", LVCFMT_LEFT, width - width * 72 / 100);
+	return result;
 }
 
 // Finds the text after the colon (on an ini line) and copies that into value.
@@ -1263,6 +1280,8 @@ BOOL CSetupPage::OnSetActive()
 	// load server list.
 	m_serverCtl.SetServiceList (&theApp.m_listChatServices);
 	m_serverCtl.Fill (TRUE);
+	m_serverList.SetFont (&theApp.m_fontGui);
+	FillServerList (m_strService.IsEmpty () ? (LPCSTR)m_strServer : (LPCSTR)m_strService);
 
 	if(m_radioConnect == 0)
 		OnConchan();
@@ -1275,8 +1294,7 @@ BOOL CSetupPage::OnSetActive()
 		GetDlgItem(IDC_CHATROOMS)->SetFocus();
 		break;
 	case SERVER:
-		GetDlgItem(IDC_SERVER)->SetFocus();
-		((CEdit*)GetDlgItem(IDC_SERVER))->SetSel(0,-1);
+		m_serverList.SetFocus();
 		break;
 	case CHANNEL:
 		GetDlgItem(IDC_CHANNEL)->SetFocus();
@@ -1287,8 +1305,6 @@ BOOL CSetupPage::OnSetActive()
 
 	nWhatFailed = CHATROOM;
 
-	if (theApp.m_bComicView)
-		GetDlgItem(IDC_COMICSWELCOME)->ShowWindow(SW_SHOWNA);
 
 	UpdateOk();
 	
@@ -1827,3 +1843,389 @@ void CChatFileDialog::OnTypeChange()
 }
 
 
+
+/////////////////////////////////////////////////////////////////////////////
+// The Connect page's server list
+
+namespace {
+
+// The server a list row stands for: the network's first server, or the one named.
+CChatServer* ServerOf(CChatService* pSvc, CChatServerGroup** ppGroup = NULL)
+{
+	CChatServiceList& list = theApp.m_listChatServices;
+	CChatServerGroup* pGroup = list.FindGroup (pSvc->GetGroup () ? pSvc->GetGroup () : UNASSOCIATED_GROUP);
+	if (ppGroup)
+		*ppGroup = pGroup;
+	if (!pGroup)
+		return NULL;
+	if (pSvc->GetServer ())
+		return pGroup->FindServer (pSvc->GetServer ());
+	CChatServer* pServer = NULL;
+	return pGroup->EnumServers (pServer) ? pServer : NULL;
+}
+
+CString AddressOf(CChatService* pSvc)
+{
+	CChatServerGroup* pGroup = NULL;
+	CChatServer* pServer = ServerOf (pSvc, &pGroup);
+	if (!pServer)
+		return pSvc->GetServer () ? pSvc->GetServer () : "";
+	CString address;
+	CString host;
+	int port = 0;
+	TranslateServerNameToServerAndPort (pServer->m_pszName, &host, &port, pServer->m_nPort);
+	address.Format ("%s:%d", (LPCSTR)host, port);
+	if (!pSvc->GetServer () && pGroup->GetServerCount () > 1)
+	{
+		CString more;
+		more.Format (" (+%d)", pGroup->GetServerCount () - 1);
+		address += more;
+	}
+	return address;
+}
+
+}
+
+void CSetupPage::FillServerList(LPCSTR pszSelect)
+{
+	m_fillingServers = true;
+	m_serverList.SetRedraw (FALSE);
+	m_serverList.DeleteAllItems ();
+	int select = -1;
+	CChatService* pSvc = NULL;
+	int row = 0;
+	while (theApp.m_listChatServices.EnumServices (pSvc))
+	{
+		// Networks with no servers left cannot be connected to.
+		if (!pSvc->GetServer ())
+		{
+			CChatServerGroup* pGroup = theApp.m_listChatServices.FindGroup (pSvc->GetGroup ());
+			if (!pGroup || pGroup->IsEmpty ())
+				continue;
+		}
+		CChatServer* pServer = ServerOf (pSvc);
+		CString name;
+		pSvc->FormatAsServiceName (name);
+		m_serverList.InsertItem (row, pSvc->GetGroup () ? pSvc->GetGroup () : pSvc->GetServer ());
+		m_serverList.SetItemText (row, 1, AddressOf (pSvc));
+		m_serverList.SetItemText (row, 2, !pServer ? "" : pServer->m_bOnyx ? "Onyx" :
+			pServer->m_bUseTls ? "Encrypted" : "Not encrypted");
+		m_serverList.SetItemData (row, (DWORD_PTR)pSvc);
+		if (pszSelect && (!lstrcmpi (name, pszSelect) || !lstrcmpi (pSvc->GetDisplayName (), pszSelect)))
+			select = row;
+		row++;
+	}
+	if (select < 0 && row > 0)
+		select = 0;
+	if (select >= 0)
+	{
+		m_serverList.SetItemState (select, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+		m_serverList.EnsureVisible (select, FALSE);
+	}
+	m_serverList.SetRedraw (TRUE);
+	m_fillingServers = false;
+	if (select >= 0)
+	{
+		LRESULT result = 0;
+		OnServerSelected (NULL, &result);
+	}
+	UpdateServerButtons ();
+}
+
+CChatService* CSetupPage::SelectedService()
+{
+	const int row = m_serverList.GetNextItem (-1, LVNI_SELECTED);
+	return row < 0 ? NULL : (CChatService*)m_serverList.GetItemData (row);
+}
+
+void CSetupPage::UpdateServerButtons()
+{
+	const BOOL any = SelectedService () != NULL;
+	GetDlgItem (IDC_SERVER_EDIT)->EnableWindow (any);
+	GetDlgItem (IDC_SERVER_REMOVE)->EnableWindow (any);
+}
+
+void CSetupPage::OnServerSelected(NMHDR* pNMHDR, LRESULT* pResult)
+{
+	*pResult = 0;
+	if (m_fillingServers)
+		return;
+	if (pNMHDR)
+	{
+		const NMLISTVIEW* change = (const NMLISTVIEW*)pNMHDR;
+		if (!(change->uChanged & LVIF_STATE) || !(change->uNewState & LVIS_SELECTED))
+		{
+			UpdateServerButtons ();
+			return;
+		}
+	}
+	CChatService* pSvc = SelectedService ();
+	if (pSvc)
+	{
+		pSvc->FormatAsServiceName (m_strService);
+		m_strServer = pSvc->GetDisplayName ();
+		m_serverCtl.SetWindowText (m_strServer);
+		m_ChatRooms.SetCurSel (-1);
+	}
+	UpdateServerButtons ();
+	UpdateOk ();
+}
+
+// Double-clicking a server connects to it.
+void CSetupPage::OnServerActivated(NMHDR* pNMHDR, LRESULT* pResult)
+{
+	*pResult = 0;
+	const NMITEMACTIVATE* item = (const NMITEMACTIVATE*)pNMHDR;
+	if (item->iItem < 0)
+		return;
+	CWnd* ok = GetParent ()->GetDlgItem (IDOK);
+	if (ok && ok->IsWindowEnabled ())
+		GetParent ()->PostMessage (WM_COMMAND, MAKEWPARAM (IDOK, BN_CLICKED), (LPARAM)ok->m_hWnd);
+}
+
+void CSetupPage::OnAddServer()
+{
+	CServerEditDlg dlg (this, true);
+	if (dlg.DoModal () != IDOK)
+		return;
+	CChatServiceList& list = theApp.m_listChatServices;
+	CString select;
+	TRY
+	{
+		const bool networked = !dlg.m_strNetwork.IsEmpty ();
+		CChatServerGroup* pGroup = list.CreateGroup (networked ? (LPCSTR)dlg.m_strNetwork : UNASSOCIATED_GROUP);
+		CChatServer* pServer = pGroup->FindServer (dlg.m_strAddress);
+		if (!pServer)
+			pServer = pGroup->CreateServer (dlg.m_strAddress, dlg.m_nPort, dlg.m_bTls);
+		pServer->m_nPort = dlg.m_nPort;
+		pServer->m_bUseTls = dlg.m_bTls || dlg.m_bOnyx;
+		pServer->m_bOnyx = dlg.m_bOnyx;
+		HKEY hkeyGroup = CChatServiceList::GetRegistryKey (CHATSVC_HKEY_SRVGROUP, pGroup->m_pszName);
+		if (hkeyGroup)
+		{
+			pServer->WriteToRegistry (hkeyGroup);
+			CChatServiceList::ReleaseRegistryKey (hkeyGroup);
+		}
+		CChatService* pSvc = networked ? list.FindService (dlg.m_strNetwork, NULL)
+		                               : list.FindService (NULL, dlg.m_strAddress);
+		if (!pSvc)
+			pSvc = networked ? list.CreateService (dlg.m_strNetwork, NULL)
+			                 : list.CreateService (NULL, dlg.m_strAddress);
+		list.MoveServiceToTop (pSvc);
+		list.WriteToRegistry ();
+		pSvc->FormatAsServiceName (select);
+	}
+	CATCH_ALL(e)
+	{
+		AfxMessageBox ("The server could not be added.", MB_ICONEXCLAMATION);
+	}
+	END_CATCH_ALL
+	FillServerList (select);
+}
+
+void CSetupPage::OnEditServer()
+{
+	CChatService* pSvc = SelectedService ();
+	if (!pSvc)
+		return;
+	CChatServerGroup* pGroup = NULL;
+	CChatServer* pServer = ServerOf (pSvc, &pGroup);
+	if (!pServer || !pGroup)
+	{
+		OnAddServer ();
+		return;
+	}
+	CServerEditDlg dlg (this, false);
+	const bool networked = pSvc->GetGroup () != NULL;
+	dlg.m_strNetwork = networked ? pSvc->GetGroup () : "";
+	dlg.m_bNetworkFixed = true;
+	dlg.m_strAddress = pServer->m_pszName;
+	dlg.m_nPort = pServer->m_nPort;
+	dlg.m_bTls = pServer->m_bUseTls;
+	dlg.m_bOnyx = pServer->m_bOnyx;
+	if (dlg.DoModal () != IDOK)
+		return;
+	CString select;
+	pSvc->FormatAsServiceName (select);
+	TRY
+	{
+		if (lstrcmpi (dlg.m_strAddress, pServer->m_pszName))
+		{
+			// A new address: the server is made again under its new name,
+			// keeping its sign-in settings.
+			CChatServer* pNew = pGroup->FindServer (dlg.m_strAddress);
+			if (!pNew)
+				pNew = pGroup->CreateServer (dlg.m_strAddress, dlg.m_nPort, dlg.m_bTls);
+			pNew->m_nAuthenticationType = pServer->m_nAuthenticationType;
+			pNew->m_bRememberPassword = pServer->m_bRememberPassword;
+			pNew->m_bAllowUnverified = pServer->m_bAllowUnverified;
+			auto copy = [](LPSTR& to, LPCSTR from) { free (to); to = from ? _strdup (from) : NULL; };
+			copy (pNew->m_pszUserName, pServer->m_pszUserName);
+			copy (pNew->m_pszPassword, pServer->m_pszPassword);
+			copy (pNew->m_pszSecurityPackages, pServer->m_pszSecurityPackages);
+			copy (pNew->m_pszClientCert, pServer->m_pszClientCert);
+			copy (pNew->m_pszPinnedCert, pServer->m_pszPinnedCert);
+			if (!networked)
+			{
+				theApp.m_listChatServices.RemoveReferences (NULL, pServer->m_pszName);
+				CChatService* pNewSvc = theApp.m_listChatServices.CreateService (NULL, dlg.m_strAddress);
+				pNewSvc->FormatAsServiceName (select);
+			}
+			pGroup->DestroyServer (pServer);
+			pServer = pNew;
+		}
+		pServer->m_nPort = dlg.m_nPort;
+		pServer->m_bUseTls = dlg.m_bTls || dlg.m_bOnyx;
+		pServer->m_bOnyx = dlg.m_bOnyx;
+		HKEY hkeyGroup = CChatServiceList::GetRegistryKey (CHATSVC_HKEY_SRVGROUP, pGroup->m_pszName);
+		if (hkeyGroup)
+		{
+			pServer->WriteToRegistry (hkeyGroup);
+			CChatServiceList::ReleaseRegistryKey (hkeyGroup);
+		}
+		theApp.m_listChatServices.WriteToRegistry ();
+	}
+	CATCH_ALL(e)
+	{
+		AfxMessageBox ("The server could not be changed.", MB_ICONEXCLAMATION);
+	}
+	END_CATCH_ALL
+	FillServerList (select);
+}
+
+void CSetupPage::OnRemoveServer()
+{
+	CChatService* pSvc = SelectedService ();
+	if (!pSvc)
+		return;
+	CString prompt;
+	prompt.Format ("Remove %s from your servers?", pSvc->GetDisplayName ());
+	if (AfxMessageBox (prompt, MB_YESNO | MB_ICONQUESTION) != IDYES)
+		return;
+	CChatServiceList& list = theApp.m_listChatServices;
+	TRY
+	{
+		if (!pSvc->GetServer ())
+		{
+			// A whole network.
+			CString group = pSvc->GetGroup ();
+			list.RemoveReferences (group, NULL);
+			if (CChatServerGroup* pGroup = list.FindGroup (group))
+				list.DestroyGroup (pGroup);
+		}
+		else
+		{
+			CString group = pSvc->GetGroup () ? pSvc->GetGroup () : UNASSOCIATED_GROUP;
+			CString server = pSvc->GetServer ();
+			list.RemoveReferences (pSvc->GetGroup () ? (LPCSTR)group : NULL, server);
+			CChatServerGroup* pGroup = list.FindGroup (group);
+			if (pGroup)
+				if (CChatServer* pServer = pGroup->FindServer (server))
+					pGroup->DestroyServer (pServer);
+		}
+		list.WriteToRegistry ();
+	}
+	CATCH_ALL(e)
+	{
+	}
+	END_CATCH_ALL
+	m_strService.Empty ();
+	m_strServer.Empty ();
+	m_serverCtl.SetWindowText ("");
+	FillServerList (NULL);
+	UpdateOk ();
+}
+
+/////////////////////////////////////////////////////////////////////////////
+// CServerEditDlg
+
+CServerEditDlg::CServerEditDlg(CWnd* pParent, bool bAdding)
+	: CDialog(CServerEditDlg::IDD, pParent), m_bAdding(bAdding)
+{
+}
+
+BEGIN_MESSAGE_MAP(CServerEditDlg, CDialog)
+	ON_BN_CLICKED(IDC_SE_TLS, OnTlsClicked)
+	ON_BN_CLICKED(IDC_SE_ONYX, OnTlsClicked)
+	ON_EN_CHANGE(IDC_SE_ADDRESS, OnAddressChanged)
+END_MESSAGE_MAP()
+
+BOOL CServerEditDlg::OnInitDialog()
+{
+	CDialog::OnInitDialog ();
+	if (!m_bAdding)
+	{
+		SetWindowText ("Edit Server");
+		SetDlgItemText (IDC_HEADING, "Change a server");
+	}
+	((CSpinButtonCtrl*)GetDlgItem (IDC_SE_PORTSPIN))->SetRange32 (1, 65535);
+	if (m_bNetworkFixed)
+		((CEdit*)GetDlgItem (IDC_SE_NETWORK))->SetReadOnly (TRUE);
+	OnAddressChanged ();
+	return TRUE;
+}
+
+void CServerEditDlg::DoDataExchange(CDataExchange* pDX)
+{
+	CDialog::DoDataExchange (pDX);
+	DDX_Text (pDX, IDC_SE_NETWORK, m_strNetwork);
+	DDV_MaxChars (pDX, m_strNetwork, 64);
+	DDX_Text (pDX, IDC_SE_ADDRESS, m_strAddress);
+	DDV_MaxChars (pDX, m_strAddress, 100);
+	DDX_Text (pDX, IDC_SE_PORT, m_nPort);
+	DDV_MinMaxUInt (pDX, m_nPort, 1, 65535);
+	DDX_Check (pDX, IDC_SE_TLS, m_bTls);
+	DDX_Check (pDX, IDC_SE_ONYX, m_bOnyx);
+	if (pDX->m_bSaveAndValidate)
+	{
+		m_strNetwork.Trim ();
+		m_strAddress.Trim ();
+		// "host:port" typed into the address box.
+		const int colon = m_strAddress.Find (':');
+		if (colon > 0)
+		{
+			const int port = atoi (m_strAddress.Mid (colon + 1));
+			if (port > 0 && port < 65536)
+				m_nPort = port;
+			m_strAddress = m_strAddress.Left (colon);
+		}
+		if (m_strAddress.IsEmpty () || m_strAddress.FindOneOf (" /\\") >= 0)
+		{
+			AfxMessageBox ("Type the server's address, such as eshmaki.me.", MB_ICONEXCLAMATION);
+			pDX->PrepareEditCtrl (IDC_SE_ADDRESS);
+			pDX->Fail ();
+		}
+		if (m_strNetwork.FindOneOf ("\\/") >= 0 || (!m_strNetwork.IsEmpty () && m_strNetwork[0] == '.'))
+		{
+			AfxMessageBox ("A network name cannot have slashes or start with a dot.", MB_ICONEXCLAMATION);
+			pDX->PrepareEditCtrl (IDC_SE_NETWORK);
+			pDX->Fail ();
+		}
+	}
+}
+
+// Onyx always runs over TLS; the usual ports follow the choice.
+void CServerEditDlg::OnTlsClicked()
+{
+	const BOOL onyx = IsDlgButtonChecked (IDC_SE_ONYX);
+	if (onyx)
+		CheckDlgButton (IDC_SE_TLS, BST_CHECKED);
+	GetDlgItem (IDC_SE_TLS)->EnableWindow (!onyx);
+	const UINT port = GetDlgItemInt (IDC_SE_PORT, NULL, FALSE);
+	const BOOL tls = IsDlgButtonChecked (IDC_SE_TLS);
+	if (tls && port == 6667)
+		SetDlgItemInt (IDC_SE_PORT, 6697, FALSE);
+	else if (!tls && port == 6697)
+		SetDlgItemInt (IDC_SE_PORT, 6667, FALSE);
+}
+
+void CServerEditDlg::OnAddressChanged()
+{
+	CString address;
+	GetDlgItemText (IDC_SE_ADDRESS, address);
+	address.Trim ();
+	CWnd* ok = GetDlgItem (IDOK);
+	if (ok)
+		ok->EnableWindow (!address.IsEmpty ());
+	GetDlgItem (IDC_SE_TLS)->EnableWindow (!IsDlgButtonChecked (IDC_SE_ONYX));
+}

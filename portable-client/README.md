@@ -10,7 +10,7 @@ The build bundles 35 avatar editions and nine backdrops in `comic-chat-art.rcc`.
 
 Normal speech uses the original Woodring contour filters, beta spline, gap search and curved speaker tail. The portable library compiles the original `spline.cpp`, `splinutl.cpp` and `vector2d.cpp`. It produces the same 2,280 path points as 30 reference trajectories recorded from the original Windows GDI objects. Qt supplies Unicode text measurement and painting. The original cloud-width estimate, inter-balloon clearance, top docking and speaker-tail route exclusions govern placement. Speaker repetitions, failed fits and the original panel element limit start a new panel. A further 80 placement comparisons match native MFC. The Qt canvas also supports the classic whisper, thought and action styles. It uses the original 100-TWIP dash pattern and sampled trajectories, thought-tail ellipse placement and action-box bounds. Ninety special-style trajectories and thirty thought-tail ellipse sets were compared with Windows GDI recordings. The page uses the classic square panel sizing, row-major placement, forced breaks, speaker repetition, and five-body reaction rule. Long text is split across panels with the original 400-TWIP height allowance and continuation ellipses. Qt measures Unicode text and includes a sender/time label in each bubble, so line breaks can differ from GDI.
 
-The receiver understands `# Appears as` announcements for bundled characters, IRCX `DATA <channel> CCUDI1 :#G…E…` and inline `(#G…E…RM…T…) ` display data. It applies exact pose indices to a recognized avatar and falls back to the original emotion/intensity selection rule for other avatars. Directed speaker placement uses the named recipients. A `<Chr>` message updates the actor in a panel without adding a speech balloon. Channel history accepts inline annotations and CTCP actions. The composer supports `/me` for an outgoing IRC action. **Send pose** lists the registered expression and gesture records for each bundled character. It sends a reaction, spoken line or thought using the original avatar announcement and annotated PRIVMSG format. The native emotion wheel remains a Windows feature.
+The receiver understands `# Appears as` announcements for bundled characters, IRCX `DATA <channel> CCUDI1 :#G…E…` and inline `(#G…E…RM…T…) ` display data. It applies exact pose indices to a recognized avatar and falls back to the original emotion/intensity selection rule for other avatars. Directed speaker placement uses the named recipients. A `<Chr>` message updates the actor in a panel without adding a speech balloon. Channel history accepts inline annotations and CTCP actions. The composer supports `/me` for an outgoing IRC action. **Send pose** lists the registered expression and gesture records for each bundled character. It sends a reaction, spoken line or thought using the original avatar announcement and annotated PRIVMSG format. The emotion wheel below the character preview picks an expression for your next line, as in the original: the eight faces around a neutral centre are shout, laugh, happy, coy, bored, sad, scared and angry.
 
 **Text style** applies bold, italic, underline and the original 16-color palette to a selection or subsequent typing. Incoming and outgoing formatted messages use the native control-word decoder and encoder. Balloons retain the active format across word breaks and continuation panels. A link split between panels keeps its complete case-sensitive address. Click a web, mail or FTP link to open it, or use **Copy link address** on any recognized historical scheme. The Comic Chat wire carries literal URLs. Native and portable text layout share the classic ASCII whitespace boundaries. Qt adds Unicode shaping and a grapheme-safe break when a word exceeds the available width.
 
@@ -18,9 +18,19 @@ The first cell shows one of the 16 original titles and the registered AVB cast i
 
 **Save comic as PDF** exports the title and conversation in the native centered print grid with page numbers, date and time. **Print comic** opens the system print dialog when Qt PrintSupport is installed at build time. A selected page range or reverse print order keeps the original physical page numbers. The PDF renderer draws each cell separately to retain the original bitmap mask operations. A paper size too small for one current cell produces an error.
 
+## Window layout
+
+The window follows the original client's layout. The menu bar has File, Edit, View, Format, Room, Member, Favorites, Window and Help. Below the icon toolbar, a tab bar switches between the server's **status** tab, which logs connection messages, and the room. The comic or plain-text transcript fills the left side, with the composer underneath: formatting buttons, **Send**, and **Think**, **Whisper** and **Action** buttons. On the right, the member list shows each person's character icon (a plain list in plain-text mode), with your own character below it and the emotion wheel at the bottom. The title reads *Network - #room*, using the network name the server announces. **File > New Connection** opens another window, so you can be on several servers at once, each with its own status tab.
+
+**File > Connect** lists your saved servers; eshmaki.me (TLS, port 6697) and irc.koach.com (port 6667) are there to start. Choose one, or type an address, and press **Connect**. **Add** keeps the address you typed, under a network name you give it, and **Remove** deletes the selected entry. Sign-in, Onyx, certificate and typing settings are under **More options**. **Favorites > Add to Favorites** remembers the current server and room for one-click reconnection.
+
+**View > Chat Bubbles** picks the balloon style: **Classic** (the original Woodring balloons), **Rounded**, **Square** or **Soft** (tinted with the theme's accent colour). **View > Theme** follows the system's light or dark setting, or forces either one. Both choices are remembered.
+
+On macOS the app is a regular `Comic Chat.app` bundle: the menu bar sits at the top of the screen, About and Quit are in the application menu, the toolbar merges with the title bar, and Cmd replaces Ctrl in shortcuts.
+
 ## Toolbar and plain-text mode
 
-The toolbar follows the original client's groups, left to right: session (**Connect**, **Join channel**, **Leave channel**); view (**Comic strip**, **Plain text**); people and text (**Send pose**, **Private messages**, **Text style**); room (backdrop, **Mark channel read**, **Load older messages**); Onyx (**Room call** when built with multimedia, **Protected Onyx room**, **Verify Onyx devices**); output (**Comic font**, **Save as PDF**, **Print**); and **About** at the far end.
+The toolbar follows the original client's groups, left to right: session (**Connect**, **Join channel**, **Leave channel**); view (**Comic strip**, **Plain text**); people (**Send pose**, **Private messages**); room (backdrop, **Mark channel read**, **Load older messages**); Onyx (**Room call** when built with multimedia, **Protected Onyx room**, **Verify Onyx devices**); and output (**Comic font**, **Save as PDF**, **Print**). Hover over a button for its name. Text formatting is in the Format menu and beside the composer, and **About** is in the Help menu.
 
 **Plain text** (Ctrl+Shift+T) is the counterpart of the original View > Plain Text. **Comic strip** (Ctrl+Shift+C) returns to the panels. Both views receive the room the whole time, so switching loses nothing. The transcript shows:
 
@@ -85,7 +95,7 @@ regression test covers both address families, EOF and backpressure.
 The Qt 6 preview uses asynchronous TCP and the statically linked Onyx ArmorTLS
 client for TLS 1.3. DNS resolution and socket I/O run through Qt, and a background
 worker verifies the TLS handshake. On Windows, trust comes from the ROOT store and
-Windows chain policy. Linux and FreeBSD use their installed PEM CA bundles.
+Windows chain policy. macOS uses the roots its Keychain trusts. Linux and FreeBSD use their installed PEM CA bundles.
 Set `COMIC_CHAT_CA_FILE` to a private PEM trust bundle to select its roots for
 this application. Failed handshakes abort before IRC registration. Explicit
 plaintext connections are also available. The client registers with `NICK`/`USER`,
@@ -173,6 +183,21 @@ To build just the core without probing for Qt, configure with
 `-DCOMIC_CHAT_BUILD_QT_APP=OFF`. To install the Qt preview on Linux or FreeBSD,
 run `cmake --install build --prefix <prefix>` after building.
 
+On macOS 12 or later, install the tools with Homebrew (`brew install qt ninja`),
+put Zig 0.17.0 for your Mac's architecture on the PATH, and build with the
+Xcode command-line tools' compiler:
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"
+cmake --build build
+open "build/Comic Chat.app"
+```
+
+The bundle carries its icon and the artwork in `Contents/Resources`. To give it
+to someone else, run `"$(brew --prefix qt)/bin/macdeployqt" "build/Comic Chat.app"`,
+then sign it (`codesign --force --deep --sign - "build/Comic Chat.app"` for an
+ad-hoc signature). The macOS CI job builds a disk image this way.
+
 For a Visual Studio multi-configuration generator, select the same configuration for build and test.
 
 ```sh
@@ -225,7 +250,7 @@ The authenticated read describes the server's current view. IRCX numerics 818 an
 
 **Verify Onyx devices** is available after signing in over verified TLS. To verify another account, look up its devices, select its registered ID and enter the SHA-256 signing fingerprint supplied by its owner over an independent channel. Reviews last for the current connection. A complete directory response is required. Logout and disconnect clear the review.
 
-Choose **Enroll this device** to keep a stable account-specific identity in Windows Credential Manager or a desktop Secret Service. Linux and FreeBSD builds discover libsecret 0.19 or later at build time. The OS credential store must be available to enroll. The client stores the key before sending its public ODD1 record to the selected server. **Show local device** displays its public ID and signing fingerprint. **Retire this device** confirms the server's deletion and an updated directory before erasing local keys. An interrupted retirement can be retried after reconnecting to the same endpoint and account.
+Choose **Enroll this device** to keep a stable account-specific identity in Windows Credential Manager, the macOS login Keychain or a desktop Secret Service. Linux and FreeBSD builds discover libsecret 0.19 or later at build time. The OS credential store must be available to enroll. The client stores the key before sending its public ODD1 record to the selected server. **Show local device** displays its public ID and signing fingerprint. **Retire this device** confirms the server's deletion and an updated directory before erasing local keys. An interrupted retirement can be retried after reconnecting to the same endpoint and account.
 
 The native group engine verifies signed OGC1-v2 controls against reviewed devices, checks the OGCMT2 chain and roster, opens OGW1 welcomes addressed to the local device, and seals ONYXROOM1 messages. The Qt client offers protected text and comics after explicit device and room review. The original MFC client keeps required-room composition locked. Media in required rooms also remains locked. [First-party group protocol](https://github.com/devinkbrown/onyx/blob/d32dae705b199326cfe43a2b9664bd075488d577/docs/protocol/group-e2ee-c1.md)
 

@@ -171,6 +171,7 @@ public:
 	void GetServiceNameFromDisplayName(LPCSTR pszDisplayName, CString& strService);
 	void RemoveReferences(LPCSTR pszGroup, LPCSTR pszServer);
 	BOOL ImportFromFile(LPCSTR pszFile);
+	void SeedDefaultServers(HKEY hkeyParent);
 
 protected:
 	BOOL GetGroupForOldServer(LPCSTR pszServer, CString& strGroupOut);

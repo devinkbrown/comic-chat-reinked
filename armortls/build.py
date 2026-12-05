@@ -17,8 +17,9 @@ def main():
     if subprocess.check_output([args.zig, "version"], text=True).strip() != "0.17.0":
         parser.error("ArmorTLS requires Zig 0.17.0")
     target = args.target.split("-")[1] if args.target else platform.system().lower()
-    if target not in {"windows", "linux", "freebsd"}:
-        parser.error("supported targets are Windows, Linux and FreeBSD")
+    target = {"darwin": "macos"}.get(target, target)
+    if target not in {"windows", "linux", "freebsd", "macos"}:
+        parser.error("supported targets are Windows, Linux, FreeBSD and macOS")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     cmd = [args.zig, "build-lib", "-O", "ReleaseSafe", "--name", "comic_chat_armor"]
     cmd.extend(["-static", "-fcompiler-rt", "-fPIC"] if args.static else ["-dynamic"])
@@ -31,7 +32,7 @@ def main():
         cmd.extend(["-target", args.target])
     if target == "windows":
         cmd.extend(["-lcrypt32", "-ladvapi32"])
-    elif target == "freebsd":
+    elif target in {"freebsd", "macos"}:
         cmd.append("-lc")
     cmd.extend([str(Path(__file__).with_name("adapter.zig")), "-femit-bin=" + str(args.output)])
     subprocess.run(cmd, check=True)

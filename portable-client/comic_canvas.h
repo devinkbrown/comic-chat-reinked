@@ -82,6 +82,7 @@ public:
         pickTitle();
         if (!localNick.isEmpty()) joinUser(localNick);
         rebuildCast();
+        if (castChanged) castChanged();
     }
     void joinUser(const QString& who) {
         if (who.isEmpty()) return;
@@ -92,6 +93,7 @@ public:
             cast.insert(key,art.avatars.contains(key)?key:art.avatars[cast.size()%art.avatars.size()]);
         departed.remove(key);
         update(titleRect());
+        if (castChanged) castChanged();
     }
     void addMessage(const QString &who, const QString &text, const QDateTime &timestamp = {}, const QString &id = {}) {
         if (!id.isEmpty()) {
@@ -111,6 +113,7 @@ public:
         pendingDisplay.remove(key);
         departed.insert(key);
         update(titleRect());
+        if (castChanged) castChanged();
     }
     void renameUser(const QString& oldName,const QString& newName) {
         const auto from=oldName.toCaseFolded(),to=newName.toCaseFolded();
@@ -128,6 +131,7 @@ public:
         }
         names[to]=newName;
         update(titleRect());
+        if (castChanged) castChanged();
     }
     void displayData(const QString& who,std::string_view wire) {
         if (avatarAnnouncement(who,wire)) return;
@@ -139,6 +143,7 @@ public:
     void selectLocalAvatar(const QString& avatar) {
         localAvatar=avatar;
         update(titleRect());
+        if (castChanged) castChanged();
     }
     void addWireMessage(const QString& who,std::string_view wire,const QDateTime& time={},const QString& id={},const QString& poseEdition={}) {
         if (!id.isEmpty() && messageIds.contains(id)) return;
@@ -223,6 +228,39 @@ public:
     qsizetype messageCount() const { return messages.size(); }
     const QString& poseAt(qsizetype index) const { return messages.at(index).mood; }
     const ClassicArt& artwork() const { return art; }
+    // Called when someone arrives, leaves or is renamed.
+    std::function<void()> castChanged;
+    // The people in the room, in the order they arrived.
+    QStringList members() const {
+        QStringList out;
+        for (const auto& key:roster)
+            if (!departed.contains(key)) out << names.value(key,key);
+        return out;
+    }
+    // The character a nickname is drawn as.
+    QString avatarOf(const QString& nick) const { return starAvatar(nick.toCaseFolded()); }
+    QString localAvatarName() const {
+        const QString chosen=self.isEmpty() ? localAvatar : starAvatar(self);
+        return art.avatarPack(chosen) ? chosen : (art.avatars.isEmpty() ? QString{} : art.avatars.front());
+    }
+    void drawMemberIcon(QPainter& painter,const QString& nick,QRectF bounds) { art.drawIcon(painter,avatarOf(nick),bounds); }
+    // The local character, full length, wearing the expression picked on the
+    // emotion wheel (or its neutral pose).
+    void drawCharacter(QPainter& painter,QRect bounds,const QString& avatar,int emotion) {
+        if (!art.ready() || bounds.isEmpty()) return;
+        std::vector<ClassicExpression> wanted;
+        if (emotion>=0) wanted.push_back({static_cast<comic_pose::Emotion>(emotion),1});
+        const auto actor=art.select(avatar,wanted);
+        const auto body=actor.dimensions();
+        if (body.width<=0 || body.height<=0) return;
+        const qreal scale=std::min(bounds.width()/qreal(body.width),bounds.height()/qreal(body.height));
+        const int w=qRound(body.width*scale),h=qRound(body.height*scale);
+        const int x=bounds.x()+(bounds.width()-w)/2,y=bounds.bottom()-h;
+        art.drawActor(painter,actor,{x,y,x+w,y+h});
+    }
+    // Speech balloons: 0 classic, 1 rounded, 2 square, 3 soft.
+    int bubbleStyle() const { return bubbles; }
+    void setBubbleStyle(int style) { bubbles=std::clamp(style,0,3); update(); }
     const QStringList& backdrops() const { return art.backdrops; }
     void setBackdrop(const QString& name) { if (art.backdrops.contains(name)) { backdrop = name; update(); } }
     int panelCount() const { return panels.size(); }
@@ -387,7 +425,7 @@ protected:
     QSize sizeHint() const override { return {720,contentHeight}; }
     void paintEvent(QPaintEvent* event) override {
         QPainter painter(this);
-        painter.fillRect(event->rect(), QColor("#e9e5dc"));
+        painter.fillRect(event->rect(), palette().color(QPalette::Base));
         if (!art.ready()) {
             painter.drawText(rect(), Qt::AlignCenter | Qt::TextWordWrap, "The Comic Chat artwork bundle could not be opened.");
             return;
@@ -474,6 +512,7 @@ private:
         if (!art.titles.isEmpty()) title=art.titles.at(QRandomGenerator::global()->bounded(int(art.titles.size())));
     }
     QString localAvatar;
+    int bubbles{0};
     QString starAvatar(const QString& key) const {
         if (key==self && !localAvatar.isEmpty()) return localAvatar;
         const QString choice=announced.value(key);
@@ -830,6 +869,44 @@ private:
         for (size_t i=0; i<order.size(); ++i) bodies[order[i]]=placed[i];
         return {std::move(bodies), camera};
     }
+    static QColor mix(QColor a,QColor b,int percent) {
+        auto blend=[percent](int x,int y){return x+(y-x)*percent/100;};
+        return QColor(blend(a.red(),b.red()),blend(a.green(),b.green()),blend(a.blue(),b.blue()));
+    }
+    // A rounded or square balloon around the caption's lines, joined to a
+    // tail that points where the classic balloon's tail would.
+    QPainterPath shapedOutline(const Caption& caption,int speakerTop,bool rounded) const {
+        int left=caption.widths.front().left,right=left+caption.widths.front().width;
+        for (const auto& row:caption.widths) {
+            left=std::min(left,row.left);
+            right=std::max(right,row.left+row.width);
+        }
+        const qreal top=-qreal(caption.origin.y)/twips;
+        const QRectF text(qreal(caption.origin.x+left)/twips,top,qreal(right-left)/twips,
+                          qreal(caption.widths.size())*fontMetrics().height());
+        const QRectF body=text.adjusted(-7,-4,7,4);
+        const qreal radius=rounded ? std::min<qreal>(body.height()/2,fontMetrics().height()*0.9) : 0;
+        QPainterPath shape;
+        if (rounded) shape.addRoundedRect(body,radius,radius);
+        else shape.addRect(body);
+        if (caption.mode==classic_wire::Mode::think) return shape;
+        const QPointF tip(qreal(caption.arrow)/twips,-qreal(speakerTop*twips+200)/twips);
+        if (tip.y()<=body.bottom()+4) return shape;
+        const qreal half=std::clamp(body.width()/8,4.0,9.0);
+        const qreal attach=std::clamp(tip.x(),body.left()+radius+half,body.right()-radius-half);
+        const qreal baseY=body.bottom()-std::min<qreal>(body.height()/2,4);
+        QPainterPath tail;
+        tail.moveTo(attach-half,baseY);
+        if (rounded) {
+            tail.quadTo(QPointF(attach-half/2,(baseY+tip.y())/2),tip);
+            tail.quadTo(QPointF(attach+half/2,(baseY+tip.y())/2),QPointF(attach+half,baseY));
+        } else {
+            tail.lineTo(tip);
+            tail.lineTo(attach+half,baseY);
+        }
+        tail.closeSubpath();
+        return shape.united(tail);
+    }
     void drawPanel(QPainter& painter, const Panel& panel, QSize extent) {
         const QRect frame(QPoint(0,0),extent);
         const auto [bodies, camera] = placedBodies(panel,extent,panel.speakers,panel.order);
@@ -840,18 +917,31 @@ private:
         }
 
         painter.setRenderHint(QPainter::Antialiasing);
+        const QColor accent=palette().color(QPalette::Highlight);
+        const QColor softFill=mix(accent,Qt::white,86),softInk=mix(accent,Qt::black,45);
         for (int n=int(panel.captions.size())-1; n>=0; --n) {
             const auto& caption = panel.captions[n];
             const qreal x=qreal(caption.origin.x)/twips;
-            painter.setPen(QPen(Qt::black,1));
-            painter.setBrush(Qt::white);
-            if (caption.mode==classic_wire::Mode::whisper) {
-                painter.setPen(QPen(Qt::white,100./twips));
+            const bool soft=bubbles==3;
+            const bool shaped=(bubbles==1 || bubbles==2) && caption.mode!=classic_wire::Mode::action;
+            const QColor ink=soft ? softInk : QColor(Qt::black);
+            const QColor fill=soft ? softFill : QColor(Qt::white);
+            painter.setPen(QPen(ink,1));
+            painter.setBrush(fill);
+            if (shaped) {
+                QPen outline(ink,1.6);
+                if (caption.mode==classic_wire::Mode::whisper) outline.setStyle(Qt::DashLine);
+                painter.setPen(outline);
+                painter.drawPath(shapedOutline(caption,bodies[caption.actor].top,bubbles==1));
+            } else if (caption.mode==classic_wire::Mode::whisper) {
+                painter.setPen(QPen(fill,100./twips));
                 painter.drawPath(caption.outline);
-                painter.setPen(QPen(Qt::black,28./twips));
+                painter.setPen(QPen(ink,28./twips));
                 painter.setBrush(Qt::NoBrush);
                 painter.drawPath(caption.dashed);
             } else painter.drawPath(caption.outline);
+            painter.setPen(QPen(ink,1));
+            painter.setBrush(fill);
             for (auto ellipse:caption.bubbles) painter.drawEllipse(ellipse);
             painter.setPen(Qt::black);
             QFont heading = font();
