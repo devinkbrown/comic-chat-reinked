@@ -1,6 +1,7 @@
 #ifndef __IRCSOCK_H__
 #define __IRCSOCK_H__
 #include "classic_irc_transport.h"
+#include "uitheme.h"
 #include <memory>
 #include <string>
 #include <vector>
@@ -430,13 +431,13 @@ class CIrcPrint {
 public:
 	UINT		m_iType;
 	const char*	m_szMessage;
-	COLORREF	m_crTextColor;
+	ui::Tone	m_tone;		// how the line reads in the status window
 	BYTE		m_offset;
 	BOOL		m_bNewLine;
 
-	CIrcPrint() { m_iType = PT_NOTINIT; m_crTextColor = RGB(0,0,0); m_bNewLine = FALSE; }
+	CIrcPrint() { m_iType = PT_NOTINIT; m_tone = ui::Tone::Text; m_bNewLine = FALSE; }
 
-	void SetFormat(int type, const char *sz = NULL, COLORREF rgb = RGB(0,0,0), int offset = 0, BOOL bNewLine = FALSE) { m_iType = type; m_szMessage = sz; m_crTextColor = rgb; m_offset = (BYTE)offset; m_bNewLine = bNewLine;}
+	void SetFormat(int type, const char *sz = NULL, ui::Tone tone = ui::Tone::Text, int offset = 0, BOOL bNewLine = FALSE) { m_iType = type; m_szMessage = sz; m_tone = tone; m_offset = (BYTE)offset; m_bNewLine = bNewLine;}
 };
 
 

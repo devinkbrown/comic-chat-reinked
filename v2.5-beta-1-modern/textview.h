@@ -5,6 +5,7 @@
 #define __TXTVIEW_H__
 
 #include "textcore.h"
+#include "transcript.h"
 
 /*
 We are going to probably use the subclassed rich edit control instead of this view
@@ -65,13 +66,15 @@ public:
 	CFont*		m_pFooterFont;
 	int			m_lineHeight;
 	CFont*		m_fontText;
-	CTextCore	m_textCore;
+	CTextCore	m_textCore;		// fonts, links and the old drawing code
+	CTranscript	m_transcript;	// draws the conversation
 
 // Operations
 public:
 	void TextLine(CUserInfo *puiSender, const char *szSenderNickname, const char *szReceiver, const char *szLine, USHORT uModes, BYTE bbCooked = 0, CDWordArray *prgdwFormatting = NULL, char cHighlightType = -1);
 	void ShowInfo(CUserInfo *pui, const char *szInfo);
 	void ClearTextView();
+	void ApplyTranscriptFont();
 	void DisplayPart(const char *szNick, char cHighlightType = -1);
 	void DisplayJoin(const char *szNick, char cHighlightType = -1);
 	void DisplayNickChange(CUserInfo *pui, const char *szOldNick);

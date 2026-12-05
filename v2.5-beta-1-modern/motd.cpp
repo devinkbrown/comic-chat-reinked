@@ -2,6 +2,7 @@
 //
 
 #include "stdafx.h"
+#include "uitheme.h"
 #include "chat.h"
 #include "motd.h"
 #include "format.h"
@@ -77,11 +78,11 @@ BOOL CMOTD::OnInitDialog()
 	CHARFORMAT cf;
 	cf.cbSize = sizeof(cf);
 	cf.dwMask = CFM_COLOR;
-	cf.crTextColor = RGB(0,0,255);
+	cf.crTextColor = ui::ToneColor(ui::Tone::Info);
 	m_edit.SetSelectionCharFormat(cf);
 	m_edit.ReplaceSel(m_strLUSER);
 	if (!m_strLUSER.IsEmpty()) m_edit.ReplaceSel("\n");
-	cf.crTextColor = RGB(0,0,0);
+	cf.crTextColor = ui::WindowText();
 	m_edit.SetSelectionCharFormat(cf);
 	m_edit.ReplaceSel(m_strMOTD);
 	m_edit.SetFocus ();

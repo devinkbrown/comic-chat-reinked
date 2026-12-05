@@ -2014,7 +2014,7 @@ void CIrcSocket::HandleCommand(CString& strLine, char *szLine, PIRCPARSE pParse,
 
 		case cmdidClone:
 		{
-			pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(0,0,0), 1, TRUE);
+			pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Text, 1, TRUE);
 			break;
 		}
 
@@ -2220,7 +2220,7 @@ void CIrcSocket::HandleCommand(CString& strLine, char *szLine, PIRCPARSE pParse,
 		
 		case cmdidKnock:
 		{
-			pIrcPrint->SetFormat(PT_WHOLESTRING, szLine, RGB(0,0,0), 0, TRUE);
+			pIrcPrint->SetFormat(PT_WHOLESTRING, szLine, ui::Tone::Text, 0, TRUE);
 			break;
 		}
 
@@ -2254,7 +2254,7 @@ void CIrcSocket::HandleCommand(CString& strLine, char *szLine, PIRCPARSE pParse,
 						ASSERT(pos);
 						ASSERT(0 == stricmp(pQuery->GetChannelName(), pParse->args[1]));
 						m_queries.FreeRemoveAt(pos);
-						pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(0,0,0), 1, TRUE);
+						pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Text, 1, TRUE);
 						if (NULL != (szTmp = (char *)strstr(szFlags, "-o")) || NULL != (char *)strstr(szFlags, "-q"))
 						{
 							ZeroMemory((PVOID) &mcLost, sizeof(MODECACH));
@@ -2278,7 +2278,7 @@ void CIrcSocket::HandleCommand(CString& strLine, char *szLine, PIRCPARSE pParse,
 						if ((MC_HOSTLOST == mcLost.byteStatus && strstr(szFlags, "+q")) ||
 							(MC_OWNERLOST == mcLost.byteStatus && strstr(szFlags, "+o")) ||
 							(MC_OWNERLOST == mcLost.byteStatus && strstr(szFlags, "-o")))
-							pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(0,0,0), 1, TRUE);
+							pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Text, 1, TRUE);
 						else
 							pIrcPrint->SetFormat(PT_NONE);
 
@@ -2344,7 +2344,7 @@ void CIrcSocket::HandleCommand(CString& strLine, char *szLine, PIRCPARSE pParse,
 							}
 						}
 						if (bDisplay)
-							pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(0,0,0), 1, TRUE);
+							pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Text, 1, TRUE);
 						else
 							pIrcPrint->SetFormat(PT_NONE);
 					}
@@ -2378,13 +2378,15 @@ void CIrcSocket::HandleCommand(CString& strLine, char *szLine, PIRCPARSE pParse,
 					}
 				}
 
-				if (!bSetName)
+				// Our own name, when no room picked the change up. Another
+				// member's change must never rename us.
+				if (!bSetName && bDisplayNewNickInStatusWnd)
 					SetMyNameNick(pParse->lastString);
 
 				if (bDisplayNewNickInStatusWnd)
 				{
 					strLine.Format(IDS_NOWKNOWNAS, GetMyScreenName());
-					pIrcPrint->SetFormat(PT_WHOLESTRING, strLine, RGB(0,0,255), 0, TRUE);
+					pIrcPrint->SetFormat(PT_WHOLESTRING, strLine, ui::Tone::Info, 0, TRUE);
 				}
 			}
 			break;
@@ -2440,7 +2442,7 @@ void CIrcSocket::HandleCommand(CString& strLine, char *szLine, PIRCPARSE pParse,
 				}
 				else
 					if (!*pParse->nick && !*pParse->user)
-						pIrcPrint->SetFormat(PT_LASTSTRING, szLine, RGB(128,0,128));
+						pIrcPrint->SetFormat(PT_LASTSTRING, szLine, ui::Tone::Notice);
 			break;
 		}
 
@@ -2481,13 +2483,13 @@ void CIrcSocket::HandleCommand(CString& strLine, char *szLine, PIRCPARSE pParse,
 
 		case cmdidPong:
 		{
-			pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(0,0,0), 1, TRUE);
+			pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Text, 1, TRUE);
 			break;
 		}
 
 		case cmdidProp:
 		{
-			pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(0,0,0), 2);		// may be overridden
+			pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Text, 2);		// may be overridden
 			if (pParse->nArgs == 3 && pParse->lastString)
 			{
 				if (CHANNELPREFIX(pParse->args[1][0]))
@@ -2532,7 +2534,7 @@ void CIrcSocket::HandleCommand(CString& strLine, char *szLine, PIRCPARSE pParse,
 		case cmdidKilled:
 		{
 			// user successfully killed another one
-			pIrcPrint->SetFormat(PT_WHOLESTRING, szLine, RGB(0,0,255), 0, TRUE);
+			pIrcPrint->SetFormat(PT_WHOLESTRING, szLine, ui::Tone::Info, 0, TRUE);
 			break;
 		}
 
@@ -2598,7 +2600,7 @@ void CIrcSocket::HandleCommand(CString& strLine, char *szLine, PIRCPARSE pParse,
 				{
 					strLine = CString(pParse->args[1]) + " :" + strCtrlLessTopic;
 					PushFormattingOffsets(&rgdwFormattingTmp, strlen(pParse->args[1]) + 2);
-					pIrcPrint->SetFormat(PT_WHOLESTRING, strLine, RGB(0,0,128), 0, TRUE);
+					pIrcPrint->SetFormat(PT_WHOLESTRING, strLine, ui::Tone::Info, 0, TRUE);
 					AddToStatus(*pIrcPrint, strLine, &rgdwFormattingTmp);
 					pIrcPrint->SetFormat(PT_NONE);			// Don't display this a second time
 				}
@@ -2656,7 +2658,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 
 			if (pParse->nArgs >= 2)				// We're logged in!  Join channel or show room list, or do nothing
 				SetMyNameNick(pParse->args[1]);	// It's what the server thinks..
-			pIrcPrint->SetFormat(PT_LASTSTRING, szLine, RGB(255,0,0));
+			pIrcPrint->SetFormat(PT_LASTSTRING, szLine, ui::Tone::Accent);
 			AddToStatus(*pIrcPrint, szLine);		// We need to do this before OnLogin displays the RoomList dialog box
 			pIrcPrint->SetFormat(PT_NONE);		// Don't display this a second time
 
@@ -2676,7 +2678,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 		case RPL_YOURHOST:		// 002
 		case RPL_CREATED:		// 003
 		{
-			pIrcPrint->SetFormat(PT_LASTSTRING, szLine, RGB(255,0,0));
+			pIrcPrint->SetFormat(PT_LASTSTRING, szLine, ui::Tone::Accent);
 			break;
 		}
 
@@ -2684,7 +2686,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 		case RPL_FOOFORNOW:		// 005
 		{
 			if (pParse->uCode == RPL_FOOFORNOW) NoteIsupport(szLine);
-			pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(255,0,0), 3, TRUE);
+			pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Accent, 3, TRUE);
 			break;
 		}
 
@@ -2713,7 +2715,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 
 		case RPL_ADMINME:		// 256
 		{
-			pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(0,0,0), 3, RPL_ENDOFSTATS == pParse->uCode);
+			pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Text, 3, RPL_ENDOFSTATS == pParse->uCode);
 			break;
 		}
 
@@ -2721,12 +2723,12 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 		case RPL_ADMINLOC2:		// 258
 		case RPL_ADMINEMAIL:	// 259
 		{
-			pIrcPrint->SetFormat(PT_LASTSTRING, szLine, RGB(0,0,0), 0, FALSE);
+			pIrcPrint->SetFormat(PT_LASTSTRING, szLine, ui::Tone::Text, 0, FALSE);
 			break;
 		}
 
 		case RPL_UMODEIS:		// 221
-			pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(0,0,0), 2, TRUE);
+			pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Text, 2, TRUE);
 			break;
 
 		case RPL_LUSERCLIENT:	// 251
@@ -2759,7 +2761,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 				if (pQuery && pQuery->GetQueryPurpose() == qpLUsersMOTD)
 					pIrcPrint->SetFormat(PT_NONE);
 				else
-					pIrcPrint->SetFormat(PT_WHOLESTRING, strLine, RGB(0,0,255), 0, RPL_GLOBALUSERS == pParse->uCode);
+					pIrcPrint->SetFormat(PT_WHOLESTRING, strLine, ui::Tone::Info, 0, RPL_GLOBALUSERS == pParse->uCode);
 			}
 			break;
 		}
@@ -2767,14 +2769,14 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 		case RPL_USERHOST:		// 302
 		{
 			strLine.Format(IDS_USERHOST_PREFIX, pParse->lastString);
-			pIrcPrint->SetFormat(PT_WHOLESTRING, strLine, RGB(128,0,128), 0, TRUE);
+			pIrcPrint->SetFormat(PT_WHOLESTRING, strLine, ui::Tone::Notice, 0, TRUE);
 			break;
 		}
 
 		case RPL_ISON:			// 303
 		{
 			strLine.Format(IDS_ISON_PREFIX, pParse->lastString);
-			pIrcPrint->SetFormat(PT_WHOLESTRING, strLine, RGB(0,0,255), 0, TRUE);
+			pIrcPrint->SetFormat(PT_WHOLESTRING, strLine, ui::Tone::Info, 0, TRUE);
 			break;
 		}
 
@@ -2786,7 +2788,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 				VERIFY(ReplaceToken(strLine, CString("%1"), DecodeNickForScreen(pParse->args[2])));
 				VERIFY(ReplaceToken(strLine, CString("%2"), pParse->lastString));
 
-				pIrcPrint->SetFormat(PT_WHOLESTRING, strLine, RGB(0,128,128), 0, TRUE);
+				pIrcPrint->SetFormat(PT_WHOLESTRING, strLine, ui::Tone::Muted, 0, TRUE);
 			}
 			break;
 		}
@@ -2794,7 +2796,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 		case RPL_UNAWAY:		// 305
 		case RPL_NOWAWAY:		// 306
 		{
-			pIrcPrint->SetFormat(PT_LASTSTRING, szLine, RGB(0,128,128), 0, TRUE);
+			pIrcPrint->SetFormat(PT_LASTSTRING, szLine, ui::Tone::Muted, 0, TRUE);
 			break;
 		}
 
@@ -2851,7 +2853,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 					pIrcPrint->SetFormat(PT_NONE);
 				}
 				else
-					pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(0,0,128), 3);
+					pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Info, 3);
 			}
 			break;
 		}
@@ -2866,7 +2868,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 			if (m_queries.FindQuery(ctWhoIs, NULL))
 				pIrcPrint->SetFormat(PT_NONE);
 			else
-				pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(0,0,128), 3);
+				pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Info, 3);
 			break;
 		}
 
@@ -2887,7 +2889,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 					pIrcPrint->SetFormat(PT_NONE);
 				}
 				else
-					pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(0,0,128), 3, TRUE);
+					pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Info, 3, TRUE);
 			}
 			break;
 		}
@@ -2895,14 +2897,14 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 		case RPL_WHOWASUSER:	// 314
 		case RPL_ENDOFWHOWAS:	// 369
 		{
-			pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(0,0,128), 3, pParse->uCode == RPL_ENDOFWHOWAS);
+			pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Info, 3, pParse->uCode == RPL_ENDOFWHOWAS);
 			break;
 		}
 
 		case RPL_LINKS:			// 364
 		case RPL_ENDOFLINKS:	// 365
 		{
-			pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(0,0,0), 3, pParse->uCode == RPL_ENDOFLINKS);
+			pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Text, 3, pParse->uCode == RPL_ENDOFLINKS);
 			break;
 		}
 
@@ -2910,7 +2912,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 		{
 			if (pParse->nArgs >= 4)
 			{
-				pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(0,0,0), 3);		// may be overridden
+				pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Text, 3);		// may be overridden
 	
 				CChatDoc *doc = LookupDoc(pParse->args[2]);
 				if (doc)
@@ -2981,7 +2983,13 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 			CCQuery*	pQuery;
 			POSITION	pos;
 
-			if (pQuery = m_queries.FindQuery(ctTopic, &pos))
+			if ((pQuery = m_queries.FindQuery(ctTopic, &pos)) && qpInitialTopic == pQuery->GetQueryPurpose())
+			{
+				// Joining a room that has no topic: nothing to show.
+				m_queries.FreeRemoveAt(pos);
+				pIrcPrint->SetFormat(PT_NONE);
+			}
+			else if (pQuery)
 			{
 				ASSERT(0 == strcmp(pParse->args[2], pQuery->GetChannelName()));
 				ASSERT(qpListMembers == pQuery->GetQueryPurpose());
@@ -2993,7 +3001,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 				OnUserListAux(NULL, strEncodedChannel, strPrettyChannel);
 			}
 			else
-				pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(0,0,128), 3, TRUE);
+				pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Info, 3, TRUE);
 			break;
 		}
 
@@ -3055,7 +3063,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 					{
 						strLine = CString(pParse->args[2]) + " :" + strCtrlLessTopic;
 						PushFormattingOffsets(&rgdwFormattingTmp, strlen(pParse->args[2]) + 2);
-						pIrcPrint->SetFormat(PT_WHOLESTRING, strLine, RGB(0,0,128), 0, TRUE);
+						pIrcPrint->SetFormat(PT_WHOLESTRING, strLine, ui::Tone::Info, 0, TRUE);
 						AddToStatus(*pIrcPrint, strLine, &rgdwFormattingTmp);
 						// Don't display this a second time
 					}
@@ -3115,7 +3123,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 				pIrcPrint->SetFormat(PT_NONE);
 			}
 			else
-				pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(128,0,128), 3);
+				pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Notice, 3);
 			break;
 		}
 
@@ -3169,7 +3177,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 					pIrcPrint->SetFormat(PT_NONE);
 				}
 				else
-					pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(128,0,128), 3);
+					pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Notice, 3);
 			}
 			break;
 		}
@@ -3225,7 +3233,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 				pIrcPrint->SetFormat(PT_NONE);
 			}
 			else
-				pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(128,0,128), 3);
+				pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Notice, 3);
 			break;
 		}
 
@@ -3236,7 +3244,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 			if (m_queries.FindQuery(ctListX, NULL))
 				pIrcPrint->SetFormat(PT_NONE);
 			else
-				pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(128,0,128), 3);
+				pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Notice, 3);
 			break;
 		}
 
@@ -3283,7 +3291,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 				pIrcPrint->SetFormat(PT_NONE);
 			}
 			else
-				pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(128,0,128), 3, TRUE);
+				pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Notice, 3, TRUE);
 			break;
 		}
 
@@ -3326,7 +3334,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 				pIrcPrint->SetFormat(PT_NONE);
 			}
 			else
-				pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(128,128,0), 4);
+				pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Muted, 4);
 			break;
 		}
 
@@ -3351,7 +3359,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 				pIrcPrint->SetFormat(PT_NONE);
 			}
 			else
-				pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(128,128,0), 3, TRUE);
+				pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Muted, 3, TRUE);
 			break;
 		}
 
@@ -3426,7 +3434,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 					pIrcPrint->SetFormat(PT_NONE);
 				}
 				else
-					pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(0,128,128), 3);
+					pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Muted, 3);
 			}
 			break;
 		}
@@ -3487,7 +3495,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 				pIrcPrint->SetFormat(PT_NONE);
 			}
 			else
-				pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(0,128,128), 3, TRUE);
+				pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Muted, 3, TRUE);
 			break;
 		}
 
@@ -3496,7 +3504,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 		case RPL_VERSION:		// 351
 		case RPL_TIME:			// 391
 		{
-			pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(128,0,0), 3, pParse->uCode != RPL_INFO);
+			pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Info, 3, pParse->uCode != RPL_INFO);
 			break;
 		}
 		
@@ -3562,7 +3570,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 			if (pQuery && pQuery->GetQueryPurpose() == qpLUsersMOTD)
 				pIrcPrint->SetFormat(PT_NONE);
 			else
-				pIrcPrint->SetFormat(PT_WHOLESTRING, strLine, RGB(0,128,0));
+				pIrcPrint->SetFormat(PT_WHOLESTRING, strLine, ui::Tone::Text);
 			break;
 		}
 
@@ -3584,7 +3592,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 
 			m_strMOTD = "";
 			m_strLUSER = "";
-			pIrcPrint->SetFormat(PT_NONE, "", RGB(0,128,0), 0, bNewLine);
+			pIrcPrint->SetFormat(PT_NONE, "", ui::Tone::Text, 0, bNewLine);
 			theApp.m_bDisableMOTD = FALSE;
 			break;
 		}
@@ -3592,7 +3600,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 		case RPL_YOUREOPER:		// 381
 		case RPL_YOUREADMIN:	// 386
 		{
-			pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(0,0,255), 2, TRUE);
+			pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Info, 2, TRUE);
 			break;
 		}
 
@@ -3629,8 +3637,10 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 
 					// 800 <nick> <state> <version> <packages> <maxmsg> [<options>]. The
 					// legacy parser drops a trailing options parameter, so read the
-					// full parameter list. A package list of "*" (Onyx) or none means
-					// no security packages: an anonymous IRC login is expected.
+					// full parameter list. A package list of "*" or none means no
+					// security packages: an anonymous IRC login is expected. Onyx
+					// lists its SASL mechanisms here; those are used through CAP,
+					// not IRCX AUTH, so they do not count as packages either.
 					const auto message = ircv3::parse(szLine);
 					const std::vector<std::string> noParams;
 					const auto& params = message ? message->parameters : noParams;
@@ -3641,12 +3651,17 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 						size_t end = packages.find(',', start);
 						if (end == std::string::npos) end = packages.size();
 						const std::string pack = packages.substr(start, end - start);
+						const bool sasl = !_strnicmp(pack.c_str(), "SCRAM-", 6) || !stricmp(pack.c_str(), "PLAIN") ||
+										  !stricmp(pack.c_str(), "EXTERNAL") || !stricmp(pack.c_str(), "SESSION-TOKEN") ||
+										  !stricmp(pack.c_str(), "OAUTHBEARER") || !_strnicmp(pack.c_str(), "ECDSA-", 6);
 						if (pack.empty() || pack == "*" || !stricmp(g_szAnon, pack.c_str()))
 							m_bAnonAllowed = TRUE;
-						else
+						else if (!sasl)
 							m_rgszSvrSecuPack.Add(pack.c_str());
 						start = end + 1;
 					}
+					if (m_rgszSvrSecuPack.GetSize() == 0)
+						m_bAnonAllowed = TRUE;
 
 					// Read the max message length
 					SHORT nMaxMsgLength = params.size() > 4 ? (SHORT) atoi(params[4].c_str()) : 0;
@@ -3672,7 +3687,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 				pIrcPrint->SetFormat(PT_NONE);
 			}
 			else
-				pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(0,0,0), 3, TRUE);
+				pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Text, 3, TRUE);
 			break;
 		}
 
@@ -3686,7 +3701,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 		case RPL_EVENTSTART:	// 808
 		case RPL_EVENTLIST:		// 809
 		case RPL_EVENTEND:		// 810
-			pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(0,0,0), 3, pParse->uCode != RPL_ACCESSLIST && pParse->uCode == RPL_EVENTLIST);
+			pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Text, 3, pParse->uCode != RPL_ACCESSLIST && pParse->uCode == RPL_EVENTLIST);
 			break;
 
 		case RPL_PROPLIST:		// 818
@@ -3731,7 +3746,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 					pIrcPrint->SetFormat(PT_NONE);
 				}
 				else
-					pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(0,0,0), 3, TRUE);
+					pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Text, 3, TRUE);
 			}
 			break;
 		}
@@ -3881,7 +3896,7 @@ void CIrcSocket::HandleErrorCode(char *szLine, PIRCPARSE pParse, CIrcPrint *pIrc
 			ASSERT(m_strMOTD.IsEmpty());
 			
 			strMesg.LoadString(IDS_ERR_NOMOTD);
-			pIrcPrint->SetFormat(PT_WHOLESTRING, strMesg, RGB(0,0,255), 0, TRUE);
+			pIrcPrint->SetFormat(PT_WHOLESTRING, strMesg, ui::Tone::Info, 0, TRUE);
 			AddToStatus(*pIrcPrint, strMesg, NULL);
 
 			// Get oldest queued ctLUsersMOTD query object
@@ -4267,7 +4282,7 @@ void CIrcSocket::HandleErrorCode(char *szLine, PIRCPARSE pParse, CIrcPrint *pIrc
 	}
 
 	if (bDisplayErrorInStatusWindow)
-		pIrcPrint->SetFormat(PT_OFFSET, szLine, RGB(255,0,0), 3, TRUE);	
+		pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Error, 3, TRUE);	
 	else
 		pIrcPrint->SetFormat(PT_NONE);
 }

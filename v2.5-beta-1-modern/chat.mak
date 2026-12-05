@@ -262,6 +262,8 @@ OBJS= $(VIEW_OBJ) $(NAV_OBJ) $(PAIR_OBJ) \
 	"$(INTDIR)\textcore.obj" \
 	"$(INTDIR)\textpose.obj" \
 	"$(INTDIR)\textview.obj" \
+	"$(INTDIR)\transcript.obj" \
+	"$(INTDIR)\uitheme.obj" \
 	"$(INTDIR)\traj.obj" \
 	"$(INTDIR)\txtfntdg.obj" \
 	"$(INTDIR)\urlutil.obj" \

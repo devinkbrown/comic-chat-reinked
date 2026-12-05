@@ -2,6 +2,7 @@
 //
 
 #include "stdafx.h"
+#include "uitheme.h"
 #include "saywnd.h"
 #include "chat.h"
 #include "userinfo.h"
@@ -126,8 +127,9 @@ BOOL CMemberList::OnCreateClient(LPCREATESTRUCT lpcs, CCreateContext* pContext)
 					   LVS_AUTOARRANGE | /*LVS_SORTASCENDING | */ LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS;
 	m_MemberListBox.Create(dwStyle, CRect(0, 0, 100, 100), this, 1);
 	m_MemberListBox.SetFont(&theApp.m_fontGui);
-	m_MemberListBox.SetBkColor(COLORREF(RGB(255,255,255)));
-	m_MemberListBox.SetTextBkColor(COLORREF(RGB(255,255,255)));
+	m_MemberListBox.SetBkColor(ui::Window());
+	m_MemberListBox.SetTextBkColor(ui::Window());
+	m_MemberListBox.SetTextColor(ui::WindowText());
 	m_MemberListBox.SetImageList(&theApp.m_ImageList,LVSIL_NORMAL);
 	m_MemberListBox.SetImageList(&theApp.m_StatusIcons, LVSIL_SMALL);
 //	m_MemberListBox.SetImageList(&theApp.m_StatusIcons, LVSIL_STATE); // set in OnViewIcon

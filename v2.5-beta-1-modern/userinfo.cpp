@@ -151,6 +151,26 @@ int CUserInfo::StatusOrder() const
 	return best;
 }
 
+char CUserInfo::RankSymbol() const
+{
+	static const char kSymbols[] = "*!~&@%+";
+	int best = 7;
+	char mode = 0;
+	for (int i = 0; i < m_prefixModes.GetLength(); ++i) {
+		const int slot = RankSlot(m_prefixModes[i]);
+		if (slot >= 0 && slot < best) {
+			best = slot;
+			mode = m_prefixModes[i];
+		}
+	}
+	if (best >= 7)
+		return 0;
+	const ircv3::ServerSyntax& IrcServerSyntax();
+	if (const char symbol = IrcServerSyntax().symbol(mode))
+		return symbol;
+	return kSymbols[best];
+}
+
 int CUserInfo::StatusImage() const
 {
 	const int slot = StatusOrder();

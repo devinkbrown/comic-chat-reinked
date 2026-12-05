@@ -114,39 +114,18 @@ void AddToStatus(CIrcPrint &ircPrint, const char *szLine, CDWordArray *prgdwForm
 			break;
 		}
 
-		CHARFORMAT cf;
-		ZeroMemory(&cf, sizeof(cf));
-		cf.cbSize = sizeof(cf);
-		cf.crTextColor = ircPrint.m_crTextColor;
-		cf.dwMask = CFM_COLOR;
-
 		int cbLen;
-		char *szEnd = (char *)strchr(szLine, '\r');
+		const char *szEnd = strchr(szLine, '\r');
 		if (szEnd)
 			cbLen = szEnd - szLine;
 		else
 			cbLen = strlen(szLine);
-		CString strPretty(szLine, cbLen);
-		if (sbNewLine)
-		{
-			strPretty = "\n" + strPretty;
-			cbLen++;
-			if (prgdwFormatting)
-				PushFormattingOffsets(prgdwFormatting, 1);
-		}
+		const BOOL bGap = sbNewLine;
 		sbNewLine = ircPrint.m_bNewLine;
-		pStatus->m_textCore.iDisplayInfo(NULL,
-										 0,
-										 "",
-										 0,
-										 strPretty,
-										 cbLen,
-										 mtGetInfo,
-										 msParticipant,
-										 &cf,
-										 -1,
-										 prgdwFormatting ? prgdwFormatting->GetData() : NULL,
-										 prgdwFormatting ? prgdwFormatting->GetSize() : 0);
+		pStatus->m_transcript.Status(szLine, cbLen,
+									 prgdwFormatting ? prgdwFormatting->GetData() : NULL,
+									 prgdwFormatting ? (int) prgdwFormatting->GetSize() : 0,
+									 ircPrint.m_tone, bGap != FALSE);
 		pStatus->GetDocument()->RegisterNewContent();
 	}
 }

@@ -1173,7 +1173,7 @@ BOOL bReportRuleFailure(CCRuleSet* pRuleSet, CCRule* pRule, UINT uErrorCode)
 	strRuleDisplay.Format(IDS_ERR_RULEDISPLAY, pRule->StrGetEventDisplay(), pRule->StrGetActionDisplay(), pRuleSet->GetName());
 	strReport.Format(uIDS, strRuleDisplay);
 
-	ircPrint.SetFormat(PT_NOTINIT, NULL, RGB(255,0,0), 0, TRUE);
+	ircPrint.SetFormat(PT_NOTINIT, NULL, ui::Tone::Error, 0, TRUE);
 
 	AddToStatus(ircPrint, strReport);
 	

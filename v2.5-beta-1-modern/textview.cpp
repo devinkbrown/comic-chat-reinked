@@ -17,6 +17,7 @@
 #include "memblst.h"
 #include "format.h"
 #include "protsupp.h"
+const char *GetMyScreenName();
 
 #define IDC_RICHEDIT	501
 #define TIMEDATESEP		"   "
@@ -228,6 +229,8 @@ int CTextView::OnCreate(LPCREATESTRUCT lpCreateStruct)
 	VERIFY(SUCCEEDED(m_textCore.AttachTextViewHWnd(m_pRichEdit->m_hWnd, AfxGetInstanceHandle()))); // attach to hwnd to text core handler
 	VERIFY(m_textCore.bSetTextViewBufferMaxSize(256000)); // FMs want a large limit
 	InitializeTextCore(&m_textCore, FALSE, TRUE);
+	m_transcript.Attach(m_pRichEdit->m_hWnd, 256000);
+	ApplyTranscriptFont();
 
 	return 0;
 }
@@ -286,182 +289,107 @@ END_MESSAGE_MAP()
 // CTextEdit message handlers
 
 
-void CTextView::TextLine(CUserInfo *puiSender, const char *szSenderNickname, const char *szReceiver, const char *szLine, USHORT uModes, BYTE bbCooked, 
+namespace {
+
+const char *TranscriptName(CUserInfo *pui, const char *szNick)
+{
+	return pui ? (const char *) pui->GetScreenName() : szNick;
+}
+
+} // namespace
+
+void CTextView::ApplyTranscriptFont()
+{
+	m_transcript.SetBaseFont(theApp.m_bCfInitialized ? &theApp.m_cfArray[2] : NULL);
+}
+
+void CTextView::TextLine(CUserInfo *puiSender, const char *szSenderNickname, const char *szReceiver, const char *szLine, USHORT uModes, BYTE bbCooked,
 						 CDWordArray *prgdwFormatting, char cHighlightType)
 {
-	if ((uModes & BM_SAY) && !strcmp(szLine, "<Chr>")) 
+	if ((uModes & BM_SAY) && !strcmp(szLine, "<Chr>"))
 		return;   // don't draw change pose lines
 
-	const char*		szFrom = szSenderNickname ? szSenderNickname : "";
-	CString			strTo;
-	MEMBER_STATUS	membStatus = msParticipant;
-	MSG_TYPE		mesgType = mtEndEnum;   // just so we can check if we changed it
-
-	if (puiSender)
-	{
-		szFrom = puiSender->GetScreenName();
-		if (puiSender && puiSender->IsOperator())
-			membStatus = msHost;
-		else
-			membStatus = msParticipant;
-	}
+	CTranscript::Line line;
+	CString strTo;
 	if (uModes == BM_SAY)
-		mesgType = mtNormal;
+		line.kind = CTranscript::Kind::Say;
 	else if (uModes == BM_THINK)
-		mesgType = mtThought;
+		line.kind = CTranscript::Kind::Think;
 	else if (uModes & BM_WHISPER)
 	{
-		mesgType = mtWhisper;
+		line.kind = CTranscript::Kind::Whisper;
 		GetAddressees(puiSender, ", ", strTo, FALSE);
 	}
 	else if (uModes & BM_EXCHAN)
 	{
 		ASSERT(szReceiver);
-		mesgType = mtExChan;
+		line.kind = CTranscript::Kind::Room;
 		strTo = szReceiver;
 	}
-
-	if (mesgType != mtEndEnum)
-	{
-		int cbLen = strlen(szLine);
-		m_textCore.iDisplayMsgHeader(cbLen,
-									 szFrom,
-									 0,
-									 strTo,
-									 0,
-									 mesgType,
-									 membStatus,
-									 NULL,
-									 2*cHighlightType);
-		if (uModes & BM_ACTION)
-			m_textCore.iDisplayAction(NULL,					/*szFrom, */
-									  0, 
-									  szLine,				/*szAction, */
-									  0, 
-									  membStatus,
-									  TRUE,					/* bShowURLs */
-									  DEFAULT_INDENT,		/* lIndent */
-									  NULL,					/* pCharFormat */
-									  2*cHighlightType+1,	/* iHighlightIndex */
-									  prgdwFormatting ? prgdwFormatting->GetData() : NULL,
-									  prgdwFormatting ? prgdwFormatting->GetSize() : 0);
-		else
-			m_textCore.iDisplayMsgText(szLine, 
-									   cbLen,
-									   mesgType,
-									   membStatus,
-									   TRUE,				/* bShowURLs */
-									   FALSE,				/* bInformFull */
-									   FALSE,				/* bAppend */
-									   DEFAULT_INDENT,		/* lIndent */
-									   NULL,				/* pCharFormat */
-									   2*cHighlightType+1,	/* iHighlightIndex */
-									   prgdwFormatting ? prgdwFormatting->GetData() : NULL,
-									   prgdwFormatting ? prgdwFormatting->GetSize() : 0);
-	} 
 	else if (uModes & BM_ACTION)
-	{
-		m_textCore.iDisplayAction(NULL,					/*szFrom, */
-								  0, 
-								  szLine,				/*szAction, */
-								  0, 
-								  membStatus,
-								  TRUE,					/* bShowURLs */
-								  0,					/* lIndent */
-								  NULL,					/* pCharFormat */
-								  2*cHighlightType+1,	/* iHighlightIndex */
-								  prgdwFormatting ? prgdwFormatting->GetData() : NULL,
-								  prgdwFormatting ? prgdwFormatting->GetSize() : 0);
-	} 
+		line.kind = CTranscript::Kind::Say;
 	else if (uModes & BM_NOFORMAT)
-		m_textCore.iDisplayMsgText(szLine, 
-								   0, 
-								   mtNormal, 
-								   msParticipant,
-								   TRUE,				/* bShowURLs */
-								   FALSE,				/* bInformFull */
-								   FALSE,				/* bAppend */
-								   DEFAULT_INDENT,
-								   NULL,				/* pCharFormat */
-								   2*cHighlightType+1,	/* iHighlightIndex */
-								   prgdwFormatting ? prgdwFormatting->GetData() : NULL,
-								   prgdwFormatting ? prgdwFormatting->GetSize() : 0);
+		line.kind = CTranscript::Kind::Plain;
+	else
+		return;
+
+	const char *szMe = GetMyScreenName();
+	line.action = (uModes & BM_ACTION) != 0;
+	if (line.kind != CTranscript::Kind::Plain)
+		line.nick = TranscriptName(puiSender, szSenderNickname);
+	if (puiSender)
+		line.rank = puiSender->RankSymbol();
+	line.self = puiSender ? puiSender->IsSelf() : (line.nick && szMe && !strcmp(line.nick, szMe));
+	line.me = szMe;
+	line.to = strTo.IsEmpty() ? NULL : (const char *) strTo;
+	line.text = szLine;
+	line.format = prgdwFormatting ? prgdwFormatting->GetData() : NULL;
+	line.formats = prgdwFormatting ? (int) prgdwFormatting->GetSize() : 0;
+	line.highlight = cHighlightType >= 0;
+	m_transcript.Message(line);
 }
 
 
 void CTextView::DisplayPart(const char *szNick, char cHighlightType)
 {
-	CUserInfo*		pui = LookupPui(szNick);
-	MEMBER_STATUS	membStatus = msParticipant;
-
-	if (pui && pui->IsOperator())
-		membStatus = msHost;
-	if (pui)
-		szNick = pui->GetQualifiedName();
-	m_textCore.iDisplayMemberStatus(szNick, 0, mtLeave, membStatus, NULL, 2*cHighlightType+1);
+	CUserInfo *pui = LookupPui(szNick);
+	m_transcript.Event(CTranscript::EventKind::Part, TranscriptName(pui, szNick), pui ? pui->RankSymbol() : 0, NULL);
 }
 
 
 void CTextView::DisplayJoin(const char *szNick, char cHighlightType)
 {
-	CUserInfo*		pui = LookupPui(szNick);
-	MEMBER_STATUS	membStatus = msParticipant;
-
-	if (pui)
-	{
-		if (pui->IsOperator())
-			membStatus = msHost;
-		szNick = pui->GetQualifiedName();
-	}
-	m_textCore.iDisplayMemberStatus(szNick, 0, mtJoin, membStatus, NULL, 2*cHighlightType+1);
+	CUserInfo *pui = LookupPui(szNick);
+	m_transcript.Event(CTranscript::EventKind::Join, TranscriptName(pui, szNick), pui ? pui->RankSymbol() : 0, NULL);
 }
 
 
 void CTextView::DisplayNickChange(CUserInfo *pui, const char *szOldNick)
 {
-	MEMBER_STATUS membStatus = msParticipant;
-	if (pui)
-	{
-		if (pui->IsOperator())
-			membStatus = msHost;
-		const char *DecodeNickForScreen(const char *);
-		m_textCore.iDisplayInfo(DecodeNickForScreen(szOldNick), 0, UnConst(pui->GetScreenName()), 0,
-								NULL, 0, mtAliasChange, membStatus);
-	}
+	if (!pui)
+		return;
+	const char *DecodeNickForScreen(const char *);
+	CString strOld(DecodeNickForScreen(szOldNick));
+	m_transcript.Event(CTranscript::EventKind::Nick, strOld, pui->RankSymbol(), pui->GetScreenName());
 }
 
 
 void CTextView::ShowInfo(CUserInfo *pui, const char *szInfo)
 {
-	MEMBER_STATUS membStatus = msParticipant;
-
-	if (pui && pui->IsOperator())
-		membStatus = msHost;
-	else
-		membStatus = msParticipant;
-
-	// szInfo is a control full string
-	CDWordArray* prgdwFormatting = new CDWordArray;
-
-	char* szControlFull = strdup(szInfo);
-
+	// szInfo carries IRC formatting codes
+	CDWordArray *prgdwFormatting = new CDWordArray;
+	char *szControlFull = strdup(szInfo);
 	if (!prgdwFormatting || !szControlFull)
+	{
+		free(szControlFull);
+		delete prgdwFormatting;
 		return;
+	}
 
-	char* szControlLess = SzControlLess(szControlFull, prgdwFormatting);
-
-	m_textCore.iDisplayInfo(NULL,
-							0,
-							"",
-							0,
-							szControlLess,
-							0,
-							mtGetInfo,
-							membStatus,
-							NULL,
-							-1,
-							prgdwFormatting->GetData(),
-							prgdwFormatting->GetSize());
+	char *szControlLess = SzControlLess(szControlFull, prgdwFormatting);
+	m_transcript.Event(CTranscript::EventKind::Info, pui ? (const char *) pui->GetScreenName() : NULL,
+					   pui ? pui->RankSymbol() : 0, szControlLess,
+					   prgdwFormatting->GetData(), (int) prgdwFormatting->GetSize());
 
 	free(szControlFull);
 	FreeAndNullFormatting(&prgdwFormatting);
@@ -507,7 +435,7 @@ void CTextView::OnActivateView(BOOL bActivate, CView* pActivateView, CView* pDea
 }
 
 void CTextView::ClearTextView() {
-	m_textCore.dwClearTextViewBuffer(0);
+	m_transcript.Clear();
 }
 
 
@@ -926,8 +854,10 @@ void InitializeTextCores(BOOL bResetOld, BOOL bResetSay)
 		CChatDoc *doc = (CChatDoc *) g_docs.GetNext(pos);
 		if (!doc->m_bComicView && !doc->m_bStatusView) {  // skip status views for now
 			CTextView *tv = (CTextView *) doc->m_view;
-			if (tv) 
+			if (tv) {
 				InitializeTextCore(&tv->m_textCore, bResetOld, bResetSay);
+				tv->ApplyTranscriptFont();
+			}
 		}
 	}
 }

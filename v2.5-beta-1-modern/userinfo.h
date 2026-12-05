@@ -162,6 +162,8 @@ public:
 	void SetPrefixMode(char mode, BOOL held);
 	// 0 for the highest rank (network operator) to 6 for voice, 7 for none.
 	int StatusOrder() const;
+	// The symbol for the highest member status held, such as '@', or 0.
+	char RankSymbol() const;
 	// Index of the rank's icon in the member status images, -1 for none.
 	int StatusImage() const;
 	// CPtrArray		m_talkTos;	// REGISB 11/13/97 using m_udi.m_talkTos instead

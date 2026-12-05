@@ -3,6 +3,7 @@
 //
 
 #include "stdafx.h"
+#include "uitheme.h"
 #include "chat.h"
 #include "bbox.h"
 #include "pe.h"
@@ -246,13 +247,13 @@ void CBodyCam::DrawBullsEye(CDC *dc, RECT &rect) {
 	if (m_bullDisabled) return;
 
 	// The registered face art shares the warm paper color of this control.
-    dc->FillSolidRect(rect.left, rect.bottom - m_bullSide, width, m_bullSide, RGB(241,237,224));
-    dc->FillSolidRect(rect.left, rect.bottom - m_bullSide, width, 1, RGB(176,168,144));
+    dc->FillSolidRect(rect.left, rect.bottom - m_bullSide, width, m_bullSide, ui::Face());
+    dc->FillSolidRect(rect.left, rect.bottom - m_bullSide, width, 1, ui::Shadow());
 
 	CRect circRect(m_bullsEye.x - m_bullRadius, m_bullsEye.y - m_bullRadius,
 				   m_bullsEye.x + m_bullRadius, m_bullsEye.y + m_bullRadius);
-	CPen ring(PS_SOLID, DpiScale(2), RGB(110, 101, 80));
-    CBrush paper(RGB(255, 253, 244));
+	CPen ring(PS_SOLID, DpiScale(2), ui::Mix(ui::Face(), ui::FaceText(), 55));
+    CBrush paper(ui::Window());
     CPen* oldPen = dc->SelectObject(&ring);
     CBrush* oldBrush = dc->SelectObject(&paper);
     dc->Ellipse(circRect);

@@ -29,6 +29,7 @@
 #include "TVRes.h"
 #include "limits.h"
 #include "format.h"
+#include "uitheme.h"
 #include <winnls.h>
 
 // for ASSERT and FAIL
@@ -1260,7 +1261,7 @@ INT TEXTVIEWCLASSNAME::iDisplayMsgText(LPCTSTR szText, DWORD dwTextLen,
 			memset(&cfStamp, 0, sizeof(cfStamp));
 			cfStamp.cbSize = sizeof(cfStamp);
 			cfStamp.dwMask = CFM_COLOR | CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_LINK;
-			cfStamp.crTextColor = RGB(128, 128, 128);
+			cfStamp.crTextColor = ui::ToneColor(ui::Tone::Muted);
 			::SendMessage(m_hwnd, EM_SETCHARFORMAT, (WPARAM) SCF_SELECTION, (LPARAM) &m_cfFont);
 			::SendMessage(m_hwnd, EM_SETCHARFORMAT, (WPARAM) SCF_SELECTION, (LPARAM) &cfStamp);
 			::SendMessage(m_hwnd, EM_REPLACESEL, 0L, (LPARAM) szStamp);
@@ -2100,6 +2101,11 @@ BOOL TEXTVIEWCLASSNAME::bSetDefaultMsgTypeProperties()
 	for (mt = 0; mt < (mtEndEnum-mtBeginInfo); mt++)
 		m_pMsgTypePropInfo[mt] = NULL;
 
+	// The defaults follow the system colours.
+	gDefHeadFormat.crTextColor = ui::ToneColor(ui::Tone::Accent);
+	gDefInfoFormat.crTextColor = ui::ToneColor(ui::Tone::Notice);
+	gDefURLFormat.crTextColor = ui::ToneColor(ui::Tone::Link);
+
 	m_URLMsgTypeProp.CharFormat  = gDefURLFormat;
 	m_HeadMsgTypeProp.CharFormat = gDefHeadFormat;
 	m_TextMsgTypeProp.CharFormat = gDefTextFormat;
@@ -2119,35 +2125,35 @@ BOOL TEXTVIEWCLASSNAME::bSetDefaultMsgTypeProperties()
 		// All Actions
 		CharFormatTemp.dwMask		|= CFM_BOLD;
 		CharFormatTemp.dwEffects	|= CFE_BOLD;
-		CharFormatTemp.crTextColor	= RGB(0,128,0);
+		CharFormatTemp.crTextColor	= ui::ToneColor(ui::Tone::Success);
 		bSetMessageFormat(&CharFormatTemp, mtJoin, (MEMBER_STATUS) ms);
-		CharFormatTemp.crTextColor	= RGB(255,0,0);
+		CharFormatTemp.crTextColor	= ui::ToneColor(ui::Tone::Muted);
 		bSetMessageFormat(&CharFormatTemp, mtLeave, (MEMBER_STATUS) ms);
 		CharFormatTemp.dwMask		&= ~CFM_BOLD;
 		CharFormatTemp.dwEffects	&= ~CFE_BOLD;
 
-		CharFormatTemp.crTextColor	= RGB(255,0,255);
+		CharFormatTemp.crTextColor	= ui::ToneColor(ui::Tone::Warning);
 		bSetMessageFormat(&CharFormatTemp, mtBroadcast, (MEMBER_STATUS) ms);
 		
-		CharFormatTemp.crTextColor	= RGB(0,0,128);
+		CharFormatTemp.crTextColor	= ui::ToneColor(ui::Tone::Info);
 		bSetMessageFormat(&CharFormatTemp, mtThought, (MEMBER_STATUS) ms, TRUE);
 
 		CharFormatTemp.dwMask		|= CFM_ITALIC;
 		CharFormatTemp.dwEffects	|= CFE_ITALIC;
-		CharFormatTemp.crTextColor	= RGB(128,0,128);
+		CharFormatTemp.crTextColor	= ui::ToneColor(ui::Tone::Accent);
 		bSetMessageFormat(&CharFormatTemp, mtAction, (MEMBER_STATUS) ms);
 		CharFormatTemp.dwMask		&= ~CFM_ITALIC;
 		CharFormatTemp.dwEffects	&= ~CFE_ITALIC;
 
 		CharFormatTemp.dwMask		|= CFM_UNDERLINE;
 		CharFormatTemp.dwEffects	|= CFE_UNDERLINE;
-		CharFormatTemp.crTextColor = RGB(128,0,0);
+		CharFormatTemp.crTextColor = ui::ToneColor(ui::Tone::Notice);
 		bSetMessageFormat(&CharFormatTemp, mtWhisper, (MEMBER_STATUS) ms, TRUE);
 		CharFormatTemp.dwMask		&= ~CFM_UNDERLINE;
 		CharFormatTemp.dwEffects	&= ~CFE_UNDERLINE;
 
 		// Regular Messages, Header & Text
-		CharFormatTemp.crTextColor = RGB(128,128,128);
+		CharFormatTemp.crTextColor = ui::ToneColor(ui::Tone::Muted);
 		bSetMessageFormat(&CharFormatTemp, mtPrivate, (MEMBER_STATUS) ms, TRUE);	// Header
 		bSetMessageFormat(&CharFormatTemp, mtExChan, (MEMBER_STATUS) ms, TRUE);		// Header
 	}
@@ -2170,10 +2176,13 @@ BOOL TEXTVIEWCLASSNAME::bSetDefaultMsgTypeProperties()
 
 BOOL TEXTVIEWCLASSNAME::bSetDefaultHighlightFormats()
 {
+	// Header and text of each highlight, in colours that follow the system.
+	const ui::Tone tones[] = { ui::Tone::Muted, ui::Tone::Warning, ui::Tone::Info, ui::Tone::Accent };
 	for (short n = 0; n < g_nHighlightedFormats; n++)
 	{
 		m_rgpcfHighlights[n] = NULL;
 		m_rgcfDefHighlights[n] = gDefHighLightedFormats[n];
+		m_rgcfDefHighlights[n].crTextColor = ui::ToneColor(tones[(n / 2) % 4]);
 	}
 	return TRUE;
 }

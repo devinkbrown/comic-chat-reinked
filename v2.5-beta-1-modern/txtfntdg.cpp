@@ -2,6 +2,7 @@
 //
 
 #include "stdafx.h"
+#include "uitheme.h"
 #include "chat.h"
 #include "textcore.h"
 #include "txtfntdg.h"
@@ -316,7 +317,7 @@ void CMyFontDialog::OnFontChange()
 	DWORD mask = GetCharFormatMask();
 
 	// now get color by looking at the color combo index
-	COLORREF selClr = RGB(0, 0, 0);
+	COLORREF selClr = ui::WindowText();
 	CComboBox *clrCombo = (CComboBox *) GetDlgItem(cmb4);
 	if (clrCombo) {
 		int clrIndex = clrCombo->GetCurSel();

@@ -21,6 +21,7 @@
 //
 //--------------------------------------------------------------------------------------------
 #include "icpch.h"
+#include "uitheme.h"
 #include "icwprop.h"
 #include "icmain.h"
 
@@ -482,7 +483,7 @@ CUIRichEdit::CUIRichEdit(int idName)
 	// URLS
 	//
 	m_pszURLPrefixs	= (LPTSTR) SZURLPREFIXS;
-	m_crLink		= RGB(0,0,255); // BLUE by default
+	m_crLink		= ui::ToneColor(ui::Tone::Link);
 	m_fFindURLS		= TRUE;
 	m_szBrowserPath[0] = '\0';
 	m_hCursor		= NULL;

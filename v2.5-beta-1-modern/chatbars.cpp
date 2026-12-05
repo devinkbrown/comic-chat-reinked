@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "uitheme.h"
 #include "resource.h"
 #include "uiartids.h"
 #include "chat.h"
@@ -130,9 +131,11 @@ void PaintToolbarButton(CToolBar& toolbar, NMHDR* header, LRESULT* result)
     // when the pointer is over one, a stronger one when it is checked.
     const COLORREF paper = ToolbarPaper();
     COLORREF background = paper, outline = paper;
-    if (hot) { background = RGB(229, 241, 251); outline = RGB(204, 228, 247); }
-    if (checked) { background = RGB(204, 228, 247); outline = RGB(153, 201, 239); }
-    if (hot && checked) outline = RGB(0, 120, 215);
+    // Hover and pressed states are tints of the system selection colour.
+    const COLORREF accent = ui::Highlight();
+    if (hot) { background = ui::Mix(ui::Face(), accent, 14); outline = ui::Mix(ui::Face(), accent, 32); }
+    if (checked) { background = ui::Mix(ui::Face(), accent, 26); outline = ui::Mix(ui::Face(), accent, 55); }
+    if (hot && checked) outline = accent;
     CPen pen(PS_SOLID, 1, outline);
     CBrush brush(background);
     CPen* oldPen = dc->SelectObject(&pen);
@@ -146,12 +149,12 @@ void PaintToolbarButton(CToolBar& toolbar, NMHDR* header, LRESULT* result)
     const int x = rect.left + (rect.Width() - cxArrow - width) / 2;
     const int y = rect.top + (rect.Height() - height) / 2;
     ::ImageList_DrawEx(images->GetSafeHandle(), button.iBitmap, item.hdc, x, y,
-        width, height, CLR_NONE, RGB(150, 148, 137), enabled ? ILD_TRANSPARENT : ILD_BLEND50);
+        width, height, CLR_NONE, ui::Face(), enabled ? ILD_TRANSPARENT : ILD_BLEND50);
     if (dropdown) {
         const int ax = rect.right - cxArrow / 2 - 1;
         const int ay = rect.CenterPoint().y;
         for (int row = 0; row < 3; ++row)
-            dc->FillSolidRect(ax-2+row, ay-1+row, 5-row*2, 1, RGB(68,66,54));
+            dc->FillSolidRect(ax-2+row, ay-1+row, 5-row*2, 1, ui::FaceText());
     }
     if (item.uItemState & CDIS_FOCUS) {
         rect.DeflateRect(2,2);

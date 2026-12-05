@@ -58,6 +58,12 @@ public:
     // 0 not a member status.
     int rank(char mode) const;
     bool is_prefix_mode(char mode) const;
+    // The member-status symbol shown for a prefix mode, or 0.
+    char symbol(char mode) const
+    {
+        const auto at = prefix_modes_.find(mode);
+        return at == std::string::npos || at >= prefix_symbols_.size() ? 0 : prefix_symbols_[at];
+    }
     std::vector<ModeChange> parse(std::string_view flags, const std::vector<std::string>& arguments) const;
     // MODE lines for the changes, at most MODES changes and 510 bytes each.
     std::vector<std::string> format(std::string_view target, const std::vector<ModeChange>& changes) const;

@@ -2,6 +2,7 @@
 //
 
 #include "stdafx.h"
+#include "uitheme.h"
 #include <afxpriv.h>
 #include "chat.h"
 #include "uiartids.h"
@@ -903,8 +904,8 @@ CAboutDlg::CAboutDlg() : CDialog(CAboutDlg::IDD)
 {
 	//{{AFX_DATA_INIT(CAboutDlg)
 	//}}AFX_DATA_INIT
-	//Instantiate and initialize background brush to white.
-	m_pBkBrush=new CBrush(RGB(255,255,255));
+	// The dialog uses the window colours.
+	m_pBkBrush=new CBrush(ui::Window());
 }
 
 void CAboutDlg::DoDataExchange(CDataExchange* pDX)
@@ -1039,9 +1040,9 @@ BOOL CAboutDlg::OnInitDialog()
 	HKEY	hKey = NULL;
 	BOOL	bFoundName = FALSE;
 
-	// Set the background for the dialog to white to prevent flashing
+	// Set the background for the dialog to prevent flashing
 	dlgDC=GetDC();
-	dlgDC->SetBkColor(RGB(255,255,255));
+	dlgDC->SetBkColor(ui::Window());
 	ReleaseDC(dlgDC);
 
 	UpdateIllustration(ChatWindowDpi(GetSafeHwnd()));
@@ -1292,8 +1293,8 @@ HBRUSH CAboutDlg::OnCtlColor(CDC* pDC, CWnd* pWnd, UINT nCtlColor)
 	case CTLCOLOR_EDIT:
 	case CTLCOLOR_MSGBOX:
 	case CTLCOLOR_STATIC:
-		pDC->SetTextColor(RGB(0,0,0));
-		pDC->SetBkColor(RGB(255,255,255));
+		pDC->SetTextColor(ui::WindowText());
+		pDC->SetBkColor(ui::Window());
 		return (HBRUSH) (m_pBkBrush->GetSafeHandle());
 	default:
 		return CDialog::OnCtlColor(pDC, pWnd, nCtlColor);

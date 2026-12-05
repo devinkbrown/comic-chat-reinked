@@ -2,6 +2,7 @@
 //
 
 #include "stdafx.h"
+#include "uitheme.h"
 #include "chat.h"
 #include "DumbWnd.h"
 
@@ -39,7 +40,7 @@ void CDumbWnd::OnPaint()
 {
 	CPaintDC dc(this); // device context for painting
 	
-	dc.FillSolidRect(0, 0, 1000, 1000, RGB(255, 0, 0));
+	dc.FillSolidRect(0, 0, 1000, 1000, ui::Face());
 	
 	// Do not call CWnd::OnPaint() for painting messages
 }
