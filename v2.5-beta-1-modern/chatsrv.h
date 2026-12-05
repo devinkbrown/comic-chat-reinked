@@ -386,6 +386,7 @@ public:
 	enum { IDD = IDD_PASSWORD };
 	CString m_strPassword;
     UINT m_accountAuth = 0;
+    bool m_secondFactor = false;  // asks for a two-factor code instead
 	BOOL m_bRememberPassword;
 
 	virtual BOOL OnInitDialog();

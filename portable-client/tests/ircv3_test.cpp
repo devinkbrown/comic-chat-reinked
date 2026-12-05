@@ -150,6 +150,128 @@ int main() {
     caps.begin({});
     CHECK(receive(":s CAP * LS :sasl=PLAIN") == Lines{"CAP END"} && caps.auth() == Auth::off);
 
+    // Base64 as used on the SASL wire.
+    CHECK(ircv3::base64_encode("") == "" && ircv3::base64_encode("f") == "Zg==" &&
+          ircv3::base64_encode("fo") == "Zm8=" && ircv3::base64_encode("foo") == "Zm9v");
+    CHECK(ircv3::base64_decode("Zm9vYg==") == std::optional<std::string>("foob"));
+    for (const char* bad : {"Zm9", "Zm=v", "Z===", "Zm9v!A==", "=m9v", "Zh==", "Zm9="}) CHECK(!ircv3::base64_decode(bad));
+
+    // SCRAM-SHA-256: RFC 7677 section 3.
+    {
+        ircv3::Scram scram("SCRAM-SHA-256", "user", "pencil", "rOprNGfwEbeRWgbNEkqO");
+        CHECK(scram.client_first() == "n,,n=user,r=rOprNGfwEbeRWgbNEkqO");
+        const auto final = scram.respond("r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096");
+        CHECK(final == std::optional<std::string>("c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,"
+                                                  "p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ="));
+        CHECK(scram.verify("v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4="));
+        CHECK(!scram.verify("v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G5="));
+        CHECK(!scram.verify("e=invalid-proof"));
+        CHECK(!scram.respond("r=rOprNGfwEbeRWgbNEkqOx,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096"));  // only once
+    }
+    // SCRAM-SHA-512 with an escaped name and a UTF-8 password, checked against
+    // Python's hashlib and hmac.
+    {
+        ircv3::Scram scram("SCRAM-SHA-512", "al=ice,x", "p\xc3\xa4ss w\xc3\xb6rd", "0123456789abcdefABCD");
+        CHECK(scram.client_first() == "n,,n=al=3Dice=2Cx,r=0123456789abcdefABCD");
+        CHECK(scram.respond("r=0123456789abcdefABCDserverNONCE,s=c2FsdHlzYWx0eXNhbHQ=,i=4096") ==
+              std::optional<std::string>("c=biws,r=0123456789abcdefABCDserverNONCE,p=+piktwpSr9gYp/h9MIwt6cWYKYEIXVmuhPMteeuWArzCSv3PZoy0ti6rQC8a13yKvFFEDUkpuXpe1SdVvzBnMg=="));
+        CHECK(scram.verify("v=elia3j7Rh6C+zW1c+7FUm/ue9HHkiHEVWkYo0vBzl8RykwSqYsz+hUO3Xqc5UO04fsVPBPoTy8eS/PDwMgeG2g=="));
+    }
+    // A hostile or broken server cannot steer the exchange.
+    for (const char* reply : {"r=0123456789abcdefABCD,s=c2FsdA==,i=4096",          // nonce not extended
+                              "r=XXXX456789abcdefABCDmore,s=c2FsdA==,i=4096",      // nonce replaced
+                              "r=0123456789abcdefABCDmore,s=c2FsdA==,i=1000",      // cheap iterations
+                              "r=0123456789abcdefABCDmore,s=c2FsdA==,i=99999999",  // excessive iterations
+                              "m=ext,r=0123456789abcdefABCDmore,s=c2FsdA==,i=4096",// mandatory extension
+                              "r=0123456789abcdefABCDmore,s=!!,i=4096", "garbage"}) {
+        ircv3::Scram scram("SCRAM-SHA-256", "user", "pencil", "0123456789abcdefABCD");
+        CHECK(!scram.respond(reply));
+    }
+    bool weak_nonce = false;
+    try { ircv3::Scram("SCRAM-SHA-256", "u", "p", "short"); } catch (const std::invalid_argument&) { weak_nonce = true; }
+    CHECK(weak_nonce);
+
+    // A full SCRAM exchange through capability negotiation, chunked challenges,
+    // and the 907 Onyx sends after the final acknowledgement.
+    caps.begin({}, "SCRAM-SHA-512,SCRAM-SHA-256,PLAIN");
+    CHECK(receive(":s CAP * LS :sasl=PLAIN,SCRAM-SHA-256") == Lines{"CAP REQ :sasl"});
+    CHECK(receive(":s CAP * ACK :sasl") == Lines{"AUTHENTICATE SCRAM-SHA-256"} && caps.mechanism() == "SCRAM-SHA-256");
+    CHECK(receive("AUTHENTICATE +").empty() && caps.auth() == Auth::payload && caps.server_data() == std::optional<std::string>(""));
+    caps.payload_sent();
+    const std::string challenge = ircv3::base64_encode("r=nonce" + std::string(400, 'n') + ",s=c2FsdA==,i=4096");
+    CHECK(challenge.size() > 400);
+    CHECK(receive("AUTHENTICATE " + challenge.substr(0, 400)).empty() && caps.auth() == Auth::result);
+    CHECK(receive("AUTHENTICATE " + challenge.substr(400)).empty() && caps.auth() == Auth::payload);
+    CHECK(caps.server_data() == ircv3::base64_decode(challenge));
+    caps.payload_sent();
+    CHECK(receive("AUTHENTICATE " + ircv3::base64_encode("v=c2lnbmF0dXJl")).empty() && caps.auth() == Auth::payload);
+    caps.payload_sent(true);
+    CHECK(receive(":s 900 me me!u@h alice :Logged in").empty());
+    CHECK(receive(":s 903 me :authenticated") == Lines{"CAP END"} && caps.auth() == Auth::authenticated);
+    CHECK(caps.absorbs(*ircv3::parse(":s 907 me :already")) && !caps.absorbs(*ircv3::parse(":s 907 me :again")));
+
+    // SCRAM is refused (for example, no SCRAM verifier yet): fall back to PLAIN.
+    caps.begin({}, "SCRAM-SHA-256,PLAIN");
+    receive(":s CAP * LS :sasl=SCRAM-SHA-256,PLAIN");
+    receive(":s CAP * ACK :sasl");
+    CHECK(receive("AUTHENTICATE +").empty());
+    caps.payload_sent();
+    CHECK(receive(":s 904 me :SASL authentication failed") == Lines{"AUTHENTICATE PLAIN"});
+    CHECK(caps.auth() == Auth::challenge && caps.mechanism() == "PLAIN");
+    CHECK(receive("AUTHENTICATE +").empty() && caps.auth() == Auth::payload);
+    caps.payload_sent();
+    CHECK(receive(":s 904 me :SASL authentication failed").empty() && caps.auth() == Auth::failed);
+    // Only offered mechanisms are tried, in preference order.
+    caps.begin({}, "SCRAM-SHA-512,SCRAM-SHA-256,PLAIN");
+    receive(":s CAP * LS :sasl=PLAIN");
+    CHECK(receive(":s CAP * ACK :sasl") == Lines{"AUTHENTICATE PLAIN"});
+    caps.begin({}, "SCRAM-SHA-256");
+    CHECK(receive(":s CAP * LS :sasl=PLAIN").empty() && caps.auth() == Auth::failed);
+    // Challenges are refused outside SCRAM, and empty or oversized ones fail.
+    caps.begin({}, "PLAIN");
+    receive(":s CAP * LS :sasl=PLAIN");
+    receive(":s CAP * ACK :sasl");
+    receive("AUTHENTICATE +");
+    caps.payload_sent();
+    CHECK(receive("AUTHENTICATE Zm9v").empty() && caps.auth() == Auth::failed);
+    caps.begin({}, "SCRAM-SHA-256");
+    receive(":s CAP * LS :sasl=SCRAM-SHA-256");
+    receive(":s CAP * ACK :sasl");
+    receive("AUTHENTICATE +");
+    caps.payload_sent();
+    CHECK(receive("AUTHENTICATE +").empty() && caps.auth() == Auth::failed);
+
+    // Onyx two-factor accounts: the password is accepted, registration goes
+    // on, and the code is proven with IDENTIFY afterwards.
+    for (const auto* mechanism : {"PLAIN", "SCRAM-SHA-256,PLAIN"}) {
+        caps.begin({}, mechanism);
+        CHECK(receive(":s CAP * LS :sasl=SCRAM-SHA-256,PLAIN onyx/2fa=IDENTIFY") == Lines{"CAP REQ :sasl"});
+        receive(":s CAP * ACK :sasl");
+        receive("AUTHENTICATE +");
+        caps.payload_sent();
+        CHECK(receive(":s 904 me :Two-factor authentication required: log in with IDENTIFY <account> <password> <code>") ==
+              Lines{"CAP END"});
+        CHECK(caps.auth() == Auth::second_factor);
+        CHECK(receive(":s 001 me :Welcome").empty() && caps.auth() == Auth::second_factor);
+        CHECK(caps.request_group_features().empty());
+        caps.second_factor_passed();
+        CHECK(caps.auth() == Auth::authenticated);
+    }
+    // The same text from a server without onyx/2fa is an ordinary failure.
+    caps.begin({}, "PLAIN");
+    receive(":s CAP * LS :sasl=PLAIN");
+    receive(":s CAP * ACK :sasl");
+    receive("AUTHENTICATE +");
+    caps.payload_sent();
+    CHECK(receive(":s 904 me :Two-factor authentication required").empty() && caps.auth() == Auth::failed);
+    caps.begin({}, "PLAIN");
+    receive(":s CAP * LS :sasl=PLAIN onyx/2fa=IDENTIFY");
+    receive(":s CAP * ACK :sasl");
+    receive("AUTHENTICATE +");
+    caps.payload_sent();
+    receive(":s 904 me :Two-factor authentication required");
+    CHECK(receive(":s 901 me me!u@h :Logged out").empty() && caps.auth() == Auth::failed);
+
     const std::string header = "@x=" + std::string(8187, 'a') + " ";
     const std::string payload = "NOTICE n :" + std::string(500, 'z') + "\r\n";
     CHECK(header.size() == 8191 && payload.size() == 512);

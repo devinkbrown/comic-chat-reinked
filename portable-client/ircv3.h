@@ -34,12 +34,42 @@ private:
     bool failed_ = false;
 };
 
+// Standard base64 (RFC 4648) with padding, as SASL uses on the wire.
+std::string base64_encode(std::string_view data);
+std::optional<std::string> base64_decode(std::string_view text);
+
+// SCRAM-SHA-256 / SCRAM-SHA-512 client (RFC 5802, RFC 7677) without channel
+// binding. Messages are raw, not base64. The password is wiped after use.
+class Scram {
+public:
+    static bool supported(std::string_view mechanism);
+    // client_nonce: at least 16 printable characters from a secure random source.
+    Scram(std::string_view mechanism, std::string_view user, std::string_view password, std::string_view client_nonce);
+    ~Scram();
+    Scram(const Scram&) = delete;
+    Scram& operator=(const Scram&) = delete;
+    std::string client_first() const;
+    // The client-final message, or nothing when the server's reply is malformed,
+    // does not extend the client nonce, or uses an unsafe iteration count.
+    std::optional<std::string> respond(std::string_view server_first);
+    // True when the server proved it knows the password verifier.
+    bool verify(std::string_view server_final) const;
+
+private:
+    bool sha512_ = false, answered_ = false;
+    std::string password_, nonce_, bare_, server_signature_;
+};
+
 // begin() starts negotiation for a new connection and returns its first command.
 // receive() returns complete outbound commands without CRLF. Without begin(),
 // the object remains a passive tracker for callers that drive negotiation.
 class Capabilities {
 public:
-    enum class Auth { off, negotiating, challenge, payload, result, authenticated, failed };
+    // second_factor: the server accepted the password but requires a 2FA code
+    // through IDENTIFY after registration (Onyx `onyx/2fa=IDENTIFY`).
+    enum class Auth { off, negotiating, challenge, payload, result, second_factor, authenticated, failed };
+    // mechanism may be a comma-separated preference list. The first one the
+    // server offers is used; after a 904 the next offered one is tried.
     std::string begin(std::set<std::string> implemented, std::string mechanism = {});
     std::vector<std::string> receive(const Message& message);
     std::vector<std::string> requestable(const std::set<std::string>& implemented) const;
@@ -47,7 +77,19 @@ public:
     std::vector<std::string> request_group_features();
     bool listing_complete() const { return listing_complete_; }
     Auth auth() const { return auth_; }
-    void payload_sent() { if (auth_ == Auth::payload) auth_ = Auth::result; }
+    // The mechanism in use; changes when a 904 makes the exchange fall back.
+    const std::string& mechanism() const { return mechanism_; }
+    // The complete decoded server challenge for the current payload step. Empty
+    // for the first step of every mechanism. Nothing if the data is not base64.
+    std::optional<std::string> server_data() const { return base64_decode(server_data_); }
+    // final_ack: this payload answered a SCRAM server-final message. Onyx has
+    // already finished SASL by then and replies 907, which absorbs() takes.
+    void payload_sent(bool final_ack = false) {
+        if (auth_ == Auth::payload) { auth_ = Auth::result; final_ack_ = final_ack; }
+    }
+    bool absorbs(const Message& message);
+    // The 2FA code was accepted, proved by the registration server.
+    void second_factor_passed() { if (auth_ == Auth::second_factor) auth_ = Auth::authenticated; }
     const std::map<std::string, std::string>& offered() const { return offered_; }
 
 private:
@@ -55,6 +97,13 @@ private:
     Phase phase_ = Phase::passive;
     Auth auth_ = Auth::off;
     std::string mechanism_;
+    std::vector<std::string> fallbacks_;
+    std::string server_data_, collecting_;
+    bool final_ack_ = false;
+    bool exchanging() const {
+        return auth_ == Auth::negotiating || auth_ == Auth::challenge || auth_ == Auth::payload || auth_ == Auth::result;
+    }
+    bool offers_mechanism(const std::string& name) const;
     std::set<std::string> implemented_;
     std::set<std::string> pending_;
     std::set<std::string> declined_;

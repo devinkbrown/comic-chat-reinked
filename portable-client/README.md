@@ -113,10 +113,18 @@ exported files retain their original contents.
 [IRCv3 capability negotiation](https://ircv3.net/specs/extensions/capability-negotiation) · [IRCv3 chat history](https://ircv3.net/specs/extensions/chathistory)
 
 The connection dialog defaults to guest access. For an account, choose
-**Account password (SASL PLAIN)** or **Onyx SASL session token** and enter
-the account name and its credential. Both choices require certificate-verified
-TLS. The client completes registration only after the server confirms the
-chosen mechanism succeeded. Credentials are held for the current login and
+**Account password (SASL SCRAM or PLAIN)** or **Onyx SASL session token** and
+enter the account name and its credential. Both choices require
+certificate-verified TLS. With a password the client prefers SCRAM-SHA-512, then
+SCRAM-SHA-256, so the password itself never crosses the connection, and it
+checks the server's signature before trusting the login. It falls back to PLAIN
+when the server offers no SCRAM or has no SCRAM verifier for the account (Onyx
+keeps those only in memory until the account next signs in). The client
+completes registration only after the server confirms the chosen mechanism
+succeeded. If an Onyx account has two-factor authentication, the client asks
+for the 6-digit code from your authenticator app, sends `IDENTIFY` with the
+password and code, and joins rooms only after the server confirms the
+identification. Credentials are held for the current login and
 are never saved in application settings. Onyx SASL session tokens authenticate
 an account. Restoring a channel attachment with `SESSION RESUME` is a separate
 server operation. [IRCv3 SASL](https://ircv3.net/specs/extensions/sasl-3.2) · [Onyx authentication mechanisms](https://github.com/devinkbrown/onyx-server/blob/9ce547ed1acb21ea820f71a07171020b3342fd81/docs/reference/commands/accounts-services.md)

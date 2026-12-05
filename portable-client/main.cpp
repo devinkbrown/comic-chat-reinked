@@ -84,6 +84,7 @@ static void eraseBytes(QByteArray &bytes) {
 #include <QActionGroup>
 #include <QStackedWidget>
 #include <QRegularExpression>
+#include <QRandomGenerator>
 #include <QStandardItemModel>
 #include <QDir>
 #include <QFile>
@@ -609,7 +610,7 @@ private:
         auto *onyx = new QCheckBox("Require Onyx room policy checks"); onyx->setObjectName("ircOnyx");
         auto *auth = new QComboBox; auth->setObjectName("ircAuth");
         auth->addItem("Guest", "");
-        auth->addItem("Account password (SASL PLAIN)", "PLAIN");
+        auth->addItem("Account password (SASL SCRAM or PLAIN)", "PLAIN");
         auth->addItem("Onyx SASL session token", "SESSION-TOKEN");
         auth->addItem("Client certificate (SASL EXTERNAL)", "EXTERNAL");
         auto *certificate = new QLineEdit(clientCertificatePath); certificate->setObjectName("ircClientCertificate");
@@ -822,6 +823,24 @@ private:
         if (useTls) handshakeTimer.start(30000);
         if (!authMechanism.empty() && socket->state() != QAbstractSocket::UnconnectedState) authTimer.start(30000);
     }
+    // Binds account features and joins once the account is proven, either at
+    // registration or after the two-factor code.
+    bool finishRegistration(bool secondFactor) {
+        using Auth = ircv3::Capabilities::Auth;
+        if (secondFactor)
+            authenticatedDeviceReview = capabilities.auth()==Auth::authenticated && verifiedTls() &&
+                !registrationServer.empty() && registrationServer.find_first_of("!@ ")==std::string::npos;
+        if(protectedRoom && authenticatedDeviceReview)protectedRoom->bind({serverName.toUtf8(),connectionPort,QByteArray::fromStdString(registrationServer),authAccount},nickName.toUtf8());
+        QString status = "Registered on " + serverName + " as " + nickName;
+        if (capabilities.auth() == Auth::authenticated)
+            status += " (account " + QString::fromUtf8(authAccount) + (secondFactor ? ", two-factor)" : ")");
+        statusBar()->showMessage(status);
+        if (attachmentMode != AttachmentMode::none) {
+            if (!beginAttachment(welcomeMessage)) return false;
+        } else if (!pendingChannel.isEmpty()) sendRaw("JOIN " + pendingChannel);
+        updateComposerReadiness();
+        return true;
+    }
     bool canReviewDevices() const {
         return authenticatedDeviceReview && registered && verifiedTls() && roomPolicy.active() && !registrationServer.empty() &&
             capabilities.auth()==ircv3::Capabilities::Auth::authenticated && !authAccount.isEmpty();
@@ -833,7 +852,12 @@ private:
                                      "message-tags", "server-time"};
         if (verifiedTls() && !authMechanism.empty())
             wanted.insert({"account-tag", "draft/message-redaction", "draft/read-marker", "onyx/bouncer", "onyx/session-sync"});
-        sendRaw(QString::fromStdString(capabilities.begin(std::move(wanted), authMechanism)));
+        // Passwords try SCRAM first. PLAIN stays as the fallback because Onyx only
+        // holds a SCRAM verifier after the account has signed in since a restart.
+        const std::string mechanisms = authMechanism == "PLAIN" ? "SCRAM-SHA-512,SCRAM-SHA-256,PLAIN" : authMechanism;
+        scram.reset();
+        scramFinalAck = identifyPending = false;
+        sendRaw(QString::fromStdString(capabilities.begin(std::move(wanted), mechanisms)));
         sendRaw("NICK " + nickName);
         sendRaw("USER " + nickName + " 0 * :Comic Chat portable preview");
     }
@@ -844,16 +868,8 @@ private:
         if (socket) socket->abort();
         statusBar()->showMessage(reason);
     }
-    bool sendAuthPayload() {
-        if (!socket || !useTls || !secureReady) return false;
-        if (authMechanism == "EXTERNAL")  // the TLS client certificate is the credential
-            return armor && !armor->clientFingerprint().isEmpty() && sendRaw("AUTHENTICATE +");
-        if (unverifiedTls || authSecret.isEmpty()) return false;
-        QByteArray raw;
-        raw.reserve(authAccount.size() + authSecret.size() + 2);
-        if (authMechanism == "PLAIN") raw.append('\0');
-        raw.append(authAccount).append('\0').append(authSecret);
-        eraseBytes(authSecret);
+    // Sends one SASL response in 400-byte AUTHENTICATE chunks and wipes it.
+    bool sendAuthenticate(QByteArray& raw) {
         QByteArray encoded = raw.toBase64();
         eraseBytes(raw);
         bool ok = true;
@@ -868,6 +884,116 @@ private:
         if (ok && encoded.size() % 400 == 0) ok = sendRaw("AUTHENTICATE +");
         eraseBytes(encoded);
         return ok;
+    }
+    bool sendAuthPayload() {
+        if (!socket || !useTls || !secureReady) return false;
+        const std::string& mechanism = capabilities.mechanism();
+        if (mechanism == "EXTERNAL")  // the TLS client certificate is the credential
+            return armor && !armor->clientFingerprint().isEmpty() && sendRaw("AUTHENTICATE +");
+        if (unverifiedTls) return false;
+        if (ircv3::Scram::supported(mechanism)) {
+            const auto challenge = capabilities.server_data();
+            if (!challenge) return false;
+            QByteArray raw;
+            if (challenge->empty()) {
+                if (authSecret.isEmpty()) return false;
+                quint32 random[6];
+                QRandomGenerator::system()->fillRange(random);
+                const QByteArray nonce = QByteArray(reinterpret_cast<const char*>(random), sizeof random).toBase64();
+                try {
+                    scram = std::make_unique<ircv3::Scram>(mechanism, authAccount.toStdString(),
+                        std::string_view(authSecret.constData(), size_t(authSecret.size())), nonce.toStdString());
+                } catch (const std::invalid_argument&) { return false; }
+                scramAnswered = false;
+                raw = QByteArray::fromStdString(scram->client_first());
+            } else if (scram && !scramAnswered) {
+                auto reply = scram->respond(*challenge);
+                if (!reply) return false;
+                scramAnswered = true;
+                raw = QByteArray::fromStdString(*reply);
+            } else {
+                // The server must prove it holds this account's verifier.
+                const bool proven = scram && scram->verify(*challenge);
+                scram.reset();
+                if (!proven) return false;
+                scramFinalAck = true;
+                return sendRaw("AUTHENTICATE +");
+            }
+            return sendAuthenticate(raw);
+        }
+        if (authSecret.isEmpty()) return false;
+        QByteArray raw;
+        raw.reserve(authAccount.size() + authSecret.size() + 2);
+        if (mechanism == "PLAIN") raw.append('\0');
+        raw.append(authAccount).append('\0').append(authSecret);
+        return sendAuthenticate(raw);
+    }
+    // Onyx accounts with two-factor sign-in finish with IDENTIFY after
+    // registration. The prompt runs from the event loop, not inside a read.
+    void requestSecondFactor() {
+        const auto auth = capabilities.auth();
+        if (!socket || socket->state() != QAbstractSocket::ConnectedState || !registered ||
+            auth != ircv3::Capabilities::Auth::second_factor || identifyPending) return;
+        authTimer.stop();
+        if (authSecret.contains(' ')) {
+            failAuthentication(tr("Two-factor sign-in sends the password with IDENTIFY, which cannot carry spaces."));
+            return;
+        }
+        const QPointer<QTcpSocket> connection(socket);
+        bool ok = false;
+        QString code = QInputDialog::getText(this, tr("Two-factor sign-in"),
+            tr("Enter the code from your authenticator app for %1:").arg(QString::fromUtf8(authAccount)),
+            QLineEdit::Normal, {}, &ok).trimmed();
+        if (!connection || connection != socket || socket->state() != QAbstractSocket::ConnectedState ||
+            capabilities.auth() != ircv3::Capabilities::Auth::second_factor) return;
+        static const QRegularExpression digits(QStringLiteral("^[0-9]{6,8}$"));
+        if (!ok || !digits.match(code).hasMatch() || authSecret.isEmpty()) {
+            failAuthentication(tr("Two-factor sign-in was cancelled"));
+            return;
+        }
+        QByteArray frame("IDENTIFY ");
+        frame.append(authAccount).append(' ').append(authSecret).append(' ').append(code.toLatin1()).append("\r\n");
+        eraseBytes(authSecret);
+        const bool sent = writeIrc(frame);
+        eraseBytes(frame);
+        if (!sent) {
+            failAuthentication(tr("Could not send the two-factor code"));
+            return;
+        }
+        identifyPending = true;
+        authTimer.start(30000);
+        statusBar()->showMessage(tr("Checking the two-factor code…"));
+    }
+    // Only the registration server's own reply to IDENTIFY completes 2FA.
+    bool handleSecondFactor(const ircv3::Message& m) {
+        if (registrationServer.empty() || m.prefix != registrationServer ||
+            m.tags.contains("batch") || m.tags.contains("label")) return false;
+        const auto& p = m.parameters;
+        const bool toMe = !p.empty() && QString::fromStdString(p[0]).compare(nickName, Qt::CaseInsensitive) == 0;
+        if (m.command == "NOTICE" && toMe && p.size() == 2) {
+            constexpr std::string_view identified = "You are now identified as ";
+            if (p[1].starts_with(identified)) {
+                const auto account = QByteArray::fromStdString(p[1].substr(identified.size()));
+                if (account.compare(authAccount, Qt::CaseInsensitive) != 0) {
+                    failAuthentication(tr("The server signed in a different account"));
+                    return true;
+                }
+                identifyPending = false;
+                authTimer.stop();
+                capabilities.second_factor_passed();
+                finishRegistration(true);
+                return true;
+            }
+            if (p[1].starts_with("FAIL IDENTIFY ")) {
+                failAuthentication(tr("The two-factor code was not accepted"));
+                return true;
+            }
+        }
+        if ((m.command == "FAIL" && !p.empty() && p[0] == "IDENTIFY") || (m.command == "464" && toMe)) {
+            failAuthentication(tr("The two-factor code was not accepted"));
+            return true;
+        }
+        return false;
     }
     enum class AttachmentMode { none, remember, resume };
 
@@ -1285,6 +1411,11 @@ private:
             const auto parsed = ircv3::parse(line);
             if (!parsed) continue;
             const auto &message = *parsed;
+            if (capabilities.absorbs(message)) continue;
+            if (identifyPending && handleSecondFactor(message)) {
+                if (!socket || socket->state() == QAbstractSocket::UnconnectedState) return;
+                continue;
+            }
             observeRedactionLogin(message);
             if (message.command=="005" && (!registered || message.prefix!=registrationServer ||
                 message.tags.contains("batch") || message.tags.contains("label"))) continue;
@@ -1389,9 +1520,12 @@ private:
                     failAuthentication("Could not send account authentication over TLS");
                     return;
                 }
-                capabilities.payload_sent();
+                capabilities.payload_sent(std::exchange(scramFinalAck, false));
             }
-            if (capabilities.auth() == Auth::authenticated) authTimer.stop();
+            if (capabilities.auth() == Auth::authenticated && !identifyPending) {
+                authTimer.stop();
+                eraseBytes(authSecret);
+            }
             if (hadHistory && !historyAvailable()) {
                 history.cancel();
                 historyTimer.stop();
@@ -1418,6 +1552,7 @@ private:
                 registered = true;
                 if (change.kind == SessionKind::registered) nickName = QString::fromStdString(session.nick());
                 registrationServer = message.prefix;
+                welcomeMessage = message;
                 authenticatedDeviceReview = capabilities.auth()==Auth::authenticated && verifiedTls() &&
                     !registrationServer.empty() && registrationServer.find_first_of("!@ ")==std::string::npos;
                 if (authenticatedDeviceReview && confirmedRedactionLogin && registrationServer==redactionServer &&
@@ -1430,13 +1565,10 @@ private:
                         return redactionCache.contains(QByteArray::fromStdString(room),QByteArray::fromRawData(id.data(),qsizetype(id.size())));
                     });
                 }
-                if(protectedRoom && authenticatedDeviceReview)protectedRoom->bind({serverName.toUtf8(),connectionPort,QByteArray::fromStdString(registrationServer),authAccount},nickName.toUtf8());
-                QString status = "Registered on " + serverName + " as " + nickName;
-                if (capabilities.auth() == Auth::authenticated) status += " (account " + QString::fromUtf8(authAccount) + ")";
-                statusBar()->showMessage(status);
-                if (attachmentMode != AttachmentMode::none) {
-                    if (!beginAttachment(message)) return;
-                } else if (!pendingChannel.isEmpty()) sendRaw("JOIN " + pendingChannel);
+                if (capabilities.auth() == Auth::second_factor) {
+                    statusBar()->showMessage(tr("Registered on %1 as %2; waiting for the two-factor code").arg(serverName, nickName));
+                    QMetaObject::invokeMethod(this, [this] { requestSecondFactor(); }, Qt::QueuedConnection);
+                } else if (!finishRegistration(false)) return;
             } else if (command == "MARKREAD" && accountCapability("draft/read-marker") &&
                        (message.prefix.empty() || message.prefix == registrationServer) && message.parameters.size() == 2 &&
                        isPrivateTarget(message.parameters[0]) && parameter(1).startsWith("timestamp=")) {
@@ -1824,6 +1956,9 @@ private:
     QTimer handshakeTimer{this};
     std::string authMechanism;
     QByteArray authAccount, authSecret;
+    std::unique_ptr<ircv3::Scram> scram;
+    bool scramAnswered = false, scramFinalAck = false, identifyPending = false;
+    ircv3::Message welcomeMessage;
     QString serverName, nickName, pendingChannel, currentChannel;
     bool useTls = true, registered = false, joined = false;
 };

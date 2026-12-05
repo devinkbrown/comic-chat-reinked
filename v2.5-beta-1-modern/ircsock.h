@@ -3,7 +3,8 @@
 #include "classic_irc_transport.h"
 #include <memory>
 #include <string>
-namespace ircv3 {class ClassicRoomPolicies; class Capabilities; struct Message;}
+#include <vector>
+namespace ircv3 {class ClassicRoomPolicies; class Capabilities; class Scram; struct Message;}
 
 #include "UserInfo.H"
 #include "ChatProt.H"
@@ -447,6 +448,7 @@ public:
     bool MaySendTo(const char* channel);
     void ConfigureRoomPolicies(bool onyx);
     void AccountTimeout();
+    void PromptSecondFactor();
     const char* AuthenticatedAccount() const;
     bool CanReviewDevices() const;
     void ShowProtectedRoom(CWnd* owner, const char* room);
@@ -531,6 +533,13 @@ protected:
     std::string m_accountServer, m_confirmedAccount, m_accountNick;
     bool m_accountRegistered = false, m_accountFailed = false;
     ULONGLONG m_accountDeadline = 0;
+    // SCRAM state, and the Onyx two-factor sign-in that follows registration.
+    std::unique_ptr<ircv3::Scram> m_scram;
+    bool m_scramAnswered = false, m_scramFinalAck = false;
+    bool m_secondFactorPending = false, m_identifyPending = false, m_replayingWelcome = false;
+    std::string m_lastWelcome, m_heldWelcome;
+    bool HandleSecondFactor(const ircv3::Message& message);
+    bool QueueAuthenticate(std::vector<BYTE>& raw, bool valid);
     void BeginAccountLogin(const char* nick, const char* realName);
     bool HandleAccountMessage(const ircv3::Message& message);
     bool SendAccountProof();

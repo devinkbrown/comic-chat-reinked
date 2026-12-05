@@ -411,6 +411,10 @@ void CMainFrame::OnTimer(UINT_PTR nIDEvent)
     case ID_SASL_TIMEOUT:
         serverConn.AccountTimeout();
         break;
+    case ID_SECOND_FACTOR:
+        KillTimer(ID_SECOND_FACTOR);
+        serverConn.PromptSecondFactor();
+        break;
     case ID_ARMOR_HANDSHAKE:
         serverConn.TlsTimeout();
         break;

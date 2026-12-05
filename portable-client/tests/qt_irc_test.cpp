@@ -13,6 +13,9 @@
 #include <QSslKey>
 #include <QTimer>
 #include <QThread>
+#include <QPasswordDigestor>
+#include <QMessageAuthenticationCode>
+#include <QInputDialog>
 
 #include <functional>
 #include <iostream>
@@ -263,6 +266,108 @@ static bool accountFlow(QApplication &app, const QString &mechanism, bool truste
     if (!waitFor(app,[&]{return !dialog->isVisible();})) return false;
     window.close();
     return waitFor(app, [&] { return !window.isVisible() && peer->state() == QAbstractSocket::UnconnectedState; });
+}
+
+// A server that runs SCRAM-SHA-256 with Qt's own hash, HMAC and PBKDF2, then
+// either completes sign-in or asks for an Onyx two-factor code.
+static bool scramFlow(QApplication &app, bool twoFactor) {
+    TestTlsServer server;
+    if (!server.listen(QHostAddress::LocalHost, 0)) return false;
+    ChatWindow window;
+    window.show();
+    const QByteArray &received = server.received;
+    QSslSocket *const &peer = server.peer;
+    // SCRAM carries spaces; IDENTIFY cannot, so the 2FA account has none.
+    const QByteArray password = twoFactor ? "correct-horse-battery" : "correct horse battery";
+    QTimer::singleShot(0, &window, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        dialog->findChild<QLineEdit *>("ircServer")->setText("127.0.0.1");
+        dialog->findChild<QSpinBox *>("ircPort")->setValue(server.serverPort());
+        dialog->findChild<QLineEdit *>("ircNickname")->setText("Guest");
+        dialog->findChild<QLineEdit *>("ircChannel")->setText("#account");
+        auto *auth = dialog->findChild<QComboBox *>("ircAuth");
+        auth->setCurrentIndex(auth->findData("PLAIN"));
+        dialog->findChild<QLineEdit *>("ircAccount")->setText("alice");
+        dialog->findChild<QLineEdit *>("ircSecret")->setText(QString::fromUtf8(password));
+        dialog->accept();
+    });
+    for (auto *action : window.findChildren<QAction *>())
+        if (action->text() == "Connect") { action->trigger(); break; }
+    if (!waitFor(app, [&] { return peer && received.contains("CAP LS 302\r\n"); })) return false;
+    peer->write(QByteArray(":s CAP * LS :sasl=PLAIN,SCRAM-SHA-256") + (twoFactor ? " onyx/2fa=IDENTIFY" : "") + "\r\n");
+    if (!waitFor(app, [&] { return received.contains("CAP REQ :sasl\r\n"); })) return false;
+    peer->write(":s CAP * ACK :sasl\r\n");
+    if (!waitFor(app, [&] { return received.contains("AUTHENTICATE SCRAM-SHA-256\r\n"); })) return false;
+    peer->write("AUTHENTICATE +\r\n");
+    // client-first: n,,n=alice,r=<nonce>
+    auto line = [&](qsizetype from) {
+        const auto start = received.indexOf("AUTHENTICATE ", from);
+        const auto end = start < 0 ? -1 : received.indexOf("\r\n", start);
+        return end < 0 ? QByteArray() : received.mid(start + 13, end - start - 13);
+    };
+    qsizetype mark = received.indexOf("AUTHENTICATE SCRAM-SHA-256\r\n") + 28;
+    if (!waitFor(app, [&] { return !line(mark).isEmpty(); })) return false;
+    const QByteArray first = QByteArray::fromBase64(line(mark));
+    if (!first.startsWith("n,,n=alice,r=") || first.size() < 13 + 16) return false;
+    const QByteArray bare = first.mid(3), clientNonce = first.mid(13);
+    const QByteArray salt = "fixture-salt-16b";
+    const QByteArray serverFirst = "r=" + clientNonce + "ServerPart,s=" + salt.toBase64() + ",i=4096";
+    mark = received.size();
+    peer->write("AUTHENTICATE " + serverFirst.toBase64() + "\r\n");
+    if (!waitFor(app, [&] { return !line(mark).isEmpty(); })) return false;
+    const QByteArray clientFinal = QByteArray::fromBase64(line(mark));
+    const auto proofAt = clientFinal.indexOf(",p=");
+    if (proofAt < 0 || clientFinal.left(proofAt) != "c=biws,r=" + clientNonce + "ServerPart") return false;
+    const QByteArray salted = QPasswordDigestor::deriveKeyPbkdf2(QCryptographicHash::Sha256, password, salt, 4096, 32);
+    const QByteArray clientKey = QMessageAuthenticationCode::hash("Client Key", salted, QCryptographicHash::Sha256);
+    const QByteArray storedKey = QCryptographicHash::hash(clientKey, QCryptographicHash::Sha256);
+    const QByteArray authMessage = bare + "," + serverFirst + "," + clientFinal.left(proofAt);
+    const QByteArray signature = QMessageAuthenticationCode::hash(authMessage, storedKey, QCryptographicHash::Sha256);
+    QByteArray recovered = QByteArray::fromBase64(clientFinal.mid(proofAt + 3));
+    if (recovered.size() != 32) return false;
+    for (int i = 0; i < 32; ++i) recovered[i] = char(recovered[i] ^ signature[i]);
+    if (QCryptographicHash::hash(recovered, QCryptographicHash::Sha256) != storedKey) {
+        std::cerr << "SCRAM proof did not verify\n";
+        return false;
+    }
+    if (received.contains(password) || received.contains(password.toBase64())) return false;
+    if (!twoFactor) {
+        const QByteArray serverKey = QMessageAuthenticationCode::hash("Server Key", salted, QCryptographicHash::Sha256);
+        const QByteArray verifier = QMessageAuthenticationCode::hash(authMessage, serverKey, QCryptographicHash::Sha256);
+        // Onyx sends the verifier, logs in and finishes without waiting.
+        mark = received.size();
+        peer->write("AUTHENTICATE " + QByteArray("v=" + verifier.toBase64()).toBase64() + "\r\n"
+                    ":s 900 Guest Guest!id@host alice :Logged in\r\n:s 903 Guest :SASL succeeded\r\n");
+        if (!waitFor(app, [&] { return received.contains("CAP END\r\n"); })) return false;
+        if (received.mid(mark).indexOf("AUTHENTICATE +\r\n") < 0) return false;
+        peer->write(":s 907 Guest :You have already authenticated using SASL\r\n:s 001 Guest :welcome\r\n");
+        if (!waitFor(app, [&] { return received.contains("JOIN #account\r\n"); })) return false;
+        return window.statusBar()->currentMessage().contains("(account alice)");
+    }
+    // The daemon refuses a password-only login for a 2FA account.
+    peer->write(":s 904 Guest :Two-factor authentication required: log in with IDENTIFY <account> <password> <code>\r\n");
+    if (!waitFor(app, [&] { return received.contains("CAP END\r\n"); })) return false;
+    QTimer answer;
+    bool prompted = false;
+    QObject::connect(&answer, &QTimer::timeout, [&] {
+        if (auto *input = qobject_cast<QInputDialog *>(QApplication::activeModalWidget())) {
+            prompted = true;
+            input->setTextValue("123456");
+            input->accept();
+        }
+    });
+    answer.start(20);
+    peer->write(":s 001 Guest :welcome\r\n");
+    const QByteArray identify = "IDENTIFY alice " + password + " 123456\r\n";
+    if (!waitFor(app, [&] { return received.contains(identify); }) || !prompted || received.contains("JOIN")) return false;
+    // A notice from another user proves nothing.
+    peer->write(":mallory!u@h NOTICE Guest :You are now identified as alice\r\n");
+    for (int i = 0; i < 20; ++i) app.processEvents(QEventLoop::AllEvents, 10);
+    if (received.contains("JOIN")) return false;
+    peer->write(":s NOTICE Guest :You are now identified as alice\r\n");
+    if (!waitFor(app, [&] { return received.contains("JOIN #account\r\n"); })) return false;
+    return window.statusBar()->currentMessage().contains("two-factor");
 }
 
 static bool onyxRoomFlow(QApplication& app) {
@@ -1016,6 +1121,8 @@ int main(int argc, char **argv) {
     if (!accountFlow(app, "PLAIN", true, true)) { std::cerr << "TLS SASL password test failed\n"; return 23; }
     if (!accountFlow(app, "SESSION-TOKEN", true, true)) { std::cerr << "TLS SASL session token test failed\n"; return 24; }
     if (!accountFlow(app, "PLAIN", true, false)) { std::cerr << "Rejected SASL login test failed\n"; return 25; }
+    if (!scramFlow(app, false)) { std::cerr << "SCRAM-SHA-256 login test failed" << std::endl; return 35; }
+    if (!scramFlow(app, true)) { std::cerr << "Onyx two-factor login test failed" << std::endl; return 36; }
     std::cout << "Qt IRC, TLS certificate verification and SASL account flows passed\n";
     return 0;
 }

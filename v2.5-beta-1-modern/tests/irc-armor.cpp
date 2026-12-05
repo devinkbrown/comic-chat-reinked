@@ -2,6 +2,7 @@
 #include "classic_irc_transport.h"
 #ifdef COMIC_CHAT_FULL_CLIENT_TEST
 #include "chat.h"
+#include "../portable-client/ircv3.h"
 #endif
 #include <cstdio>
 #include <cstdlib>
@@ -14,7 +15,7 @@ void SetMyName(const char* name);
 void SetMyRealName(const char* name);
 // The real masked credential dialog is created by CIrcSocket after ArmorTLS verifies the peer.
 struct DialogProbe {
-    bool token = false, cancel = false, passed = false, seen = false;
+    bool token = false, cancel = false, passed = false, seen = false, secondFactor = false;
     const char* secret = nullptr;
 
     static BOOL CALLBACK inspect(HWND window, LPARAM data) {
@@ -26,8 +27,9 @@ struct DialogProbe {
             return control && GetWindowTextA(control, actual, sizeof(actual)) >= 0 && !strcmp(actual, expected);
         };
         test.seen = true;
-        test.passed = textIs(window, test.token ? "Onyx session token" : "IRC account password") &&
-            textIs(GetDlgItem(window, IDC_CREDENTIAL_LABEL), test.token ? "&Token:" : "&Password:") &&
+        const char* title = test.secondFactor ? "Two-factor sign-in" : test.token ? "Onyx session token" : "IRC account password";
+        const char* label = test.secondFactor ? "&Code:" : test.token ? "&Token:" : "&Password:";
+        test.passed = textIs(window, title) && textIs(GetDlgItem(window, IDC_CREDENTIAL_LABEL), label) &&
             textIs(GetDlgItem(window, IDC_USERNAME), "stageacct") &&
             textIs(GetDlgItem(window, IDC_SERVERNAME), "localhost") &&
             (GetWindowLongPtr(entry, GWL_STYLE) & ES_PASSWORD) &&
@@ -58,6 +60,7 @@ public:
     std::string transcript;
     std::string accountMode;
     bool accountBound = false, sawPeerNotice = false, sawOwnerChange = false;
+    std::string mechanism;  // the SASL mechanism that signed in
     bool ready = false;
     bool unverified = false, verified = false;
     std::string serverFingerprint, clientFingerprint;
@@ -88,6 +91,7 @@ public:
             }
             if (strstr(line, " 001 ")) {
                 accountBound = AuthenticatedAccount() && !strcmp(AuthenticatedAccount(), "stageacct");
+                mechanism = m_capabilities->mechanism();
                 if (!accountBound) error = WSAEINVAL;
                 if (accountMode == "live-fail-owner-switch") {
                     for (const char* change : {"iDeNtIfY stageother example", "@label=test REGISTER stageother * example",
@@ -215,6 +219,7 @@ int main(int argc, char** argv) {
         SetMyRealName("Comic Chat");
         client.accountMode = argv[4];
         const bool token = client.accountMode.ends_with("-token");
+        const bool secondFactor = client.accountMode == "live-dialog-2fa";
         const bool external = client.accountMode == "sasl-external";
         const char* secret = getenv("NATIVE_SASL_TEST_SECRET");
         std::string sample = "fixture-secret";
@@ -227,12 +232,15 @@ int main(int argc, char** argv) {
             AfxSetResourceHandle(resources);
             theApp.m_strConnectedServer = "localhost";
             dialog.token = token;
+            dialog.secondFactor = secondFactor;
             dialog.cancel = client.accountMode.find("cancel") != std::string::npos;
-            dialog.secret = secret ? secret : "fixture-secret";
+            dialog.secret = secondFactor ? getenv("NATIVE_SASL_TEST_CODE") : secret ? secret : "fixture-secret";
+            if (!dialog.secret) return 18;
             if (!SetTimer(nullptr, 0, 50, inspectDialog)) return 17;
         }
         if (external) client.SetAuthentication(6, nullptr, nullptr);
-        else client.SetAuthentication(token ? 5 : 4, "stageacct", interactive ? nullptr : (secret ? secret : sample.c_str()));
+        else client.SetAuthentication(token ? 5 : 4, "stageacct",
+                                      interactive && !secondFactor ? nullptr : (secret ? secret : sample.c_str()));
     }
 #endif
     if (!client.Create()) return 3;
@@ -265,6 +273,14 @@ int main(int argc, char** argv) {
     while (GetTickCount64() < end && !client.error && client.transcript.find("PING :two\r\n") == std::string::npos) {
         MSG message;
         while (PeekMessage(&message, nullptr, 0, 0, PM_REMOVE)) {
+#ifdef COMIC_CHAT_FULL_CLIENT_TEST
+            // The main frame routes this timer in the application.
+            if (message.message == WM_TIMER && message.wParam == ID_SECOND_FACTOR) {
+                timerWindow.KillTimer(ID_SECOND_FACTOR);
+                client.PromptSecondFactor();
+                continue;
+            }
+#endif
             TranslateMessage(&message);
             DispatchMessage(&message);
         }
@@ -274,15 +290,20 @@ int main(int argc, char** argv) {
     if (!client.accountMode.empty()) {
 #ifdef COMIC_CHAT_FULL_CLIENT_TEST
         const bool reject = client.accountMode.find("fail-") != std::string::npos;
+        // Live password sign-in must use SCRAM: the daemon holds a verifier
+        // for the account registered moments earlier.
+        const bool password = client.accountMode == "live-plain" || client.accountMode == "live-dialog-plain" ||
+                              client.accountMode == "live-dialog-2fa";
         const bool ok = reject ? client.error == WSAEACCES && !client.AuthenticatedAccount() &&
             (client.accountMode != "live-fail-owner-switch" || (client.sawPeerNotice && client.sawOwnerChange && client.accountBound)) :
-            !client.error && client.accountBound && !client.transcript.empty();
-        if (!ok) fprintf(stderr, "Account probe error=%d TLS=%d account=%d finished=%d\n", client.error, int(client.ready),
-                         int(client.accountBound), int(!client.transcript.empty()));
+            !client.error && client.accountBound && !client.transcript.empty() &&
+            (!password || client.mechanism == "SCRAM-SHA-512");
+        if (!ok) fprintf(stderr, "Account probe error=%d TLS=%d account=%d finished=%d mechanism=%s\n", client.error, int(client.ready),
+                         int(client.accountBound), int(!client.transcript.empty()), client.mechanism.c_str());
         client.Close();
         AfxGetThread()->m_pMainWnd = nullptr;
         if (interactive && !(dialog.seen && dialog.passed && (!dialog.cancel || !client.writesAfterReady))) {
-            fprintf(stderr, "The credential dialog or its controls did not match the native resource.\n");
+            fprintf(stderr, "The credential dialog or its controls did not match the native resource (seen=%d passed=%d).\n", int(dialog.seen), int(dialog.passed));
             return 17;
         }
         return ok ? 0 : 16;

@@ -230,7 +230,12 @@ In the x64 client, open **View > Options > Servers**, select the server, and cho
 **Account password (SASL)** or **Onyx session token (SASL)** under **Sign in using**.
 Enter your account name in **Username**. Connect to the server's TLS port, normally
 6697. After certificate verification, the client prompts for the password or issued
-Onyx session token in a masked field. The saved profile retains the account name and
+Onyx session token in a masked field. A password is sent with SCRAM-SHA-512 or
+SCRAM-SHA-256 when the server offers it, so it never crosses the connection, and
+the client checks the server's signature. Otherwise the client falls back to
+PLAIN. For an Onyx account with two-factor authentication, the client then asks
+for the authenticator code, identifies with `IDENTIFY`, and opens rooms only
+after the server confirms it. The saved profile retains the account name and
 sign-in method. Each new connection requests the credential again.
 
 **Client certificate (SASL EXTERNAL)** signs in with a TLS client certificate

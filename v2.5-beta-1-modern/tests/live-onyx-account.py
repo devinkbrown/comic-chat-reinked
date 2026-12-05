@@ -9,6 +9,18 @@ import sys
 import tempfile
 import threading
 import time
+import base64
+import hashlib
+import hmac
+import struct
+
+
+def totp(secret, when):
+    """RFC 6238 code (SHA-1, 6 digits, 30 s), as the daemon's authenticator URI says."""
+    key = base64.b32decode(secret + "=" * (-len(secret) % 8))
+    digest = hmac.new(key, struct.pack(">Q", int(when) // 30), hashlib.sha1).digest()
+    offset = digest[-1] & 15
+    return "%06d" % ((struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7fffffff) % 1000000)
 
 
 def run(server, client, native=None):
@@ -71,12 +83,12 @@ num_shards = 1
                             return line
                     raise RuntimeError("Onyx provisioning failed")
 
-                def probe(mode, secret):
+                def probe(mode, secret, **extra):
                     args = [client, str(tls), der, "localhost", mode]
                     if "-dialog-" in mode:
                         args.append(native)
                     subprocess.run(args, cwd=root, check=True, timeout=25,
-                                   env=dict(os.environ, NATIVE_SASL_TEST_SECRET=secret))
+                                   env=dict(os.environ, NATIVE_SASL_TEST_SECRET=secret, **extra))
 
                 password = "stage-test-password-2026"
                 provisioner.sendall(b"NICK Provisioner\r\nUSER fixture 0 * :fixture\r\n")
@@ -111,7 +123,20 @@ num_shards = 1
                     finally:
                         peer.join(20)
                     print("The native client kept its owner after an ordinary peer notice, fenced reauthentication commands and retired the owner on the actual server notice")
-                print("Native MFC authenticated account stageacct over verified ArmorTLS with PLAIN and SESSION-TOKEN")
+                    # Two-factor sign-in: SASL proves the password, the daemon
+                    # refuses it without a code, and IDENTIFY completes it.
+                    # REGISTER stageother moved the provisioner to that account.
+                    provisioner.sendall(f"IDENTIFY stageacct {password}\r\n".encode())
+                    until(b"You are now identified as stageacct")
+                    provisioner.sendall(b"TOTP ENROLL\r\n")
+                    secret = re.search(rb"secret=([A-Z2-7]+)", until(b"otpauth://"))[1].decode("ascii")
+                    provisioner.sendall(f"TOTP CONFIRM {totp(secret, time.time())}\r\n".encode())
+                    until(b"two-factor authentication is now ACTIVE")
+                    # The confirmation used this step's code; the replay guard
+                    # refuses it again, so sign in with the next step's code.
+                    probe("live-dialog-2fa", password, NATIVE_SASL_TEST_CODE=totp(secret, time.time() + 30))
+                    print("Native MFC completed Onyx two-factor sign-in: SCRAM proof, code dialog, IDENTIFY and held welcome")
+                print("Native MFC authenticated account stageacct over verified ArmorTLS with SCRAM-SHA-512 and SESSION-TOKEN")
         finally:
             daemon.terminate()
             try:

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cstring>
 #include <stdexcept>
 #include <utility>
 
@@ -532,9 +533,16 @@ std::optional<Message> parse(std::string_view line) {
 }
 
 std::string Capabilities::begin(std::set<std::string> implemented, std::string mechanism) {
-    if (!mechanism.empty() && mechanism != "PLAIN" && mechanism != "SESSION-TOKEN" &&
-        mechanism != "EXTERNAL")
-        throw std::invalid_argument("unsupported SASL mechanism");
+    std::vector<std::string> candidates;
+    for (size_t start = 0; !mechanism.empty() && start <= mechanism.size();) {
+        const size_t comma = mechanism.find(',', start);
+        std::string name = mechanism.substr(start, comma == mechanism.npos ? mechanism.npos : comma - start);
+        if (name != "PLAIN" && name != "SESSION-TOKEN" && name != "EXTERNAL" && !Scram::supported(name))
+            throw std::invalid_argument("unsupported SASL mechanism");
+        candidates.push_back(std::move(name));
+        if (comma == mechanism.npos) break;
+        start = comma + 1;
+    }
     if (!mechanism.empty()) implemented.insert("sasl");
     constexpr std::string_view allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-./";
     for (const auto& name : implemented) {
@@ -544,8 +552,11 @@ std::string Capabilities::begin(std::set<std::string> implemented, std::string m
     }
     *this = Capabilities{};
     implemented_ = std::move(implemented);
-    mechanism_ = std::move(mechanism);
-    if (!mechanism_.empty()) auth_ = Auth::negotiating;
+    if (!candidates.empty()) {
+        mechanism_ = candidates.front();
+        fallbacks_.assign(candidates.begin() + 1, candidates.end());
+        auth_ = Auth::negotiating;
+    }
     phase_ = Phase::listing;
     return "CAP LS 302";
 }
@@ -571,16 +582,56 @@ std::vector<std::string> Capabilities::receive(const Message& message) {
         return std::vector<std::string>{};
     };
     if (auth_ == Auth::failed) return {};
-    if (auth_ == Auth::authenticated && message.command == "901") return failed();
-    if (auth_ != Auth::off && auth_ != Auth::authenticated) {
+    if ((auth_ == Auth::authenticated || auth_ == Auth::second_factor) && message.command == "901") return failed();
+    if (message.command == "904" && (auth_ == Auth::challenge || auth_ == Auth::payload || auth_ == Auth::result)) {
+        const std::string_view reason = message.parameters.empty() ? std::string_view() : message.parameters.back();
+        if (offered_.contains("onyx/2fa") && reason.starts_with("Two-factor authentication required")) {
+            // The password was right. Registration continues so IDENTIFY can carry the code.
+            auth_ = Auth::second_factor;
+            server_data_.clear();
+            collecting_.clear();
+            if (phase_ == Phase::requesting && pending_.empty()) {
+                phase_ = Phase::finished;
+                return {"CAP END"};
+            }
+            return {};
+        }
+        while (!fallbacks_.empty()) {
+            std::string next = std::move(fallbacks_.front());
+            fallbacks_.erase(fallbacks_.begin());
+            if (!offers_mechanism(next)) continue;
+            mechanism_ = std::move(next);
+            auth_ = Auth::challenge;
+            server_data_.clear();
+            collecting_.clear();
+            return {"AUTHENTICATE " + mechanism_};
+        }
+        return failed();
+    }
+    if (exchanging()) {
         if (message.command == "001" || message.command == "902" || message.command == "904" ||
             message.command == "905" || message.command == "906" || message.command == "907" ||
             (message.command == "421" && message.parameters.size() > 1 &&
              (command_is(message.parameters[1], "CAP") || command_is(message.parameters[1], "AUTHENTICATE"))))
             return failed();
         if (command_is(message.command, "AUTHENTICATE")) {
-            if (auth_ != Auth::challenge || message.parameters.size() != 1 || message.parameters[0] != "+")
+            if (message.parameters.size() != 1) return failed();
+            const std::string& data = message.parameters[0];
+            if (auth_ == Auth::challenge) {
+                if (data != "+") return failed();
+                server_data_.clear();
+                auth_ = Auth::payload;
+                return {};
+            }
+            // SCRAM continues with server challenges, sent in 400-byte chunks.
+            if (auth_ != Auth::result || !Scram::supported(mechanism_) || data.empty() || data.size() > 400)
                 return failed();
+            if (data != "+") collecting_ += data;
+            if (collecting_.size() > 8192) return failed();
+            if (data.size() == 400) return {};
+            if (collecting_.empty()) return failed();
+            server_data_ = std::move(collecting_);
+            collecting_.clear();
             auth_ = Auth::payload;
             return {};
         }
@@ -627,7 +678,9 @@ std::vector<std::string> Capabilities::receive(const Message& message) {
         if (equals != token.npos && action != "LS" && action != "NEW") return;
         const std::string name(token.substr(0, equals));
         const bool deferredGroup = !mechanism_.empty() && (name=="onyx/e2ee" || name=="account-notify");
-        if (name.empty() || (active && name != "cap-notify" && !deferredGroup && !implemented_.contains(name))) return;
+        // onyx/2fa only describes the server; it is never requested.
+        const bool informational = name == "onyx/2fa";
+        if (name.empty() || (active && name != "cap-notify" && !deferredGroup && !informational && !implemented_.contains(name))) return;
         if (action == "LS" || action == "NEW") {
             if (remove) return;
             offered_[name] = equals == token.npos ? "" : std::string(token.substr(equals + 1));
@@ -649,11 +702,19 @@ std::vector<std::string> Capabilities::receive(const Message& message) {
 
     std::vector<std::string> lines;
     if (!active || !listing_complete_) return lines;
-    if (auth_ != Auth::off && auth_ != Auth::authenticated) {
+    if (exchanging()) {
         const auto sasl = offered_.find("sasl");
         if (sasl == offered_.end() || declined_.contains("sasl")) return failed();
-        if (!sasl->second.empty() &&
-            ("," + sasl->second + ",").find("," + mechanism_ + ",") == std::string::npos) return failed();
+        if (auth_ == Auth::negotiating) {
+            // Use the first preferred mechanism the server offers.
+            while (!offers_mechanism(mechanism_)) {
+                if (fallbacks_.empty()) return failed();
+                mechanism_ = std::move(fallbacks_.front());
+                fallbacks_.erase(fallbacks_.begin());
+            }
+        } else if (!offers_mechanism(mechanism_)) {
+            return failed();
+        }
         if (auth_ == Auth::negotiating && enabled("sasl")) {
             auth_ = Auth::challenge;
             lines.emplace_back("AUTHENTICATE " + mechanism_);
@@ -663,11 +724,24 @@ std::vector<std::string> Capabilities::receive(const Message& message) {
         if (phase_ == Phase::listing) phase_ = Phase::requesting;
         lines = requests();
     }
-    if (phase_ == Phase::requesting && pending_.empty() && (auth_ == Auth::off || auth_ == Auth::authenticated)) {
+    if (phase_ == Phase::requesting && pending_.empty() &&
+        (auth_ == Auth::off || auth_ == Auth::authenticated || auth_ == Auth::second_factor)) {
         lines.emplace_back("CAP END");
         phase_ = Phase::finished;
     }
     return lines;
+}
+
+bool Capabilities::offers_mechanism(const std::string& name) const {
+    const auto sasl = offered_.find("sasl");
+    if (sasl == offered_.end()) return false;
+    return sasl->second.empty() || ("," + sasl->second + ",").find("," + name + ",") != std::string::npos;
+}
+
+bool Capabilities::absorbs(const Message& message) {
+    if (!final_ack_ || message.command != "907") return false;
+    final_ack_ = false;
+    return true;
 }
 
 std::vector<std::string> Capabilities::request_group_features() {
@@ -1098,6 +1172,328 @@ Session::Change Session::receive(const Message& message) {
         return change;
     }
     return change;
+}
+
+
+// SCRAM client (RFC 5802, RFC 7677). The hash, HMAC and PBKDF2 code is kept
+// here so every build of both clients has it, including builds without TLS.
+namespace {
+constexpr char base64_alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+struct Sha256 {
+    static constexpr size_t block = 64, digest = 32;
+    uint32_t h[8]{0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    unsigned char buffer[64]{};
+    uint64_t length = 0;
+    size_t used = 0;
+    static uint32_t rotr(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
+    void compress(const unsigned char* p) {
+        static constexpr uint32_t k[64] = {
+            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+            0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+            0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+            0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+            0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+            0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+            0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+        uint32_t w[64];
+        for (int i = 0; i < 16; ++i)
+            w[i] = uint32_t(p[i * 4]) << 24 | uint32_t(p[i * 4 + 1]) << 16 | uint32_t(p[i * 4 + 2]) << 8 | p[i * 4 + 3];
+        for (int i = 16; i < 64; ++i) {
+            const uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            const uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+        for (int i = 0; i < 64; ++i) {
+            const uint32_t t1 = hh + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + k[i] + w[i];
+            const uint32_t t2 = (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+            hh = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+    }
+    void update(std::string_view data) {
+        for (unsigned char byte : data) {
+            buffer[used++] = byte;
+            if (used == block) { compress(buffer); used = 0; }
+        }
+        length += data.size();
+    }
+    std::string finish() {
+        const uint64_t bits = length * 8;
+        update(std::string_view("\x80", 1));
+        while (used != 56) update(std::string_view("\0", 1));
+        for (int i = 7; i >= 0; --i) { buffer[used++] = static_cast<unsigned char>(bits >> (i * 8)); }
+        compress(buffer);
+        std::string out(digest, '\0');
+        for (int i = 0; i < 8; ++i)
+            for (int j = 0; j < 4; ++j) out[i * 4 + j] = static_cast<char>(h[i] >> (24 - j * 8));
+        return out;
+    }
+};
+
+struct Sha512 {
+    static constexpr size_t block = 128, digest = 64;
+    uint64_t h[8]{0x6a09e667f3bcc908ull, 0xbb67ae8584caa73bull, 0x3c6ef372fe94f82bull, 0xa54ff53a5f1d36f1ull,
+                  0x510e527fade682d1ull, 0x9b05688c2b3e6c1full, 0x1f83d9abfb41bd6bull, 0x5be0cd19137e2179ull};
+    unsigned char buffer[128]{};
+    uint64_t length = 0;
+    size_t used = 0;
+    static uint64_t rotr(uint64_t x, int n) { return (x >> n) | (x << (64 - n)); }
+    void compress(const unsigned char* p) {
+        static constexpr uint64_t k[80] = {
+            0x428a2f98d728ae22ull, 0x7137449123ef65cdull, 0xb5c0fbcfec4d3b2full, 0xe9b5dba58189dbbcull,
+            0x3956c25bf348b538ull, 0x59f111f1b605d019ull, 0x923f82a4af194f9bull, 0xab1c5ed5da6d8118ull,
+            0xd807aa98a3030242ull, 0x12835b0145706fbeull, 0x243185be4ee4b28cull, 0x550c7dc3d5ffb4e2ull,
+            0x72be5d74f27b896full, 0x80deb1fe3b1696b1ull, 0x9bdc06a725c71235ull, 0xc19bf174cf692694ull,
+            0xe49b69c19ef14ad2ull, 0xefbe4786384f25e3ull, 0x0fc19dc68b8cd5b5ull, 0x240ca1cc77ac9c65ull,
+            0x2de92c6f592b0275ull, 0x4a7484aa6ea6e483ull, 0x5cb0a9dcbd41fbd4ull, 0x76f988da831153b5ull,
+            0x983e5152ee66dfabull, 0xa831c66d2db43210ull, 0xb00327c898fb213full, 0xbf597fc7beef0ee4ull,
+            0xc6e00bf33da88fc2ull, 0xd5a79147930aa725ull, 0x06ca6351e003826full, 0x142929670a0e6e70ull,
+            0x27b70a8546d22ffcull, 0x2e1b21385c26c926ull, 0x4d2c6dfc5ac42aedull, 0x53380d139d95b3dfull,
+            0x650a73548baf63deull, 0x766a0abb3c77b2a8ull, 0x81c2c92e47edaee6ull, 0x92722c851482353bull,
+            0xa2bfe8a14cf10364ull, 0xa81a664bbc423001ull, 0xc24b8b70d0f89791ull, 0xc76c51a30654be30ull,
+            0xd192e819d6ef5218ull, 0xd69906245565a910ull, 0xf40e35855771202aull, 0x106aa07032bbd1b8ull,
+            0x19a4c116b8d2d0c8ull, 0x1e376c085141ab53ull, 0x2748774cdf8eeb99ull, 0x34b0bcb5e19b48a8ull,
+            0x391c0cb3c5c95a63ull, 0x4ed8aa4ae3418acbull, 0x5b9cca4f7763e373ull, 0x682e6ff3d6b2b8a3ull,
+            0x748f82ee5defb2fcull, 0x78a5636f43172f60ull, 0x84c87814a1f0ab72ull, 0x8cc702081a6439ecull,
+            0x90befffa23631e28ull, 0xa4506cebde82bde9ull, 0xbef9a3f7b2c67915ull, 0xc67178f2e372532bull,
+            0xca273eceea26619cull, 0xd186b8c721c0c207ull, 0xeada7dd6cde0eb1eull, 0xf57d4f7fee6ed178ull,
+            0x06f067aa72176fbaull, 0x0a637dc5a2c898a6ull, 0x113f9804bef90daeull, 0x1b710b35131c471bull,
+            0x28db77f523047d84ull, 0x32caab7b40c72493ull, 0x3c9ebe0a15c9bebcull, 0x431d67c49c100d4cull,
+            0x4cc5d4becb3e42b6ull, 0x597f299cfc657e2aull, 0x5fcb6fab3ad6faecull, 0x6c44198c4a475817ull};
+        uint64_t w[80];
+        for (int i = 0; i < 16; ++i) {
+            w[i] = 0;
+            for (int j = 0; j < 8; ++j) w[i] = (w[i] << 8) | p[i * 8 + j];
+        }
+        for (int i = 16; i < 80; ++i) {
+            const uint64_t s0 = rotr(w[i - 15], 1) ^ rotr(w[i - 15], 8) ^ (w[i - 15] >> 7);
+            const uint64_t s1 = rotr(w[i - 2], 19) ^ rotr(w[i - 2], 61) ^ (w[i - 2] >> 6);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        uint64_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+        for (int i = 0; i < 80; ++i) {
+            const uint64_t t1 = hh + (rotr(e, 14) ^ rotr(e, 18) ^ rotr(e, 41)) + ((e & f) ^ (~e & g)) + k[i] + w[i];
+            const uint64_t t2 = (rotr(a, 28) ^ rotr(a, 34) ^ rotr(a, 39)) + ((a & b) ^ (a & c) ^ (b & c));
+            hh = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+    }
+    void update(std::string_view data) {
+        for (unsigned char byte : data) {
+            buffer[used++] = byte;
+            if (used == block) { compress(buffer); used = 0; }
+        }
+        length += data.size();
+    }
+    std::string finish() {
+        const uint64_t bits = length * 8;
+        update(std::string_view("\x80", 1));
+        while (used != 112) update(std::string_view("\0", 1));
+        for (int i = 0; i < 8; ++i) buffer[used++] = 0;  // high 64 bits of the 128-bit length
+        for (int i = 7; i >= 0; --i) buffer[used++] = static_cast<unsigned char>(bits >> (i * 8));
+        compress(buffer);
+        std::string out(digest, '\0');
+        for (int i = 0; i < 8; ++i)
+            for (int j = 0; j < 8; ++j) out[i * 8 + j] = static_cast<char>(h[i] >> (56 - j * 8));
+        return out;
+    }
+};
+
+void wipe(std::string& secret) {
+    volatile char* p = secret.data();
+    for (size_t i = 0; i < secret.size(); ++i) p[i] = 0;
+    secret.clear();
+}
+
+template <class Hash>
+std::string hash(std::string_view data) {
+    Hash h;
+    h.update(data);
+    return h.finish();
+}
+
+template <class Hash>
+std::string hmac(std::string_view key, std::string_view message) {
+    std::string block = key.size() > Hash::block ? hash<Hash>(key) : std::string(key);
+    block.resize(Hash::block, '\0');
+    std::string inner = block, outer = block;
+    for (auto& c : inner) c ^= 0x36;
+    for (auto& c : outer) c ^= 0x5c;
+    Hash first;
+    first.update(inner);
+    first.update(message);
+    std::string digest = first.finish();
+    Hash second;
+    second.update(outer);
+    second.update(digest);
+    std::string result = second.finish();
+    wipe(block); wipe(inner); wipe(outer); wipe(digest);
+    return result;
+}
+
+template <class Hash>
+std::string pbkdf2(std::string_view password, std::string_view salt, uint32_t iterations) {
+    std::string u = hmac<Hash>(password, std::string(salt) + std::string("\0\0\0\1", 4));
+    std::string result = u;
+    for (uint32_t i = 1; i < iterations; ++i) {
+        std::string next = hmac<Hash>(password, u);
+        wipe(u);
+        u = std::move(next);
+        for (size_t j = 0; j < result.size(); ++j) result[j] ^= u[j];
+    }
+    wipe(u);
+    return result;
+}
+
+bool same_secret(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    unsigned char diff = 0;
+    for (size_t i = 0; i < a.size(); ++i) diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+    return diff == 0;
+}
+
+// The SCRAM attribute value for a name: ',' and '=' are escaped.
+std::string sasl_name(std::string_view name) {
+    std::string out;
+    for (char c : name) {
+        if (c == ',') out += "=2C";
+        else if (c == '=') out += "=3D";
+        else out += c;
+    }
+    return out;
+}
+} // namespace
+
+std::string base64_encode(std::string_view data) {
+    std::string out;
+    out.reserve((data.size() + 2) / 3 * 4);
+    size_t i = 0;
+    for (; i + 2 < data.size(); i += 3) {
+        const uint32_t n = uint32_t(uint8_t(data[i])) << 16 | uint32_t(uint8_t(data[i + 1])) << 8 | uint8_t(data[i + 2]);
+        out += base64_alphabet[n >> 18];
+        out += base64_alphabet[(n >> 12) & 63];
+        out += base64_alphabet[(n >> 6) & 63];
+        out += base64_alphabet[n & 63];
+    }
+    if (i < data.size()) {
+        uint32_t n = uint32_t(uint8_t(data[i])) << 16;
+        if (i + 1 < data.size()) n |= uint32_t(uint8_t(data[i + 1])) << 8;
+        out += base64_alphabet[n >> 18];
+        out += base64_alphabet[(n >> 12) & 63];
+        out += i + 1 < data.size() ? base64_alphabet[(n >> 6) & 63] : '=';
+        out += '=';
+    }
+    return out;
+}
+
+std::optional<std::string> base64_decode(std::string_view text) {
+    if (text.size() % 4) return std::nullopt;
+    std::string out;
+    out.reserve(text.size() / 4 * 3);
+    for (size_t i = 0; i < text.size(); i += 4) {
+        uint32_t n = 0;
+        int padding = 0;
+        for (int j = 0; j < 4; ++j) {
+            const char c = text[i + j];
+            int value;
+            if (c == '=') {
+                if (i + 4 != text.size() || j < 2) return std::nullopt;
+                ++padding;
+                value = 0;
+            } else {
+                if (padding) return std::nullopt;
+                const char* found = c ? std::strchr(base64_alphabet, c) : nullptr;
+                if (!found) return std::nullopt;
+                value = static_cast<int>(found - base64_alphabet);
+            }
+            n = (n << 6) | static_cast<uint32_t>(value);
+        }
+        // Bits hidden by padding must be zero, so each value has one encoding.
+        if ((padding == 1 && (n & 0xff)) || (padding == 2 && (n & 0xffff))) return std::nullopt;
+        out += static_cast<char>(n >> 16);
+        if (padding < 2) out += static_cast<char>((n >> 8) & 0xff);
+        if (padding < 1) out += static_cast<char>(n & 0xff);
+    }
+    return out;
+}
+
+bool Scram::supported(std::string_view mechanism) {
+    return mechanism == "SCRAM-SHA-256" || mechanism == "SCRAM-SHA-512";
+}
+
+Scram::Scram(std::string_view mechanism, std::string_view user, std::string_view password, std::string_view client_nonce)
+    : sha512_(mechanism == "SCRAM-SHA-512"), password_(password), nonce_(client_nonce) {
+    if (!supported(mechanism)) throw std::invalid_argument("unsupported SCRAM mechanism");
+    if (client_nonce.size() < 16 || client_nonce.find(',') != std::string_view::npos)
+        throw std::invalid_argument("invalid SCRAM nonce");
+    for (unsigned char c : client_nonce)
+        if (c < 0x21 || c > 0x7e) throw std::invalid_argument("invalid SCRAM nonce");
+    bare_ = "n=" + sasl_name(user) + ",r=" + nonce_;
+}
+
+Scram::~Scram() {
+    wipe(password_);
+    wipe(server_signature_);
+}
+
+std::string Scram::client_first() const { return "n,," + bare_; }
+
+std::optional<std::string> Scram::respond(std::string_view server_first) {
+    if (answered_ || password_.empty() || server_first.size() > 4096) return std::nullopt;
+    std::string nonce, salt64;
+    std::optional<uint32_t> iterations;
+    size_t position = 0;
+    int index = 0;
+    while (position <= server_first.size()) {
+        const size_t comma = server_first.find(',', position);
+        const std::string_view field = server_first.substr(position, comma == server_first.npos ? server_first.npos : comma - position);
+        if (field.size() < 2 || field[1] != '=') return std::nullopt;
+        const std::string_view value = field.substr(2);
+        if (index == 0 && field[0] != 'r') return std::nullopt;  // also rejects mandatory "m=" extensions
+        if (field[0] == 'r' && index == 0) nonce = value;
+        else if (field[0] == 's' && index == 1) salt64 = value;
+        else if (field[0] == 'i' && index == 2) {
+            if (value.empty() || value.size() > 9 || value.find_first_not_of("0123456789") != value.npos) return std::nullopt;
+            iterations = static_cast<uint32_t>(std::stoul(std::string(value)));
+        } else if (index < 3) return std::nullopt;
+        ++index;
+        if (comma == server_first.npos) break;
+        position = comma + 1;
+    }
+    // The server must extend our nonce, and a cheap iteration count would let a
+    // hostile server collect proofs that are easy to attack offline.
+    if (nonce.size() <= nonce_.size() || nonce.compare(0, nonce_.size(), nonce_) != 0 ||
+        nonce.find_first_of(",") != nonce.npos || !iterations || *iterations < 4096 || *iterations > 10000000)
+        return std::nullopt;
+    for (unsigned char c : nonce)
+        if (c < 0x21 || c > 0x7e) return std::nullopt;
+    auto salt = base64_decode(salt64);
+    if (!salt || salt->empty()) return std::nullopt;
+    const std::string without_proof = "c=biws,r=" + nonce;
+    const std::string auth_message = bare_ + "," + std::string(server_first) + "," + without_proof;
+    std::string salted = sha512_ ? pbkdf2<Sha512>(password_, *salt, *iterations) : pbkdf2<Sha256>(password_, *salt, *iterations);
+    wipe(password_);
+    std::string client_key = sha512_ ? hmac<Sha512>(salted, "Client Key") : hmac<Sha256>(salted, "Client Key");
+    std::string stored_key = sha512_ ? hash<Sha512>(client_key) : hash<Sha256>(client_key);
+    std::string signature = sha512_ ? hmac<Sha512>(stored_key, auth_message) : hmac<Sha256>(stored_key, auth_message);
+    std::string server_key = sha512_ ? hmac<Sha512>(salted, "Server Key") : hmac<Sha256>(salted, "Server Key");
+    server_signature_ = sha512_ ? hmac<Sha512>(server_key, auth_message) : hmac<Sha256>(server_key, auth_message);
+    for (size_t i = 0; i < client_key.size(); ++i) client_key[i] ^= signature[i];
+    std::string result = without_proof + ",p=" + base64_encode(client_key);
+    wipe(salted); wipe(client_key); wipe(stored_key); wipe(signature); wipe(server_key);
+    answered_ = true;
+    return result;
+}
+
+bool Scram::verify(std::string_view server_final) const {
+    if (!answered_ || !server_final.starts_with("v=")) return false;
+    const std::string_view value = server_final.substr(2, server_final.find(',') == server_final.npos ? server_final.npos
+                                                                                                  : server_final.find(',') - 2);
+    const auto signature = base64_decode(value);
+    return signature && same_secret(*signature, server_signature_);
 }
 
 } // namespace ircv3

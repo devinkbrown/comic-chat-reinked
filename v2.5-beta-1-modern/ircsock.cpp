@@ -9,6 +9,10 @@
 #include "stdafx.h"
 #include "../portable-client/ircv3.h"
 #include <atlenc.h>
+#include <stdexcept>
+// RtlGenRandom: the system's secure random generator, for SCRAM nonces.
+extern "C" BOOLEAN NTAPI SystemFunction036(PVOID buffer, ULONG length);
+#pragma comment(lib, "advapi32.lib")
 #include "chatprot.h"
 #include "chat.h"
 #include "chatdoc.h"
@@ -1321,6 +1325,10 @@ const char* CIrcSocket::AuthenticatedAccount() const {
 }
 
 void CIrcSocket::FailAccount() {
+    m_scram.reset();
+    m_secondFactorPending = m_identifyPending = false;
+    SecureZeroMemory(m_heldWelcome.data(), m_heldWelcome.size());
+    m_heldWelcome.clear();
     if (m_roomPolicies->active()) m_roomPolicies->reset(true);
     ResetDeviceReview();
     EndAccountTimer();
@@ -1366,8 +1374,14 @@ void CIrcSocket::BeginAccountLogin(const char* nick, const char* realName) {
         if (!accepted || !m_pszPassword || !*m_pszPassword) { FailAccount(); return; }
     }
 
+    // Passwords try SCRAM first. PLAIN stays as the fallback because Onyx only
+    // holds a SCRAM verifier after the account has signed in since a restart.
     const char* mechanism = external ? "EXTERNAL" :
-                            m_nAuthenticationType == CChatServer::authtypeSaslPlain ? "PLAIN" : "SESSION-TOKEN";
+                            m_nAuthenticationType == CChatServer::authtypeSaslPlain ? "SCRAM-SHA-512,SCRAM-SHA-256,PLAIN"
+                                                                                     : "SESSION-TOKEN";
+    m_scram.reset();
+    m_scramAnswered = m_scramFinalAck = m_secondFactorPending = m_identifyPending = false;
+    m_heldWelcome.clear();
 #ifdef COMIC_CHAT_NATIVE_GROUP_ACCEPTANCE
     const auto start = m_capabilities->begin({"message-tags","account-tag","echo-message"},mechanism);
 #else
@@ -1404,16 +1418,8 @@ bool AppendUtf8(std::vector<BYTE>& raw, LPCSTR input) {
 }
 }
 
-bool CIrcSocket::SendAccountProof() {
-    if (m_nAuthenticationType == CChatServer::authtypeSaslExternal)
-        return VerifiedTls() && HasClientIdentity() && CClassicIrcTransport::QueueLine("AUTHENTICATE +\r\n") != FALSE;
-    if (!VerifiedTls() || !m_pszPassword) return false;
-    std::vector<BYTE> raw;
-    if (m_nAuthenticationType == CChatServer::authtypeSaslPlain) raw.push_back(0);
-    if (!AppendUtf8(raw, m_pszUserName)) return false;
-    raw.push_back(0);
-    const bool valid = AppendUtf8(raw, m_pszPassword);
-    FreePassword(m_pszPassword);
+// Sends one SASL response in 400-byte AUTHENTICATE chunks and wipes it.
+bool CIrcSocket::QueueAuthenticate(std::vector<BYTE>& raw, bool valid) {
     int size = ATL::Base64EncodeGetRequiredLength(static_cast<int>(raw.size()), ATL_BASE64_FLAG_NOCRLF);
     std::vector<char> encoded(size);
     bool ok = valid && ATL::Base64Encode(raw.data(), static_cast<int>(raw.size()), encoded.data(), &size, ATL_BASE64_FLAG_NOCRLF);
@@ -1432,11 +1438,146 @@ bool CIrcSocket::SendAccountProof() {
     return ok;
 }
 
+bool CIrcSocket::SendAccountProof() {
+    const std::string& mechanism = m_capabilities->mechanism();
+    if (mechanism == "EXTERNAL")
+        return VerifiedTls() && HasClientIdentity() && CClassicIrcTransport::QueueLine("AUTHENTICATE +\r\n") != FALSE;
+    if (!VerifiedTls()) return false;
+    std::vector<BYTE> raw;
+    if (ircv3::Scram::supported(mechanism)) {
+        const auto challenge = m_capabilities->server_data();
+        if (!challenge) return false;
+        std::string message;
+        if (challenge->empty()) {
+            std::vector<BYTE> user, password;
+            if (!m_pszPassword || !AppendUtf8(user, m_pszUserName) || !AppendUtf8(password, m_pszPassword)) {
+                SecureZeroMemory(password.data(), password.size());
+                return false;
+            }
+            BYTE random[18];
+            const bool seeded = SystemFunction036(random, sizeof random) != FALSE;
+            int nonceSize = ATL::Base64EncodeGetRequiredLength(sizeof random, ATL_BASE64_FLAG_NOCRLF);
+            std::string nonce(nonceSize, '\0');
+            const bool encoded = seeded && ATL::Base64Encode(random, sizeof random, nonce.data(), &nonceSize, ATL_BASE64_FLAG_NOCRLF);
+            SecureZeroMemory(random, sizeof random);
+            nonce.resize(encoded ? nonceSize : 0);
+            try {
+                if (encoded)
+                    m_scram = std::make_unique<ircv3::Scram>(mechanism, std::string(user.begin(), user.end()),
+                        std::string_view(reinterpret_cast<const char*>(password.data()), password.size()), nonce);
+            } catch (const std::invalid_argument&) { m_scram.reset(); }
+            SecureZeroMemory(password.data(), password.size());
+            if (!m_scram) return false;
+            m_scramAnswered = false;
+            message = m_scram->client_first();
+        } else if (m_scram && !m_scramAnswered) {
+            auto reply = m_scram->respond(*challenge);
+            if (!reply) return false;
+            m_scramAnswered = true;
+            message = std::move(*reply);
+        } else {
+            // The server must prove it holds this account's verifier.
+            const bool proven = m_scram && m_scram->verify(*challenge);
+            m_scram.reset();
+            if (!proven) return false;
+            m_scramFinalAck = true;
+            return CClassicIrcTransport::QueueLine("AUTHENTICATE +\r\n") != FALSE;
+        }
+        raw.assign(message.begin(), message.end());
+        SecureZeroMemory(message.data(), message.size());
+        return QueueAuthenticate(raw, true);
+    }
+    if (!m_pszPassword) return false;
+    if (mechanism == "PLAIN") raw.push_back(0);
+    if (!AppendUtf8(raw, m_pszUserName)) return false;
+    raw.push_back(0);
+    const bool valid = AppendUtf8(raw, m_pszPassword);
+    return QueueAuthenticate(raw, valid);
+}
+
+// Onyx accounts with two-factor sign-in finish with IDENTIFY after registration.
+// The prompt runs from a timer, never inside a network read.
+void CIrcSocket::PromptSecondFactor() {
+    if (!m_secondFactorPending || m_identifyPending || m_accountFailed || !VerifiedTls()) return;
+    if (!m_pszPassword || strchr(m_pszPassword, ' ')) {
+        AfxMessageBox("Two-factor sign-in sends the password with IDENTIFY, which cannot carry spaces.");
+        FailAccount();
+        return;
+    }
+    const auto generation = TransportGeneration();
+    EndAccountTimer();
+    auto* connecting = theApp.m_SrvConnector.GetConnectingServer();
+    CChatPasswordDialog dlg(connecting ? connecting->m_pszName : GetMyPhysicalServer(), m_pszUserName, FALSE);
+    dlg.m_accountAuth = m_nAuthenticationType;
+    dlg.m_secondFactor = true;
+    const bool accepted = theApp.DoModalDlg(&dlg) == IDOK;
+    CString code = dlg.m_strPassword;
+    SecureZeroMemory(dlg.m_strPassword.GetBuffer(), dlg.m_strPassword.GetLength());
+    dlg.m_strPassword.ReleaseBuffer(0);
+    if (generation != TransportGeneration() || !m_secondFactorPending) return;
+    bool digits = code.GetLength() >= 6 && code.GetLength() <= 8;
+    for (int i = 0; digits && i < code.GetLength(); ++i) digits = code[i] >= '0' && code[i] <= '9';
+    if (!accepted || !digits || !m_pszPassword) { FailAccount(); return; }
+    std::vector<BYTE> user, password;
+    const bool converted = AppendUtf8(user, m_pszUserName) && AppendUtf8(password, m_pszPassword);
+    FreePassword(m_pszPassword);
+    std::string line = "IDENTIFY " + std::string(user.begin(), user.end()) + " " +
+                       std::string(password.begin(), password.end()) + " " + std::string(code) + "\r\n";
+    SecureZeroMemory(password.data(), password.size());
+    // Write straight to verified TLS. Neither UI nor raw IRC logging sees it.
+    const bool sent = converted && line.size() <= 512 && CClassicIrcTransport::QueueLine(line.c_str());
+    SecureZeroMemory(line.data(), line.size());
+    if (!sent) { FailAccount(); return; }
+    m_identifyPending = true;
+    auto* wnd = AfxGetMainWnd();
+    m_accountDeadline = GetTickCount64() + 30000;
+    if (!wnd || !wnd->SetTimer(ID_SASL_TIMEOUT, 1000, nullptr)) FailAccount();
+}
+
+// Only the registration server's own reply to IDENTIFY completes sign-in.
+bool CIrcSocket::HandleSecondFactor(const ircv3::Message& m) {
+    const auto& p = m.parameters;
+    const auto is = [&](const char* s) { return _stricmp(m.command.c_str(), s) == 0; };
+    if (m_accountServer.empty() || _stricmp(m.prefix.c_str(), m_accountServer.c_str()) ||
+        m.tags.contains("batch") || m.tags.contains("label")) return false;
+    const bool toMe = !p.empty() && !_stricmp(p[0].c_str(), m_accountNick.c_str());
+    if (is("NOTICE") && toMe && p.size() == 2) {
+        constexpr std::string_view identified = "You are now identified as ";
+        if (std::string_view(p[1]).starts_with(identified)) {
+            std::vector<BYTE> account;
+            const std::string confirmed = p[1].substr(identified.size());
+            if (!AppendUtf8(account, m_pszUserName) ||
+                _stricmp(std::string(account.begin(), account.end()).c_str(), confirmed.c_str())) {
+                FailAccount();
+                return true;
+            }
+            m_identifyPending = m_secondFactorPending = false;
+            EndAccountTimer();
+            m_capabilities->second_factor_passed();
+            m_confirmedAccount = confirmed;
+            m_accountRegistered = true;
+            // The classic client now sees the held welcome and joins as usual.
+            std::string welcome = std::move(m_heldWelcome);
+            m_heldWelcome.clear();
+            m_replayingWelcome = true;
+            ProcessMessage(welcome.data());
+            m_replayingWelcome = false;
+            return true;
+        }
+        if (std::string_view(p[1]).starts_with("FAIL IDENTIFY ")) { FailAccount(); return true; }
+    }
+    if ((is("FAIL") && !p.empty() && p[0] == "IDENTIFY") || (is("464") && toMe)) { FailAccount(); return true; }
+    return false;
+}
+
 bool CIrcSocket::HandleAccountMessage(const ircv3::Message& m) {
     using Auth = ircv3::Capabilities::Auth;
     const auto& p = m.parameters;
     const auto is = [&](const char* s) { return _stricmp(m.command.c_str(), s) == 0; };
     if (!VerifiedTls() || m_accountFailed) { FailAccount(); return true; }
+    if (m_capabilities->absorbs(m)) return true;
+    if (m_replayingWelcome && is("001")) return false;
+    if (m_identifyPending && HandleSecondFactor(m)) return true;
     // Onyx sends directed confirmations for post-registration changes. Its ACCOUNT
     // notification goes to peers and can therefore be absent on this socket.
     if (m_accountRegistered && !m_accountServer.empty()) {
@@ -1515,14 +1656,25 @@ bool CIrcSocket::HandleAccountMessage(const ircv3::Message& m) {
     if (auth == Auth::failed) { FailAccount(); return true; }
     if (auth == Auth::payload) {
         if (!SendAccountProof()) { FailAccount(); return true; }
-        m_capabilities->payload_sent();
+        m_capabilities->payload_sent(std::exchange(m_scramFinalAck, false));
     }
     if (is("001")) {
-        if (m_accountRegistered || !server || auth != Auth::authenticated || p.empty() || p[0].empty()) {
+        if (m_accountRegistered || !server || p.empty() || p[0].empty() ||
+            (auth != Auth::authenticated && auth != Auth::second_factor) || m_secondFactorPending) {
             FailAccount(); return true;
         }
-        m_accountRegistered = true;
         m_accountNick = p[0];
+        if (auth == Auth::second_factor) {
+            // Hold the welcome until the code is accepted.
+            m_heldWelcome = m_lastWelcome;
+            m_secondFactorPending = true;
+            EndAccountTimer();
+            auto* wnd = AfxGetMainWnd();
+            if (m_heldWelcome.empty() || !wnd || !wnd->SetTimer(ID_SECOND_FACTOR, 10, nullptr)) FailAccount();
+            return true;
+        }
+        m_accountRegistered = true;
+        FreePassword(m_pszPassword);
         EndAccountTimer();
         return false;
     }
@@ -1636,6 +1788,7 @@ bool CIrcSocket::FilterRoomTraffic(char*& szLine, std::string& locked) {
         // Onyx can automatically issue a fresh bearer token after login.
         if (!_stricmp(message->command.c_str(), "NOTICE") && !message->parameters.empty() &&
             !_strnicmp(message->parameters.back().c_str(), "SESSIONTOKEN ", 13)) return true;
+        if (usesAccount && message->command == "001" && !m_replayingWelcome) m_lastWelcome = szLine;
         if (usesAccount && HandleAccountMessage(*message)) return true;
         if (!HasQueuedOutput()) m_roomPolicies->output_drained();
         const auto result=m_roomPolicies->receive(*message,VerifiedTls());

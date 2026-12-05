@@ -2160,6 +2160,15 @@ BOOL
 CChatPasswordDialog::OnInitDialog()
 {
 	CCSDialog::OnInitDialog ();
+    if (m_secondFactor) {
+        SetWindowText("Two-factor sign-in");
+        SetDlgItemText(IDC_CREDENTIAL_LABEL, "&Code:");
+        SetDlgItemText(IDC_PASSWORD_PROMPT, "Enter the code from your authenticator app.");
+        GetDlgItem(IDC_REMEMBER_PASSWORD)->ShowWindow(SW_HIDE);
+        static_cast<CEdit*>(GetDlgItem(IDC_PASSWORD))->SetLimitText(8);
+        GetDlgItem(IDC_PASSWORD)->SetFocus();
+        return FALSE;
+    }
     if (CChatServer::UsesSasl(m_accountAuth)) {
         const bool token = m_accountAuth == CChatServer::authtypeSaslToken;
         SetWindowText(token ? "Onyx session token" : "IRC account password");
