@@ -38,8 +38,10 @@ public:
         bool highlight = false;         // one of the user's highlight rules matched
         LONGLONG time = 0;              // when it was said, ms since 1970 UTC; 0 now
         bool history = false;           // replayed from the server's room history
+        const char* replyNick = nullptr;  // the sender of the message this answers
+        const char* replyText = nullptr;  // and its start
     };
-    enum class EventKind { Join, Part, Nick, Info, Joined, Topic };
+    enum class EventKind { Join, Part, Nick, Info, Joined, Topic, React };
 
     // Asks whether a word in a message is the name of someone in the room.
     using MemberTest = bool (*)(void* context, const char* name);
@@ -83,6 +85,7 @@ private:
     void Trim(long incoming);
     void BeginParagraph(Para para, bool gapBefore);
     void Put(const std::string& utf8, const Style& style);
+    void PutRun(const std::string& utf8, const Style& style, const char* face);
     void PutText(const char* text, int length, const DWORD* format, int formats,
                  const Style& base, bool rich);
     void PutTime(LONGLONG time);

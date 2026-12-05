@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "u8text.h"
 #include "classic_format.h"
 #include "..\inc\urlutil.h"
 
@@ -426,7 +427,7 @@ CSize GetFormattedTextExtent(CDC *pdc, LPCTSTR szInput, DWORD cbLen, CDWordArray
 	}
 
 	if (!bSizorPresent(prgdwFormatting))
-		return pdc->GetTextExtent(szInput, cbLen ? cbLen : _tcslen(szInput));
+		return U8Extent(pdc, szInput, cbLen ? cbLen : _tcslen(szInput));
 
 	static short	nFixedPitchIndex = nGetSpecialFontIndex(TRUE);
 	static short	nSymbolIndex = nGetSpecialFontIndex(FALSE);
@@ -480,10 +481,10 @@ CSize GetFormattedTextExtent(CDC *pdc, LPCTSTR szInput, DWORD cbLen, CDWordArray
 				FillMemory(szTransparent, wMaxLen, g_chTransparent);
 				szTransparent[wMaxLen] = g_chEOS;
 			}
-			sizeTmp = pdc->GetTextExtent(szTransparent, wNextLen - wCurLen);
+			sizeTmp = U8Extent(pdc, szTransparent, wNextLen - wCurLen);
 		}
 		else
-			sizeTmp = pdc->GetTextExtent(szInputTmp, wNextLen - wCurLen);
+			sizeTmp = U8Extent(pdc, szInputTmp, wNextLen - wCurLen);
 
 		pdc->SelectObject(pOldFont);
 		fontTmp.DeleteObject();
@@ -559,10 +560,10 @@ CSize GetFormattedTextExtent(CDC *pdc, LPCTSTR szInput, DWORD cbLen, CDWordArray
 				FillMemory(szTransparent, wMaxLen, g_chTransparent);
 				szTransparent[wMaxLen] = g_chEOS;
 			}
-			sizeTmp = pdc->GetTextExtent(szTransparent, wMaxLen - wCurLen);
+			sizeTmp = U8Extent(pdc, szTransparent, wMaxLen - wCurLen);
 		}
 		else
-			sizeTmp = pdc->GetTextExtent(szInputTmp, wMaxLen - wCurLen);
+			sizeTmp = U8Extent(pdc, szInputTmp, wMaxLen - wCurLen);
 
 		// pdc->GetTextMetrics(&tm);
 

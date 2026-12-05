@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "u8text.h"
 #include "client.h"
 
 #include "chat.h"
@@ -62,7 +63,7 @@ int BreakIntoLines(CDC *dc, int iMaxWidth, char *szString, char *rgszStarts[], i
 		szLineEnd = GetNextEnd(szLineEnd);
 		szLastLength = iThisLength;
 		iThisLength = szLineEnd - szString;
-		CSize dwExtent = dc->GetTextExtent(szString, iThisLength);
+		CSize dwExtent = U8Extent(dc, szString, iThisLength);
 		if (dwExtent.cx <= iMaxWidth)
 		{
 			if (!(*szLineEnd))
@@ -465,7 +466,7 @@ void CBWoodringNormal::Draw(CDC* dc, POINT *ul, RECT *dmgArea)
 	int iBaseY = 0;
 	for (int i = 0; i < m_fInfo->nLines; i++)
 	{
-		dc->TextOut(m_fInfo->leftX[i],
+		U8TextOut(dc, m_fInfo->leftX[i],
 					iBaseY,
 					m_fInfo->starts[i],
 					m_fInfo->lengths[i]);
@@ -502,7 +503,7 @@ void CBWoodringWhisper::Draw(CDC* dc, POINT *ul, RECT *dmgArea)
 	int iBaseY = 0;
 	for (int i = 0; i < m_fInfo->nLines; i++)
 	{
-		dc->TextOut(m_fInfo->leftX[i],
+		U8TextOut(dc, m_fInfo->leftX[i],
 					iBaseY,
 					m_fInfo->starts[i],
 					m_fInfo->lengths[i]);
@@ -661,7 +662,7 @@ void CLabel::Draw(CDC *dc, POINT *ul, RECT *dmgArea)
 	char*	rgszStarts[30];
 
 	CFont*	oldFont = dc->SelectObject(m_fontI->m_font);
-	CSize	dwExtent = dc->GetTextExtent(m_str, strlen(m_str));
+	CSize	dwExtent = U8Extent(dc, m_str, strlen(m_str));
 	int		iDesiredWidth = m_bbox.Right - m_bbox.Left;
 	int		nLines = ::BreakIntoLines(dc, iDesiredWidth, m_str, rgszStarts, rgiLengths, rgiWidths);
 	int		iStartTop = m_bbox.Top;
@@ -674,7 +675,7 @@ void CLabel::Draw(CDC *dc, POINT *ul, RECT *dmgArea)
 			iLeftText = m_bbox.Left;
 		else
 			iLeftText = m_bbox.Left + ((CUnitPanelPage::unitWidth - rgiWidths[i]) / 2); // Kludge - fix
-		dc->TextOut(iLeftText,
+		U8TextOut(dc, iLeftText,
 					iStartTop,
 					rgszStarts[i],
 					rgiLengths[i]);
@@ -711,7 +712,7 @@ int CLabel::BreakIntoLines(CFormatInfo &fInfo)
 {
 	CDC*	dc = GetClientDC();
 	CFont*	oldFont = dc->SelectObject(m_fontI->m_font);
-	CSize	dwExtent = dc->GetTextExtent(m_str, strlen(m_str));
+	CSize	dwExtent = U8Extent(dc, m_str, strlen(m_str));
 	int		iDesiredWidth = m_bbox.Right - m_bbox.Left;
 	
 	fInfo.m_nLines = ::BreakIntoLines(dc, iDesiredWidth, m_str, fInfo.m_rgszStarts,
@@ -744,7 +745,7 @@ int CLabel::AreaEstimate(int* piLen, int* piLineHeight)
 {
 	CDC*	dc = GetClientDC();
 	CFont*	oldFont = dc->SelectObject(m_fontI->m_font);
-	CSize	dwExtent = dc->GetTextExtent(m_str, strlen(m_str));
+	CSize	dwExtent = U8Extent(dc, m_str, strlen(m_str));
 
 	dc->SelectObject(oldFont);
 	

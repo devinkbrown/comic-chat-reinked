@@ -23,6 +23,7 @@ constexpr char kEllipsis[] = "\xE2\x80\xA6";
 constexpr char kPencil[] = "\xE2\x9C\x8E";
 constexpr char kQuoteBar[] = "\xE2\x96\x8E";
 constexpr char kStar[] = "\xE2\x98\x85";
+constexpr char kReplyArrow[] = "\xE2\x86\xAA";
 
 std::string Narrow(const wchar_t* text, int length)
 {
@@ -370,7 +371,41 @@ void CTranscript::BeginParagraph(Para para, bool gapBefore)
     SendMessage(m_hwnd, EM_SETPARAFORMAT, 0, reinterpret_cast<LPARAM>(&format));
 }
 
+// The rich edit control does not fall back to other fonts, so symbols and
+// emoji go in the Windows fonts that have them.
 void CTranscript::Put(const std::string& utf8, const Style& style)
+{
+    if (utf8.empty()) return;
+    enum { Text, Symbol, Emoji };
+    auto classify = [](unsigned long c, int previous) {
+        if (c >= 0x1F000 || ((c == 0xFE0F || c == 0x200D || (c >= 0x1F3FB && c <= 0x1F3FF)) && previous == Emoji))
+            return static_cast<int>(Emoji);
+        if (c >= 0x2190 && c <= 0x2BFF) return static_cast<int>(Symbol);
+        if (c == 0xFE0F || c == 0x200D) return previous;
+        return static_cast<int>(Text);
+    };
+    size_t runStart = 0;
+    int runKind = Text;
+    for (size_t i = 0; i < utf8.size();) {
+        const unsigned char lead = static_cast<unsigned char>(utf8[i]);
+        const size_t n = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
+        unsigned long c = n == 1 ? lead : lead & (0xFF >> (n + 1));
+        for (size_t k = 1; k < n && i + k < utf8.size(); ++k)
+            c = (c << 6) | (static_cast<unsigned char>(utf8[i + k]) & 0x3F);
+        const int kind = classify(c, runKind);
+        if (kind != runKind && i > runStart) {
+            PutRun(utf8.substr(runStart, i - runStart), style,
+                   runKind == Emoji ? "Segoe UI Emoji" : runKind == Symbol ? "Segoe UI Symbol" : nullptr);
+            runStart = i;
+        }
+        runKind = kind;
+        i += n;
+    }
+    PutRun(utf8.substr(runStart), style,
+           runKind == Emoji ? "Segoe UI Emoji" : runKind == Symbol ? "Segoe UI Symbol" : nullptr);
+}
+
+void CTranscript::PutRun(const std::string& utf8, const Style& style, const char* face)
 {
     if (utf8.empty()) return;
     CHARFORMAT2 format = {};
@@ -385,6 +420,11 @@ void CTranscript::Put(const std::string& utf8, const Style& style)
         lstrcpynA(format.szFaceName, m_face.c_str(), LF_FACESIZE);
         format.bCharSet = m_charset;
         format.bPitchAndFamily = m_pitch;
+    }
+    if (face) {
+        lstrcpynA(format.szFaceName, face, LF_FACESIZE);
+        format.bCharSet = DEFAULT_CHARSET;
+        format.bPitchAndFamily = VARIABLE_PITCH | FF_SWISS;
     }
     format.yHeight = style.compact ? max(120L, m_size - 20) : m_size;
     format.crTextColor = style.color == CLR_INVALID ? ui::WindowText() : style.color;
@@ -738,6 +778,20 @@ void CTranscript::Message(const Line& line)
         Put("\t", Style());
     }
 
+    // A reply first quotes the start of what it answers, on a line of its own.
+    if (line.replyNick && *line.replyNick) {
+        Style quote = muted;
+        quote.compact = true;
+        Put(std::string(kReplyArrow) + " ", quote);
+        Style to = quote;
+        to.bold = true;
+        to.color = ui::NickColor(line.replyNick);
+        Put(Utf8(line.replyNick), to);
+        quote.italic = true;
+        Put(": " + Utf8(line.replyText ? line.replyText : ""), quote);
+        Put("\v", Style());
+    }
+
     if (line.to && *line.to && (line.kind == Kind::Whisper || line.kind == Kind::Room)) {
         Style where = muted;
         where.italic = true;
@@ -809,6 +863,7 @@ void CTranscript::Event(EventKind kind, const char* nick, char rank, const char*
     case EventKind::Info: mark = "i"; glyph.color = ui::ToneColor(ui::Tone::Info); glyph.bold = true; break;
     case EventKind::Joined: mark = kRightQuote; glyph.color = ui::ToneColor(ui::Tone::Accent); glyph.bold = true; break;
     case EventKind::Topic: mark = kStar; glyph.color = ui::ToneColor(ui::Tone::Warning); break;
+    case EventKind::React: mark = "+"; glyph.color = ui::ToneColor(ui::Tone::Accent); glyph.bold = true; break;
     }
     Put(mark, glyph);
     Put("\t", Style());
@@ -844,6 +899,12 @@ void CTranscript::Event(EventKind kind, const char* nick, char rank, const char*
         strong.bold = true;
         strong.color = ui::ToneColor(ui::Tone::Accent);
         PutText(detail, detailLength, format, formats, strong, false);
+        break;
+    }
+    case EventKind::React: {
+        Put(Utf8(nick), who);
+        Put(" reacted ", muted);
+        PutText(detail, detailLength, format, formats, muted, false);
         break;
     }
     case EventKind::Topic: {

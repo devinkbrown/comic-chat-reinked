@@ -574,6 +574,9 @@ public:
     // The first member list of a room we joined is complete.
     void RoomJoined(const char* channel);
     void ShowJoinSummary(const char* channel);
+    // The say box of a room changed: tell the room we are typing, or that
+    // we stopped. Nothing is sent where the server does not carry tags.
+    void NoteTyping(const char* channel, bool typing);
 protected:
     void OnTransportReady() override;
     void ReceivePlain(const unsigned char* bytes, size_t length) override;
@@ -583,6 +586,11 @@ protected:
 // When the line being handled was sent (ms since 1970 UTC, 0: now) and
 // whether it comes from the room history.
 LONGLONG CurrentLineTime();
+// The message the line being handled replies to: its sender (null for none)
+// and its start.
+const char* CurrentLineReplyNick();
+const char* CurrentLineReplyText();
+void NoteSentLine(const char* line);
 void EndCurrentLine();
 bool CurrentLineHistory();
 

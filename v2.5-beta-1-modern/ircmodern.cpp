@@ -26,9 +26,80 @@ LONGLONG g_lineTime = 0;
 bool g_lineHistory = false;
 
 // The capabilities the client can use, guest or signed in.
-const char* const kWanted[] = { "server-time", "message-tags", "batch", "draft/chathistory", "multi-prefix" };
+const char* const kWanted[] = { "server-time", "message-tags", "batch", "draft/chathistory", "multi-prefix",
+                                "draft/react", "draft/reply" };
 
 bool IsRoom(const std::string& target) { return !target.empty() && (target[0] == '#' || target[0] == '&'); }
+
+// What was said, by message id, so replies and reactions can quote it.
+struct Said { std::string nick, text; };
+std::map<std::string, Said>& SaidById()
+{
+    static std::map<std::string, Said> said;
+    return said;
+}
+std::vector<std::string>& SaidOrder()
+{
+    static std::vector<std::string> order;
+    return order;
+}
+
+void RememberSaid(const std::string& msgid, const std::string& nick, std::string text)
+{
+    if (msgid.empty() || SaidById().count(msgid)) return;
+    if (!_strnicmp(text.c_str(), "\x01" "ACTION ", 8)) {
+        text = nick + text.substr(7);
+        if (!text.empty() && text.back() == '\x01') text.pop_back();
+    }
+    SaidById()[msgid] = { nick, text };
+    SaidOrder().push_back(msgid);
+    if (SaidOrder().size() > 2000) {
+        for (size_t i = 0; i < 500; ++i) SaidById().erase(SaidOrder()[i]);
+        SaidOrder().erase(SaidOrder().begin(), SaidOrder().begin() + 500);
+    }
+}
+
+// The start of a message, plain, cut at a character boundary.
+std::string Snippet(const std::string& text)
+{
+    std::string plain;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        if (c == 3) {   // colour code and its numbers
+            for (int digits = 0; digits < 2 && i + 1 < text.size() && isdigit(static_cast<unsigned char>(text[i + 1])); ++digits) ++i;
+            if (i + 2 < text.size() && text[i + 1] == ',' && isdigit(static_cast<unsigned char>(text[i + 2]))) {
+                ++i;
+                for (int digits = 0; digits < 2 && i + 1 < text.size() && isdigit(static_cast<unsigned char>(text[i + 1])); ++digits) ++i;
+            }
+            continue;
+        }
+        if (c < 32) continue;
+        plain += text[i];
+    }
+    if (plain.size() <= 64) return plain;
+    size_t cut = 60;
+    while (cut > 0 && (static_cast<unsigned char>(plain[cut]) & 0xC0) == 0x80) --cut;
+    return plain.substr(0, cut) + "\xE2\x80\xA6";
+}
+
+std::string EscapeTag(const std::string& value)
+{
+    std::string out;
+    for (char c : value) {
+        switch (c) {
+        case ';': out += "\\:"; break;
+        case ' ': out += "\\s"; break;
+        case '\\': out += "\\\\"; break;
+        case '\r': out += "\\r"; break;
+        case '\n': out += "\\n"; break;
+        default: out += c;
+        }
+    }
+    return out;
+}
+
+// The reply context of the line being handled, for the text view.
+std::string g_replyNick, g_replyText;
 
 std::string Lower(std::string text)
 {
@@ -142,8 +213,28 @@ void CALLBACK TypingTick(HWND, UINT, UINT_PTR, DWORD)
 
 } // namespace
 
+// Our own typing: the room we told, and when.
+std::string g_myTypingRoom;
+ULONGLONG g_myTypingSent = 0;
+
 LONGLONG CurrentLineTime() { return g_lineTime; }
-void EndCurrentLine() { g_lineTime = 0; g_lineHistory = false; }
+const char* CurrentLineReplyNick() { return g_replyNick.empty() ? nullptr : g_replyNick.c_str(); }
+const char* CurrentLineReplyText() { return g_replyText.c_str(); }
+
+// A message to the room ends our typing there without a "done".
+void NoteSentLine(const char* line)
+{
+    if (g_myTypingRoom.empty() || !line) return;
+    const char* at = line;
+    if (*at == '@') { at = strchr(at, ' '); if (!at) return; ++at; }
+    if (_strnicmp(at, "PRIVMSG ", 8) && _strnicmp(at, "NOTICE ", 7)) return;
+    at = strchr(at, ' ');
+    if (!at) return;
+    ++at;
+    const size_t n = g_myTypingRoom.size();
+    if (!_strnicmp(at, g_myTypingRoom.c_str(), n) && at[n] == ' ') g_myTypingRoom.clear();
+}
+void EndCurrentLine() { g_lineTime = 0; g_lineHistory = false; g_replyNick.clear(); g_replyText.clear(); }
 bool CurrentLineHistory() { return g_lineHistory; }
 
 void CIrcSocket::ResetModern()
@@ -154,6 +245,7 @@ void CIrcSocket::ResetModern()
     m_historyBatches.clear();
     m_historyWanted.clear();
     m_heldHistory.clear();
+    g_myTypingRoom.clear();
     for (auto& [key, typers] : g_typing) typers.clear();
     for (const auto& [key, name] : g_roomNames) ShowTyping(key);
     g_typing.clear();
@@ -247,13 +339,21 @@ bool CIrcSocket::HandleModernTraffic(const ircv3::Message& message, bool usesAcc
     if (const std::string* batch = Tag(message, "batch")) {
         const auto it = m_historyBatches.find(*batch);
         if (it != m_historyBatches.end()) {
-            // Only what people said: joins, parts and typing are not history.
-            if ((is("PRIVMSG") || is("NOTICE")) && p.size() == 2 && IsRoom(p[0]) &&
-                (p[1].empty() || p[1][0] != '\x01' || !_strnicmp(p[1].c_str(), "\x01" "ACTION ", 8)) &&
-                it->second.lines.size() < 500) {
+            // Only what people said and how they reacted: joins, parts and
+            // typing are not history.
+            const std::string* react = Tag(message, "+draft/react");
+            const bool said = (is("PRIVMSG") || is("NOTICE")) && p.size() == 2 && IsRoom(p[0]) &&
+                              (p[1].empty() || p[1][0] != '\x01' || !_strnicmp(p[1].c_str(), "\x01" "ACTION ", 8));
+            const bool reacted = is("TAGMSG") && react && !p.empty() && IsRoom(p[0]);
+            if ((said || reacted) && it->second.lines.size() < 500) {
                 const std::string* time = Tag(message, "time");
-                it->second.lines.push_back({ time ? ParseServerTime(*time) : 0,
-                                             ":" + message.prefix + " " + message.command + " " + p[0] + " :" + p[1] });
+                std::string tags;
+                for (const char* name : { "msgid", "+draft/reply", "+draft/react" })
+                    if (const std::string* value = Tag(message, name))
+                        tags += (tags.empty() ? "@" : ";") + std::string(name) + "=" + EscapeTag(*value);
+                std::string line = (tags.empty() ? "" : tags + " ") + ":" + message.prefix + " " + message.command + " " + p[0];
+                if (said) line += " :" + p[1];
+                it->second.lines.push_back({ time ? ParseServerTime(*time) : 0, line });
             }
             return true;
         }
@@ -266,6 +366,35 @@ bool CIrcSocket::HandleModernTraffic(const ircv3::Message& message, bool usesAcc
         return true;
     }
 
+    // Reactions: a quiet line naming the message reacted to.
+    if (is("TAGMSG") && p.size() >= 1 && IsRoom(p[0]) && !message.prefix.empty()) {
+        if (const std::string* react = Tag(message, "+draft/react")) {
+            CTextView* view = RoomTextView(p[0].c_str());
+            const std::string* to = Tag(message, "+draft/reply");
+            if (view && !react->empty() && react->size() <= 64) {
+                std::string detail = *react;
+                const auto said = to ? SaidById().find(*to) : SaidById().end();
+                if (said != SaidById().end())
+                    detail += " to " + said->second.nick + ": " + Snippet(said->second.text);
+                view->m_transcript.Event(CTranscript::EventKind::React, NickOf(message.prefix).c_str(), 0,
+                                         detail.c_str(), nullptr, 0, g_lineTime);
+            }
+            return true;
+        }
+    }
+    if ((is("PRIVMSG") || is("NOTICE")) && p.size() == 2 && IsRoom(p[0]) && !message.prefix.empty()) {
+        if (const std::string* msgid = Tag(message, "msgid"))
+            RememberSaid(*msgid, NickOf(message.prefix), p[1]);
+        g_replyNick.clear();
+        g_replyText.clear();
+        if (const std::string* to = Tag(message, "+draft/reply")) {
+            const auto said = SaidById().find(*to);
+            if (said != SaidById().end()) {
+                g_replyNick = said->second.nick;
+                g_replyText = Snippet(said->second.text);
+            }
+        }
+    }
     // Typing: a line at the bottom of the room's text view.
     if (is("TAGMSG")) {
         if (p.size() >= 1 && IsRoom(p[0]) && !message.prefix.empty()) {
@@ -335,6 +464,26 @@ void CIrcSocket::ReleaseHistory()
         } else {
             ++i;
         }
+    }
+}
+
+void CIrcSocket::NoteTyping(const char* channel, bool typing)
+{
+    if (!channel || !IsRoom(channel) || !m_bRegistered || !HasCap("message-tags") ||
+        (m_roomPolicies->active() && !m_roomPolicies->allows(channel))) return;
+    const ULONGLONG now = GetTickCount64();
+    const bool sameRoom = !_stricmp(g_myTypingRoom.c_str(), channel);
+    if (typing) {
+        // Others keep showing it for six seconds: repeat it every three.
+        if (sameRoom && now - g_myTypingSent < 3000) return;
+        if (!g_myTypingRoom.empty() && !sameRoom)
+            CClassicIrcTransport::QueueLine(("@+typing=done TAGMSG " + g_myTypingRoom + "\r\n").c_str());
+        CClassicIrcTransport::QueueLine((std::string("@+typing=active TAGMSG ") + channel + "\r\n").c_str());
+        g_myTypingRoom = channel;
+        g_myTypingSent = now;
+    } else if (sameRoom) {
+        CClassicIrcTransport::QueueLine((std::string("@+typing=done TAGMSG ") + channel + "\r\n").c_str());
+        g_myTypingRoom.clear();
     }
 }
 

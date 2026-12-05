@@ -56,14 +56,66 @@ void SetFlag(DWORD &dw, DWORD dwMask, BOOL bValue)
 		dw &= ~dwMask;
 }
 
+namespace {
+CMOTD *g_pMOTD = NULL;		// the open message of the day, if any
+}
+
+// Shows the message of the day in its own window, which does not take the
+// focus from the chat or stop it while it is open.
 void ShowMOTD(const char *szLUsers, const char *szMOTD)
 {
-	CMOTD motdDlg;
-	motdDlg.m_strLUSER = szLUsers;
-	motdDlg.m_strMOTD = szMOTD;
-	motdDlg.m_bShowMOTD = ISTRUE(theApp.m_flags1 & F1_SHOWMOTD);
-	theApp.DoModalDlg (&motdDlg);
-	SetFlag(theApp.m_flags1, F1_SHOWMOTD, motdDlg.m_bShowMOTD);
+	if (g_pMOTD && ::IsWindow(g_pMOTD->m_hWnd))
+		g_pMOTD->DestroyWindow();
+	CMOTD *dlg = new CMOTD(AfxGetMainWnd());
+	dlg->m_strLUSER = szLUsers;
+	dlg->m_strMOTD = szMOTD;
+	dlg->m_bShowMOTD = ISTRUE(theApp.m_flags1 & F1_SHOWMOTD);
+	if (!dlg->Create(CMOTD::IDD, AfxGetMainWnd()))
+	{
+		delete dlg;
+		return;
+	}
+	g_pMOTD = dlg;
+	dlg->ShowWindow(SW_SHOWNOACTIVATE);
+}
+
+void CMOTD::OnOK()
+{
+	UpdateData(TRUE);
+	SetFlag(theApp.m_flags1, F1_SHOWMOTD, m_bShowMOTD);
+	DestroyWindow();
+}
+
+void CMOTD::OnCancel()
+{
+	UpdateData(TRUE);
+	SetFlag(theApp.m_flags1, F1_SHOWMOTD, m_bShowMOTD);
+	DestroyWindow();
+}
+
+void CMOTD::PostNcDestroy()
+{
+	if (g_pMOTD == this)
+		g_pMOTD = NULL;
+	delete this;
+}
+
+void CMOTD::PutServerText(const CString& text, COLORREF color)
+{
+	CHARFORMAT cf = {};
+	cf.cbSize = sizeof(cf);
+	cf.dwMask = CFM_COLOR;
+	cf.crTextColor = color;
+	m_edit.SetSelectionCharFormat(cf);
+	if (text.IsEmpty())
+		return;
+	if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, text.GetLength(), NULL, 0) > 0)
+	{
+		SETTEXTEX set = { ST_SELECTION, CP_UTF8 };
+		m_edit.SendMessage(EM_SETTEXTEX, (WPARAM) &set, (LPARAM) (const char *) text);
+	}
+	else
+		m_edit.ReplaceSel(text);
 }
 
 
@@ -75,20 +127,20 @@ BOOL CMOTD::OnInitDialog()
 	GetDlgItem(IDC_EDITPOS)->GetWindowRect(&editDims);
 	ScreenToClient(&editDims);
 	VERIFY(m_edit.Create(WS_TABSTOP | WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER | ES_READONLY, editDims, this, 5 ));
-	CHARFORMAT cf;
+	// Server banners are often drawn in characters: keep them in columns.
+	CHARFORMAT cf = {};
 	cf.cbSize = sizeof(cf);
-	cf.dwMask = CFM_COLOR;
-	cf.crTextColor = ui::ToneColor(ui::Tone::Info);
-	m_edit.SetSelectionCharFormat(cf);
-	m_edit.ReplaceSel(m_strLUSER);
+	cf.dwMask = CFM_FACE | CFM_SIZE | CFM_CHARSET;
+	lstrcpynA(cf.szFaceName, "Consolas", LF_FACESIZE);
+	cf.yHeight = 180;
+	cf.bCharSet = DEFAULT_CHARSET;
+	m_edit.SetDefaultCharFormat(cf);
+	m_edit.SetBackgroundColor(FALSE, ui::Window());
+	PutServerText(m_strLUSER, ui::ToneColor(ui::Tone::Info));
 	if (!m_strLUSER.IsEmpty()) m_edit.ReplaceSel("\n");
-	cf.crTextColor = ui::WindowText();
-	m_edit.SetSelectionCharFormat(cf);
-	m_edit.ReplaceSel(m_strMOTD);
-	m_edit.SetFocus ();
+	PutServerText(m_strMOTD, ui::WindowText());
 	m_edit.SetSel (0, 0);
-	return FALSE;  // return TRUE unless you set the focus to a control
-	              // EXCEPTION: OCX Property Pages should return FALSE
+	return FALSE;  // the chat keeps the focus
 }
 
 

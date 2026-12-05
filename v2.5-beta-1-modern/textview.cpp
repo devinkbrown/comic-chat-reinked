@@ -20,6 +20,8 @@
 
 LONGLONG CurrentLineTime();
 bool CurrentLineHistory();
+const char* CurrentLineReplyNick();
+const char* CurrentLineReplyText();
 const char *GetMyScreenName();
 
 #define IDC_RICHEDIT	501
@@ -355,7 +357,8 @@ void CTextView::TextLine(CUserInfo *puiSender, const char *szSenderNickname, con
 		line.nick = TranscriptName(puiSender, szSenderNickname);
 	if (puiSender)
 		line.rank = puiSender->RankSymbol();
-	line.self = (puiSender && puiSender->IsSelf()) || (line.nick && szMe && !_stricmp(line.nick, szMe));
+	line.self = (puiSender && puiSender->IsSelf()) || (line.nick && szMe && !_stricmp(line.nick, szMe)) ||
+				(szSenderNickname && GetMyNickName() && !_stricmp(szSenderNickname, GetMyNickName()));
 	line.me = szMe;
 	line.to = strTo.IsEmpty() ? NULL : (const char *) strTo;
 	line.text = szLine;
@@ -364,6 +367,8 @@ void CTextView::TextLine(CUserInfo *puiSender, const char *szSenderNickname, con
 	line.highlight = cHighlightType >= 0;
 	line.time = CurrentLineTime();
 	line.history = CurrentLineHistory();
+	line.replyNick = CurrentLineReplyNick();
+	line.replyText = CurrentLineReplyText();
 	m_transcript.Message(line);
 }
 

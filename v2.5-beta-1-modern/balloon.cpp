@@ -4,6 +4,7 @@
 #include <vector>
 #include <span>
 #include "stdafx.h"
+#include "u8text.h"
 #include "chat.h"
 
 #include "userinfo.h"
@@ -92,8 +93,36 @@ void DrawPoints(CDC *pdc, POINT *p, int nPts)
 		DrawPoint(pdc, p[i]);
 }
 
+// Upper-cases UTF-8 text in place, one character at a time; a character whose
+// capital takes a different number of bytes stays as it is.
+static bool CapitalizeUtf8(char *str)
+{
+	const int length = (int) strlen(str);
+	std::wstring wide;
+	if (!U8Widen(str, length, wide))
+		return false;
+	for (int i = 0; i < length;)
+	{
+		const int n = U8CharLength(str + i, 1);
+		wchar_t one[3] = {};
+		const int units = MultiByteToWideChar(CP_UTF8, 0, str + i, n, one, 2);
+		if (units > 0)
+		{
+			CharUpperBuffW(one, units);
+			char upper[8] = {};
+			if (WideCharToMultiByte(CP_UTF8, 0, one, units, upper, sizeof(upper), NULL, NULL) == n)
+				memcpy(str + i, upper, n);
+		}
+		i += n;
+	}
+	return true;
+}
+
 void Capitalize(char *str)
 {
+	// Text from the server is UTF-8.
+	if (CapitalizeUtf8(str))
+		return;
 	DWORD lcid;
 	unsigned char *cptr;
 	switch (theApp.m_charSet) {
@@ -175,9 +204,9 @@ void ForceLineBreak(CDC *pdc, char *szString, CDWordArray *prgdwFormatting, int 
 	
 	while (TRUE)
 	{
-		iLastCharWidth = GetMime() ? iBytesofChar(szString[iLength]) : 1;
+		iLastCharWidth = U8CharLength(szString + iLength, GetMime() ? iBytesofChar(szString[iLength]) : 1);
 		iLength += iLastCharWidth;
-		// REGISB: original: CSize sizeExtent = pdc->GetTextExtent(szString, iLength);
+		// REGISB: original: CSize sizeExtent = U8Extent(pdc, szString, iLength);
 		sizeExtent = GetFormattedTextExtent(pdc, szString, iLength, prgdwFormatting);
 		if (szString[iLength] && (sizeExtent.cx <= iMaxWidth))
 		{
@@ -741,7 +770,7 @@ void CLabel::Draw(CDC *pdc, POINT *ul, RECT *dmgArea)
 	else
 		for (int i = 0; i < fi.m_nLines; i++)
 		{
-			pdc->TextOut(fi.m_rgiLeftX[i],
+			U8TextOut(pdc, fi.m_rgiLeftX[i],
 						 iBaseY,
 						 fi.m_rgszStarts[i],
 						 fi.m_rgiLengths[i]);
@@ -905,10 +934,10 @@ int CLabel::iDrawFormattedTextLine(CDC *pdc, int iLeftX, int iBaseY, char *szChu
 		FillMemory(szChunkTmp, iChunkLen, g_chTransparent);
 		szChunkTmp[iChunkLen] = g_chEOS;
 
-		size = pdc->GetTextExtent(szChunkTmp, iChunkLen);
+		size = U8Extent(pdc, szChunkTmp, iChunkLen);
 	}
 	else
-		size = pdc->GetTextExtent(szChunkStart, iChunkLen);
+		size = U8Extent(pdc, szChunkStart, iChunkLen);
 
 	if (*pbURLHit)
 	{
@@ -921,7 +950,7 @@ int CLabel::iDrawFormattedTextLine(CDC *pdc, int iLeftX, int iBaseY, char *szChu
 	else
 	{
 		// we want to display the text
-		pdc->TextOut(iLeftX, iBaseY - (m_fontI->m_lineHeight - size.cy) / 2, szChunkTmp ? szChunkTmp : szChunkStart, iChunkLen);
+		U8TextOut(pdc, iLeftX, iBaseY - (m_fontI->m_lineHeight - size.cy) / 2, szChunkTmp ? szChunkTmp : szChunkStart, iChunkLen);
 	}
 
 	pdc->SetTextColor(crOldColor);
@@ -972,7 +1001,7 @@ void CStarLabel::Draw(CDC *pdc, POINT *ul, RECT *dmgArea)
 
 	pdc->SetBkMode(TRANSPARENT);
 
-	DrawTextEx(pdc->m_hDC, fi.m_rgszStarts[0], -1, &rect, DT_LEFT | DT_NOPREFIX | DT_SINGLELINE | DT_END_ELLIPSIS, NULL);
+	U8DrawTextEx(pdc->m_hDC, fi.m_rgszStarts[0], &rect, DT_LEFT | DT_NOPREFIX | DT_SINGLELINE | DT_END_ELLIPSIS);
 
 	pdc->SelectObject(pOldFont);
 	pdc->SetTextColor(crOldColor);
@@ -1101,7 +1130,7 @@ void CBalloon::DrawText(CDC *pdc)
 	int iBaseY = 0;
 	for (int i = 0; i < m_fInfo->m_nLines; i++)
 	{
-		pdc->TextOut(m_fInfo->m_rgiLeftX[i],
+		U8TextOut(pdc, m_fInfo->m_rgiLeftX[i],
 					iBaseY,
 					m_fInfo->m_rgszStarts[i],
 					m_fInfo->m_rgiLengths[i]);

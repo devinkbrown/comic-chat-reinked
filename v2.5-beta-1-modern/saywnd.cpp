@@ -989,6 +989,10 @@ CSayWnd::OnSayEditChanged()
             if (!SafeHeldRoomCommand(str,true)) m_wndSayCtrl.bEmptyAndIndent();
             return;
         }
+        // Let the room see that we are typing (not for commands or whispers).
+        if (currentRoom && currentRoom->GetType() == PC_IRC && !currentRoom->m_strChannel.IsEmpty())
+            serverConn.NoteTyping(currentRoom->m_strChannel,
+                                  !m_bWhisperSay && !str.IsEmpty() && str[0] != '/');
         ChatPreSendText (str);
 	}
 }

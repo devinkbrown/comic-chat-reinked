@@ -42,6 +42,12 @@ protected:
 	//{{AFX_MSG(CMOTD)
 	virtual BOOL OnInitDialog();
 	//}}AFX_MSG
+	// The dialog stays open beside the chat instead of blocking it.
+	virtual void OnOK();
+	virtual void OnCancel();
+	virtual void PostNcDestroy();
+	// Adds server text, which is UTF-8 or else in the Windows code page.
+	void PutServerText(const CString& text, COLORREF color);
 	DECLARE_MESSAGE_MAP()
 };
 

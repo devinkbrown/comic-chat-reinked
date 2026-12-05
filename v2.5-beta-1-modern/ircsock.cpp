@@ -1202,6 +1202,7 @@ BOOL CIrcSocket::QueueLine(const char* line) {
     }
     if (HasQueuedOutput() && !m_roomPolicies->queued_allowed()) {FailWrite(WSAEACCES); return FALSE;}
     const BOOL accepted=CClassicIrcTransport::QueueLine(line);
+    if (accepted) NoteSentLine(line);
     if (!HasQueuedOutput()) m_roomPolicies->output_drained();
     return accepted;
 }
@@ -1413,7 +1414,7 @@ void CIrcSocket::BeginAccountLogin(const char* nick, const char* realName) {
 #else
     // Every member status, not only the highest, so ranks the classic list lacks still parse.
     const auto start = m_capabilities->begin({"multi-prefix","server-time","message-tags","batch",
-                                              "draft/chathistory"}, mechanism);
+                                              "draft/chathistory","draft/react","draft/reply"}, mechanism);
 #endif
     auto* wnd = AfxGetMainWnd();
     m_accountDeadline = GetTickCount64() + 30000;
