@@ -45,8 +45,8 @@ LRESULT CTabBar::OnChatDpiChanged(WPARAM, LPARAM)
     if (!m_tabCtrl.GetSafeHwnd()) return 0;
     LOGFONT font = {};
     theApp.m_fontGui.GetLogFont(&font);
-    font.lfHeight = -DpiScale(13);
-    font.lfWeight = FW_SEMIBOLD;
+    font.lfHeight = -DpiScale(12);
+    font.lfWeight = FW_NORMAL;
     lstrcpyn(font.lfFaceName, _T("Segoe UI"), LF_FACESIZE);
     CFont next;
     if (next.CreateFontIndirect(&font)) {

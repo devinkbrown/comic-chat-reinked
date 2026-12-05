@@ -16,6 +16,7 @@
 #include "dib.h"
 #include "pageview.h"
 #include "ui.h"
+#include "uitheme.h"
 #include "sounddlg.h"
 #include "format.h"
 #include "colordlg.h"
@@ -1060,7 +1061,7 @@ END_MESSAGE_MAP()
 
 void CSayToolBar::OnCustomDraw(NMHDR* header, LRESULT* result)
 {
-    PaintToolbarButton(*this, header, result);
+    PaintToolbarButton(*this, header, result, ui::Window());
 }
 
 INT_PTR

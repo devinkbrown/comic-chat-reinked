@@ -99,7 +99,7 @@ void ApplyToolbarTheme(HWND rebar)
     ::InvalidateRect(rebar, NULL, TRUE);
 }
 
-void PaintToolbarButton(CToolBar& toolbar, NMHDR* header, LRESULT* result)
+void PaintToolbarButton(CToolBar& toolbar, NMHDR* header, LRESULT* result, COLORREF paper)
 {
     const NMCUSTOMDRAW& item = reinterpret_cast<NMTBCUSTOMDRAW*>(header)->nmcd;
     *result = CDRF_DODEFAULT;
@@ -108,7 +108,7 @@ void PaintToolbarButton(CToolBar& toolbar, NMHDR* header, LRESULT* result)
     if (item.dwDrawStage == CDDS_PREPAINT) {
         CRect rect;
         toolbar.GetClientRect(&rect);
-        dc->FillSolidRect(rect, ToolbarPaper());
+        dc->FillSolidRect(rect, paper);
         *result = CDRF_NOTIFYITEMDRAW;
         return;
     }
@@ -129,12 +129,11 @@ void PaintToolbarButton(CToolBar& toolbar, NMHDR* header, LRESULT* result)
     rect.DeflateRect(1, 1);
     // Flat buttons in the Windows style: no frame at rest, a light accent
     // when the pointer is over one, a stronger one when it is checked.
-    const COLORREF paper = ToolbarPaper();
     COLORREF background = paper, outline = paper;
     // Hover and pressed states are tints of the system selection colour.
     const COLORREF accent = ui::Highlight();
-    if (hot) { background = ui::Mix(ui::Face(), accent, 14); outline = ui::Mix(ui::Face(), accent, 32); }
-    if (checked) { background = ui::Mix(ui::Face(), accent, 26); outline = ui::Mix(ui::Face(), accent, 55); }
+    if (hot) { background = ui::Mix(paper, accent, 14); outline = ui::Mix(paper, accent, 32); }
+    if (checked) { background = ui::Mix(paper, accent, 26); outline = ui::Mix(paper, accent, 55); }
     if (hot && checked) outline = accent;
     CPen pen(PS_SOLID, 1, outline);
     CBrush brush(background);
@@ -149,7 +148,7 @@ void PaintToolbarButton(CToolBar& toolbar, NMHDR* header, LRESULT* result)
     const int x = rect.left + (rect.Width() - cxArrow - width) / 2;
     const int y = rect.top + (rect.Height() - height) / 2;
     ::ImageList_DrawEx(images->GetSafeHandle(), button.iBitmap, item.hdc, x, y,
-        width, height, CLR_NONE, ui::Face(), enabled ? ILD_TRANSPARENT : ILD_BLEND50);
+        width, height, CLR_NONE, paper, enabled ? ILD_TRANSPARENT : ILD_BLEND50);
     if (dropdown) {
         const int ax = rect.right - cxArrow / 2 - 1;
         const int ay = rect.CenterPoint().y;
@@ -233,8 +232,8 @@ UINT nID)
 	m_pnIDToolBarsTemp = pnIDToolBars;
 	m_pbVisibilityTemp = pbVisibility;
 	return CCoolBar::Create (pParentWnd, 
-			WS_BORDER|WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS|WS_CLIPCHILDREN|
-			RBS_BANDBORDERS|RBS_VARHEIGHT|RBS_DBLCLKTOGGLE, 
+			WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS|WS_CLIPCHILDREN|
+			RBS_VARHEIGHT|RBS_DBLCLKTOGGLE, 
 			dwStyle, nID);
 }
 
@@ -377,7 +376,7 @@ BOOL bBreakBefore)
 	CRebarBandInfo rbbi;
 	rbbi.fMask = RBBIM_STYLE|RBBIM_CHILD|RBBIM_CHILDSIZE|RBBIM_COLORS|RBBIM_SIZE|RBBIM_ID;
 	rbbi.fStyle = (bBreakBefore ? RBBS_BREAK : 0) | (pToolBar->m_bVisible ? 0 : RBBS_HIDDEN) |
-		RBBS_CHILDEDGE | RBBS_GRIPPERALWAYS;
+		RBBS_NOGRIPPER;
 	rbbi.hwndChild = pToolBar->GetSafeHwnd ();
 	rbbi.cxMinChild = m_bOldVersion ? cx : szHorz.cx - 6;
 	rbbi.cyMinChild = szVert.cy;
@@ -442,6 +441,8 @@ PVOID pvState)	// really a PCOOLBARBANDSAVE, can be NULL.
 		nID = (pcbbs != NULL) ? pcbbs[i].wID : m_pnIDToolBars[i];
 		if (!m_mapToolBars.Lookup (nID, (PVOID&)pToolBar))
 		{
+			if (pcbbs != NULL)
+				continue;		// a toolbar this version no longer has
 			return FALSE;
 		}
 
@@ -483,8 +484,8 @@ PVOID pvState)	// really a PCOOLBARBANDSAVE, can be NULL.
 		for (i = 0; i < nCount; i++)
 		{
 			nID = (pcbbs != NULL) ? pcbbs[i].wID : m_pnIDToolBars[i];
-			VERIFY (m_mapToolBars.Lookup (nID, (PVOID&)pToolBar));
-			RestoreBandMinSize (nID, pToolBar);
+			if (m_mapToolBars.Lookup (nID, (PVOID&)pToolBar))
+				RestoreBandMinSize (nID, pToolBar);
 		}
 	}
 	return TRUE;
@@ -722,8 +723,10 @@ DWORD dwRemove)
 
 extern CChatApp theApp;
 
-static UINT nIDs[] = { 0, 0, IDR_TEXTTOOLBAR, 0 };
-static UINT nShowFlags[] = { SB_TOOLBAR_MAIN, SB_TOOLBAR_MEMBER, SB_TOOLBAR_TEXT, 0 };
+// The text styles live beside the say box (and in the Format menu), so
+// there is no text toolbar any more.
+static UINT nIDs[] = { 0, 0, 0 };
+static UINT nShowFlags[] = { SB_TOOLBAR_MAIN, SB_TOOLBAR_MEMBER, 0 };
 
 BOOL 
 CChatToolBar::Create(

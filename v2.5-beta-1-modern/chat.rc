@@ -159,6 +159,8 @@ BEGIN
     POPUP "&File"
     BEGIN
         MENUITEM "&New Connection...\tCtrl+N",  ID_SESSION_CONNECT
+        MENUITEM "&Disconnect",                 ID_SESSION_DISCONNECT
+        MENUITEM SEPARATOR
         MENUITEM "&Open...\tCtrl+O",            ID_FILE_OPEN
         MENUITEM "&Close",                      ID_FILE_CLOSE
         MENUITEM SEPARATOR
@@ -189,7 +191,6 @@ BEGIN
         BEGIN
             MENUITEM "&Main",                       ID_VIEW_TOOLBAR_MAIN
             MENUITEM "Membe&r",                     ID_VIEW_TOOLBAR_MEMBER
-            MENUITEM "&Text",                       ID_VIEW_TOOLBAR_TEXT
         END
         MENUITEM "Ta&b Bar",                    ID_VIEW_TABBAR
         MENUITEM "&Status Bar",                 ID_VIEW_STATUS_BAR
@@ -223,6 +224,8 @@ BEGIN
         MENUITEM "&Underline\tCtrl+U",          ID_SWITCHUNDERLINED
         MENUITEM "&Fixed Pitch Font\tCtrl+F",   ID_SWITCHFIXEDPITCH
         MENUITEM "&Symbol\tCtrl+D",             ID_SWITCHSYMBOL
+        MENUITEM SEPARATOR
+        MENUITEM "Display &Font...",            ID_SETFONT
     END
     POPUP "&Room"
     BEGIN
@@ -232,10 +235,8 @@ BEGIN
         MENUITEM SEPARATOR
         MENUITEM "&Room List...",               ID_CHATROOM_LIST
         MENUITEM "Room &Properties...",         ID_CHANNELPROPS
-        MENUITEM SEPARATOR
-        MENUITEM "&Connect...",                 ID_SESSION_CONNECT
-        MENUITEM "&Disconnect",                 ID_SESSION_DISCONNECT
 #ifdef COMIC_CHAT_NATIVE_DEVICE_REVIEW
+        MENUITEM SEPARATOR
         MENUITEM "Verify Onyx &devices...",      ID_ONYX_DEVICE_REVIEW
         MENUITEM "Room &call...",               ID_ONYX_ROOM_CALL
 #ifdef COMIC_CHAT_NATIVE_GROUP_ACCEPTANCE
@@ -293,7 +294,6 @@ BEGIN
             MENUITEM SEPARATOR
             MENUITEM "Microsoft &Home Page",        ID_HELP_MSHOMEPAGE
         END
-        MENUITEM "Online &Support",             ID_HELP_ONLINESUPPORT
         MENUITEM "&Release Notes",              ID_HELP_RELEASENOTES
         MENUITEM SEPARATOR
         MENUITEM "&About Microsoft Chat",       ID_APP_ABOUT
@@ -320,7 +320,6 @@ BEGIN
         BEGIN
             MENUITEM "&Main",                       ID_VIEW_TOOLBAR_MAIN
             MENUITEM "Membe&r",                     ID_VIEW_TOOLBAR_MEMBER
-            MENUITEM "&Text",                       ID_VIEW_TOOLBAR_TEXT
         END
         MENUITEM SEPARATOR
         MENUITEM "Comic Stri&p",                ID_VIEW_COMICS
@@ -351,6 +350,8 @@ BEGIN
         MENUITEM "&Underline\tCtrl+U",          ID_SWITCHUNDERLINED
         MENUITEM "&Fixed Pitch Font\tCtrl+F",   ID_SWITCHFIXEDPITCH
         MENUITEM "&Symbol\tCtrl+D",             ID_SWITCHSYMBOL
+        MENUITEM SEPARATOR
+        MENUITEM "Display &Font...",            ID_SETFONT
     END
     POPUP "&Room"
     BEGIN
@@ -409,7 +410,6 @@ BEGIN
             MENUITEM SEPARATOR
             MENUITEM "Microsoft &Home Page",        ID_HELP_MSHOMEPAGE
         END
-        MENUITEM "Online &Support",             ID_HELP_ONLINESUPPORT
         MENUITEM "&Release Notes",              ID_HELP_RELEASENOTES
         MENUITEM SEPARATOR
         MENUITEM "&About Microsoft Chat",       ID_APP_ABOUT
@@ -588,7 +588,6 @@ BEGIN
     BEGIN
         MENUITEM "&Main",                       ID_VIEW_TOOLBAR_MAIN
         MENUITEM "Membe&r",                     ID_VIEW_TOOLBAR_MEMBER
-        MENUITEM "&Text",                       ID_VIEW_TOOLBAR_TEXT
     END
 END
 
@@ -712,10 +711,10 @@ BEGIN
                     SS_REALSIZEIMAGE,0,0,280,137
 END
 
-IDD_ROOMLIST DIALOG DISCARDABLE  0, 0, 310, 186
+IDD_ROOMLIST DIALOG DISCARDABLE  0, 0, 310, 195
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Chat Room List"
-FONT 8, "Segoe UI"
+FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "Show rooms &matching:",IDC_STATIC,7,8,101,10
     EDITTEXT        IDC_TOPIC_EDIT,110,5,193,16,ES_AUTOHSCROLL
@@ -736,20 +735,20 @@ BEGIN
                     UDS_NOTHOUSANDS,286,43,11,17
     CONTROL         "List2",IDC_ROOMLIST,"SysListView32",LVS_REPORT | 
                     LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | 
-                    WS_TABSTOP,7,65,296,64
-    PUSHBUTTON      "&Update",IDC_RESET_LIST,23,136,53,18
-    PUSHBUTTON      "&Members...",IDC_LISTMEMBERS,79,136,55,18
-    DEFPUSHBUTTON   "&Join Room",IDC_GOTO,137,136,52,18
-    PUSHBUTTON      "&Create...",IDC_NEWROOM,192,136,50,18
-    PUSHBUTTON      "Clos&e",IDC_CLOSE_ROOMLIST,245,136,41,18
-    LTEXT           "",IDC_ROOM_CAPTION,7,163,125,10
-    RTEXT           "",IDC_SEARCH_TIME,139,163,164,10
+                    WS_TABSTOP,7,65,296,90
+    LTEXT           "",IDC_ROOM_CAPTION,7,159,125,10
+    RTEXT           "",IDC_SEARCH_TIME,139,159,164,10
+    PUSHBUTTON      "&Update",IDC_RESET_LIST,37,174,50,14
+    PUSHBUTTON      "&Members...",IDC_LISTMEMBERS,91,174,50,14
+    DEFPUSHBUTTON   "&Join Room",IDC_GOTO,145,174,50,14
+    PUSHBUTTON      "&Create...",IDC_NEWROOM,199,174,50,14
+    PUSHBUTTON      "Clos&e",IDC_CLOSE_ROOMLIST,253,174,50,14
 END
 
 IDD_SETTINGSPAGE DIALOG DISCARDABLE  0, 0, 252, 218
 STYLE WS_CHILD | WS_DISABLED | WS_CAPTION | WS_SYSMENU
 CAPTION "Settings"
-FONT 8, "Segoe UI"
+FONT 9, "Segoe UI"
 BEGIN
     GROUPBOX        "Connection",IDC_GROUP0,7,7,236,45
     LTEXT           "If you are speaking mostly to people who are not using Microsoft Chat, check the box below:",
@@ -790,7 +789,7 @@ END
 IDD_PERSONALPAGE_IRC DIALOG DISCARDABLE  0, 0, 252, 218
 STYLE WS_CHILD | WS_DISABLED | WS_CAPTION | WS_SYSMENU
 CAPTION "Personal Info"
-FONT 8, "Segoe UI"
+FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "&Real name:",IDC_STATIC,7,7,80,9
     EDITTEXT        IDC_REALNAME,7,19,238,16,ES_AUTOHSCROLL
@@ -815,7 +814,7 @@ END
 IDD_CHARACTERPAGE DIALOG DISCARDABLE  0, 0, 252, 218
 STYLE WS_CHILD | WS_DISABLED | WS_CAPTION | WS_SYSMENU
 CAPTION "Character"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "&Character:",IDC_STATIC,7,7,34,8
     LISTBOX         IDC_AVLIST,7,21,125,166,LBS_SORT | LBS_NOINTEGRALHEIGHT | 
@@ -830,7 +829,7 @@ END
 IDD_BACKGROUNDPAGE DIALOG DISCARDABLE  0, 0, 252, 218
 STYLE WS_CHILD | WS_DISABLED | WS_CAPTION | WS_SYSMENU
 CAPTION "Background"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "&Background:",IDC_STATIC,7,7,42,8
     LISTBOX         IDC_BACKLIST,7,21,85,166,LBS_SORT | LBS_NOINTEGRALHEIGHT | 
@@ -849,7 +848,7 @@ END
 IDD_KICK DIALOG DISCARDABLE  0, 0, 186, 89
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Kick"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "",IDC_KICKMSG,7,7,170,8
     EDITTEXT        IDC_REASON,7,18,172,27,ES_MULTILINE | ES_AUTOVSCROLL
@@ -860,22 +859,22 @@ BEGIN
     PUSHBUTTON      "Cancel",IDCANCEL,129,68,50,14
 END
 
-IDD_NICKNAME DIALOG DISCARDABLE  0, 0, 188, 71
+IDD_NICKNAME DIALOG DISCARDABLE  0, 0, 188, 86
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Enter New Nickname"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
-    LTEXT           "Static",IDC_STATICNICKNAME,7,7,115,35
-    LTEXT           "&Nickname:",IDC_STATIC,7,51,40,10
-    EDITTEXT        IDC_NEWNICK,56,49,126,14,ES_AUTOHSCROLL
-    DEFPUSHBUTTON   "OK",IDOK,133,7,50,14
-    PUSHBUTTON      "Cancel",IDCANCEL,133,24,50,14
+    LTEXT           "Static",IDC_STATICNICKNAME,7,7,174,30
+    LTEXT           "&Nickname:",IDC_STATIC,7,45,44,10
+    EDITTEXT        IDC_NEWNICK,56,43,125,14,ES_AUTOHSCROLL
+    DEFPUSHBUTTON   "OK",IDOK,77,65,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,131,65,50,14
 END
 
 IDD_CHANNEL DIALOG DISCARDABLE  0, 0, 144, 110
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Enter Room"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "Enter the name of a new or existing chat &room:",
                     IDC_STATIC,7,6,122,17
@@ -890,7 +889,7 @@ IDD_CHANNELPROP DIALOGEX 0, 0, 186, 196
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 EXSTYLE WS_EX_CONTEXTHELP
 CAPTION "Room Properties"
-FONT 8, "MS Sans Serif", 0, 0, 0x1
+FONT 9, "Segoe UI", 0, 0, 0x1
 BEGIN
     LTEXT           "Static",IDC_CHANPROP_MESG,7,7,172,19
     LTEXT           "Chat room &topic:",IDC_STATIC,7,31,107,8
@@ -925,7 +924,7 @@ END
 IDD_BAN DIALOG DISCARDABLE  0, 0, 186, 170
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Ban / UnBan"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "Banned u&sers",IDC_BANMESG,7,7,172,18
     COMBOBOX        IDC_BANNED_USERS,7,26,172,120,CBS_SIMPLE | CBS_SORT | 
@@ -938,7 +937,7 @@ END
 IDD_INVITE DIALOG DISCARDABLE  0, 0, 186, 89
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Invite"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "Nicknames of people to invite to this room:",IDC_STATIC,
                     7,7,170,8
@@ -950,7 +949,7 @@ END
 IDD_SOUND_DLG DIALOGEX 0, 0, 188, 228
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Play Sound"
-FONT 8, "MS Sans Serif", 0, 0, 0x1
+FONT 9, "Segoe UI", 0, 0, 0x1
 BEGIN
     LTEXT           "&Sound file:",IDC_STATIC,7,25,34,8
     CONTROL         "List1",IDC_SOUNDLIST,"SysListView32",LVS_REPORT | 
@@ -970,7 +969,7 @@ END
 IDD_SETTEXTFONT DIALOG DISCARDABLE  13, 54, 264, 261
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Set Text Font"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "Choose a &message type to change its font:",IDC_STATIC,
                     7,6,135,8
@@ -1013,7 +1012,7 @@ END
 IDD_USERLIST DIALOG DISCARDABLE  0, 0, 395, 263
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "User List"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     DEFPUSHBUTTON   "&Search",IDC_RESET_LIST,338,7,50,14
     GROUPBOX        "Search &for",IDC_GROUP0,7,3,324,46,WS_GROUP
@@ -1044,7 +1043,7 @@ IDD_WHISPERBOX DIALOG DISCARDABLE  0, 0, 334, 196
 STYLE DS_3DLOOK | WS_MINIMIZEBOX | WS_POPUP | WS_CAPTION | WS_SYSMENU | 
     WS_THICKFRAME
 CAPTION "Whisper Box"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     CONTROL         "Tab1",IDC_TAB1,"SysTabControl32",TCS_BUTTONS | 
                     TCS_MULTILINE | WS_TABSTOP,7,7,320,147
@@ -1057,7 +1056,7 @@ END
 IDD_COMICS_VIEW DIALOG DISCARDABLE  0, 0, 252, 218
 STYLE WS_CHILD | WS_DISABLED | WS_CAPTION | WS_SYSMENU
 CAPTION "Comics View"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     GROUPBOX        "Comic fonts",IDC_GROUP0,7,6,238,66
     LTEXT           "Click on the buttons below to customize the fonts for various message types, or reset the defaults.",
@@ -1085,7 +1084,7 @@ END
 IDD_AUTOMATION_PAGE DIALOG DISCARDABLE  0, 0, 252, 218
 STYLE WS_CHILD | WS_DISABLED | WS_CAPTION | WS_SYSMENU
 CAPTION "General"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     GROUPBOX        "Automatic greeting",IDC_GROUP0,7,7,238,70,WS_GROUP
     LTEXT           "You may choose to send a message to any user who enters the room after you, if you are a host in the current room.",
@@ -1130,7 +1129,7 @@ END
 IDD_RULESPAGE DIALOG DISCARDABLE  0, 0, 252, 218
 STYLE WS_CHILD | WS_DISABLED | WS_CAPTION | WS_SYSMENU
 CAPTION "Rules"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "&Current rule sets:",IDC_STATIC,7,3,75,8
     LISTBOX         IDC_LSTSETS,6,13,162,50,WS_VSCROLL | WS_TABSTOP
@@ -1154,7 +1153,7 @@ IDD_EDITRULE DIALOGEX 0, 0, 265, 260
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 EXSTYLE WS_EX_CONTEXTHELP
 CAPTION "Edit Rule"
-FONT 8, "MS Sans Serif", 0, 0, 0x1
+FONT 9, "Segoe UI", 0, 0, 0x1
 BEGIN
     GROUPBOX        "Select an event and define it",IDC_STATIC,3,2,256,102
     LTEXT           "&Event:",IDC_STATIC,11,15,26,12,SS_CENTERIMAGE
@@ -1216,7 +1215,7 @@ IDD_CHANNELCREATE DIALOGEX 0, 0, 186, 194
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 EXSTYLE WS_EX_CONTEXTHELP
 CAPTION "Create Chat Room"
-FONT 8, "MS Sans Serif", 0, 0, 0x1
+FONT 9, "Segoe UI", 0, 0, 0x1
 BEGIN
     LTEXT           "Chat &room name:",IDC_STATIC,7,9,54,8
     EDITTEXT        IDC_CHANNELNAME,68,7,111,14,ES_AUTOHSCROLL
@@ -1252,7 +1251,7 @@ END
 IDD_CHANPASSWORD DIALOG DISCARDABLE  0, 0, 173, 86
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Room Password"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "",IDC_PASSWORD_MESG,7,6,159,32
     EDITTEXT        IDC_PASSWORD,7,46,159,14,ES_PASSWORD | ES_AUTOHSCROLL
@@ -1263,7 +1262,7 @@ END
 IDD_FILE_TRANSFER DIALOG DISCARDABLE  0, 0, 186, 93
 STYLE DS_MODALFRAME | WS_MINIMIZEBOX | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "File Send"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     DEFPUSHBUTTON   "OK",IDOK,73,72,50,14
     PUSHBUTTON      "Cancel",IDCANCEL,129,72,50,14
@@ -1280,7 +1279,7 @@ END
 IDD_MOTD DIALOG DISCARDABLE  0, 0, 298, 146
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Message of the Day"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     CONTROL         "&Show this whenever connecting",IDC_SHOW_MOTD,"Button",
                     BS_AUTOCHECKBOX | WS_TABSTOP,7,127,123,10
@@ -1291,7 +1290,7 @@ END
 IDD_SETUPDIALOG DIALOG DISCARDABLE  0, 0, 252, 218
 STYLE WS_CHILD | WS_DISABLED | WS_CAPTION | WS_SYSMENU
 CAPTION "Connect"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "Welcome to Microsoft Chat.  You can specify chat server connection information here, and optionally adjust your Personal Information from the next tab.  ",
                     IDC_STATIC,7,7,238,26
@@ -1316,7 +1315,7 @@ END
 IDD_AWAYDLG DIALOG DISCARDABLE  0, 0, 186, 87
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Away From Keyboard"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "&Away message:",IDC_STATIC,7,7,50,8
     CONTROL         "",IDC_AWAYMSG,"RICHEDIT",ES_MULTILINE | ES_AUTOVSCROLL | 
@@ -1328,7 +1327,7 @@ END
 IDD_TEXTFONTPAGE_IRC DIALOG DISCARDABLE  0, 0, 252, 218
 STYLE WS_CHILD | WS_DISABLED | WS_CAPTION | WS_SYSMENU
 CAPTION "Text View"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     GROUPBOX        "Line spacing",IDC_SPACE_GROUP,7,8,238,78,WS_GROUP
     LTEXT           "Place blank lines between:",IDC_STATIC,16,19,90,8
@@ -1358,14 +1357,14 @@ IDD_CHOOSECOLOR DIALOGEX 0, 0, 118, 38
 STYLE DS_MODALFRAME | WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU
 EXSTYLE WS_EX_TOOLWINDOW
 CAPTION "Choose Color"
-FONT 6, "MS Serif", 0, 0, 0x1
+FONT 9, "Segoe UI", 0, 0, 0x1
 BEGIN
 END
 
 IDD_INVITATION DIALOG DISCARDABLE  0, 0, 186, 93
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Invitation"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     DEFPUSHBUTTON   "&Reject",IDNO,129,72,50,14
     CONTROL         "&Ignore user",IDC_IGNORE,"Button",BS_AUTOCHECKBOX | 
@@ -1379,7 +1378,7 @@ END
 IDD_ADVANCEDEVENTPARAMS DIALOG DISCARDABLE  0, 0, 186, 85
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Advanced"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     DEFPUSHBUTTON   "OK",IDOK,76,63,50,14
     PUSHBUTTON      "Cancel",IDCANCEL,129,63,50,14
@@ -1394,7 +1393,7 @@ END
 IDD_RULESETSPAGE DIALOG DISCARDABLE  0, 0, 252, 218
 STYLE WS_CHILD | WS_DISABLED | WS_CAPTION | WS_SYSMENU
 CAPTION "Rule Sets"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "&Current rule sets:",IDC_STATIC,5,7,129,10
     LISTBOX         IDC_LSTRULESETS,5,17,162,92,LBS_OWNERDRAWFIXED | 
@@ -1417,7 +1416,7 @@ END
 IDD_ADDTOSETS DIALOG DISCARDABLE  0, 0, 252, 161
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Add To Rule Sets"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     DEFPUSHBUTTON   "OK",IDOK,195,121,50,14
     PUSHBUTTON      "Cancel",IDCANCEL,195,140,50,14
@@ -1435,7 +1434,7 @@ END
 IDD_RENAMELOADEDSET DIALOG DISCARDABLE  0, 0, 258, 103
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Load Rule Set"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "",IDC_RULESETCONFLICT,7,7,244,18
     LTEXT           "You can overwrite the existing rule set, rename the rule set being opened or cancel the operation.",
@@ -1451,7 +1450,7 @@ END
 IDD_RENAMESET DIALOG DISCARDABLE  0, 0, 226, 79
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Renaming Rule Set"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "Please type in the name you want.",IDC_STATIC,7,7,212,8
     LTEXT           "Rule set &name:",IDC_STATIC,7,26,67,10
@@ -1463,7 +1462,7 @@ END
 IDD_NOTIFICATIONS DIALOG DISCARDABLE  0, 0, 252, 218
 STYLE WS_CHILD | WS_DISABLED | WS_CAPTION | WS_SYSMENU
 CAPTION "Logon Notifications"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "&Current notifications:",IDC_STATIC,4,6,117,10
     CONTROL         "ListNotifications",IDC_LSTNOTIFS,"SysListView32",
@@ -1496,7 +1495,7 @@ END
 IDD_ADVANCEDRULESETTINGS DIALOG DISCARDABLE  0, 0, 186, 95
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Advanced Rules Settings"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "These settings permit you to limit the number of occurrences of a rule during the time interval specified.",
                     IDC_STATIC,7,5,172,26
@@ -1520,7 +1519,7 @@ IDD_NOTIFICATIONUSERS DIALOGEX 0, 0, 262, 111
 STYLE DS_3DLOOK | WS_MINIMIZEBOX | WS_POPUP | WS_CAPTION | WS_SYSMENU | 
     WS_THICKFRAME
 CAPTION "Logon Notifications"
-FONT 8, "MS Sans Serif", 0, 0, 0x1
+FONT 9, "Segoe UI", 0, 0, 0x1
 BEGIN
     LTEXT           "The following users are logged on to your network.",
                     IDC_NOTIFTOPLABEL,5,7,252,11
@@ -1542,7 +1541,7 @@ END
 IDD_SERVERSPAGE DIALOG DISCARDABLE  0, 0, 252, 232
 STYLE WS_CHILD | WS_DISABLED | WS_CAPTION | WS_SYSMENU
 CAPTION "Servers"
-FONT 8, "Segoe UI"
+FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "&Network:",IDC_STATIC,5,7,42,10
     COMBOBOX        IDC_SRVGROUP_COMBO,57,5,190,96,CBS_DROPDOWN | 
@@ -1584,7 +1583,7 @@ END
 IDD_PASSWORD DIALOG DISCARDABLE  0, 0, 198, 127
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "IRC Password"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "This server requires a password. Please enter it below.",
                     IDC_PASSWORD_PROMPT,7,7,185,12
@@ -1603,7 +1602,7 @@ END
 IDD_CREATESET DIALOG DISCARDABLE  0, 0, 226, 79
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Creating Rule Set"
-FONT 8, "MS Sans Serif"
+FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "Please type the new rule set name.",IDC_STATIC,7,7,212,
                     8

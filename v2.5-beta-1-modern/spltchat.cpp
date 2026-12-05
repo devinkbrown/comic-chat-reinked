@@ -6,7 +6,51 @@
 #include "saywnd.h"
 #include "spltchat.h"
 #include "ui.h"
+#include "uitheme.h"
 #include <afxpriv.h>
+
+// Flat splitters in the style of the rest of the window: each pane gets a
+// one-pixel line and the bars between panes are the window face. High
+// contrast keeps the system drawing.
+static bool DrawFlatSplitter(CWnd* wnd, CDC* dc, bool border, const CRect& rect)
+{
+	if (ui::HighContrast())
+		return false;
+	if (!dc)
+	{
+		wnd->RedrawWindow(rect, NULL, RDW_INVALIDATE | RDW_NOCHILDREN);
+		return true;
+	}
+	if (border)
+	{
+		const COLORREF line = ui::Mix(ui::Face(), ui::FaceText(), 18);
+		CRect edge(rect);
+		dc->Draw3dRect(edge, line, line);
+		edge.DeflateRect(1, 1);
+		dc->Draw3dRect(edge, ui::Window(), ui::Window());
+		return true;
+	}
+	dc->FillSolidRect(rect, ui::Face());
+	return true;
+}
+
+void CSplitChat::OnDrawSplitter(CDC* pDC, ESplitType nType, const CRect& rect)
+{
+	if (!DrawFlatSplitter(this, pDC, nType == splitBorder, rect))
+		CSplitterWnd::OnDrawSplitter(pDC, nType, rect);
+}
+
+void CSplitChatV::OnDrawSplitter(CDC* pDC, ESplitType nType, const CRect& rect)
+{
+	if (!DrawFlatSplitter(this, pDC, nType == splitBorder, rect))
+		CSplitterWnd::OnDrawSplitter(pDC, nType, rect);
+}
+
+void CSplitSay::OnDrawSplitter(CDC* pDC, ESplitType nType, const CRect& rect)
+{
+	if (!DrawFlatSplitter(this, pDC, nType == splitBorder, rect))
+		CSplitterWnd::OnDrawSplitter(pDC, nType, rect);
+}
 
 extern CChatApp theApp;
 

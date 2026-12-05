@@ -15,6 +15,7 @@ public:
 
 protected:
 	virtual void StopTracking(BOOL bAccept);
+	virtual void OnDrawSplitter(CDC* pDC, ESplitType nType, const CRect& rect);
 
 	int m_nPctBottom;
 	int m_nViewsCreated;
@@ -36,6 +37,7 @@ public:
 
 protected:
 	virtual void StopTracking(BOOL bAccept);
+	virtual void OnDrawSplitter(CDC* pDC, ESplitType nType, const CRect& rect);
 
 	int m_nPctLeft;
 	BOOL m_bViewsCreated;
@@ -60,6 +62,7 @@ protected:
 	virtual void SayRecalcLayout();
 
 	virtual void StopTracking(BOOL bAccept);
+	virtual void OnDrawSplitter(CDC* pDC, ESplitType nType, const CRect& rect);
 
 	int m_nPixelsClient;
 
