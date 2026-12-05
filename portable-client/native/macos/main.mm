@@ -969,8 +969,8 @@ static NSString* const kToolItems[][3] = {
         if (!w) { [timer invalidate]; return; }
         switch (step++) {
         case 0: [w snapshot:@"mac-room.png" of:w.window]; [w setBubbles:1]; break;
-        case 1: [w snapshot:@"mac-rounded.png" of:w.window]; [w setBubbles:0]; [w setPanelColumns:2]; break;
-        case 2: [w snapshot:@"mac-two-per-row.png" of:w.window]; [w setPanelColumns:0]; [w setTextMode:true]; break;
+        case 1: [w snapshot:@"mac-rounded.png" of:w.window]; [w setBubbles:0]; [w setPanelColumns:3]; break;
+        case 2: [w snapshot:@"mac-three-per-row.png" of:w.window]; [w setPanelColumns:0]; [w setTextMode:true]; break;
         case 3: [w snapshot:@"mac-text.png" of:w.window]; [w setTextMode:false]; [w setBubbles:0]; ApplyTheme(@"dark"); break;
         case 4: [w snapshot:@"mac-dark.png" of:w.window]; ApplyTheme(@"light"); [w statusTabAction:nil]; break;
         case 5: [w snapshot:@"mac-status.png" of:w.window]; [w connectAction:nil]; break;

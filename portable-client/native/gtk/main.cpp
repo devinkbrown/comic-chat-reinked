@@ -1035,8 +1035,8 @@ void ChatWindow::selfTestShots() {
         const std::string dir = g_selfTest.dir + "/";
         switch (s->n++) {
         case 0: savePng(w->window, dir + "gtk-room.png"); w->setBubbles(1); return G_SOURCE_CONTINUE;
-        case 1: savePng(w->window, dir + "gtk-rounded.png"); w->setBubbles(0); w->setPanelColumns(2); return G_SOURCE_CONTINUE;
-        case 2: savePng(w->window, dir + "gtk-two-per-row.png"); w->setPanelColumns(0); w->setTextMode(true); return G_SOURCE_CONTINUE;
+        case 1: savePng(w->window, dir + "gtk-rounded.png"); w->setBubbles(0); w->setPanelColumns(3); return G_SOURCE_CONTINUE;
+        case 2: savePng(w->window, dir + "gtk-three-per-row.png"); w->setPanelColumns(0); w->setTextMode(true); return G_SOURCE_CONTINUE;
         case 3: savePng(w->window, dir + "gtk-text.png"); w->setTextMode(false); w->setBubbles(0);
                 applyTheme("dark"); w->setDark(true); return G_SOURCE_CONTINUE;
         case 4: savePng(w->window, dir + "gtk-dark.png"); applyTheme("light"); w->setDark(false);
