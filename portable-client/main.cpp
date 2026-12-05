@@ -1758,8 +1758,22 @@ private:
             } else if (command == "332" && joined && message.parameters.size() >= 3 &&
                        session.same(message.parameters[1], session.channel())) {
                 showTopic({}, parameter(2));
+            } else if (command == "NOTICE" && registered && message.parameters.size() == 2 &&
+                       message.prefix.find('!') == std::string::npos &&
+                       parameter(0).compare(nickName, Qt::CaseInsensitive) == 0) {
+                serverReply(parameter(1));
+            } else if ((command == "FAIL" || command == "WARN" || command == "NOTE") && registered &&
+                       message.parameters.size() >= 3 && message.prefix.find('!') == std::string::npos) {
+                serverReply(command + " " + parameter(0) + ": " + parameter(message.parameters.size() - 1));
             } else if (command.size() == 3 && command[0].isDigit()) {
-                if ((command.startsWith('4') || command.startsWith('5')) && message.parameters.size() > 1)
+                static const QSet<QString> results{"301", "305", "306", "307", "311", "312", "313", "317", "319", "320",
+                    "330", "338", "378", "379", "671", "276", "341", "381", "730", "731", "732", "734"};
+                if (registered && message.parameters.size() > 1 &&
+                    (results.contains(command) || command.startsWith('4') || command.startsWith('5'))) {
+                    QStringList words;
+                    for (size_t i = 1; i < message.parameters.size(); ++i) words << parameter(i);
+                    serverReply(words.join(' '));
+                } else if ((command.startsWith('4') || command.startsWith('5')) && message.parameters.size() > 1)
                     statusBar()->showMessage("IRC " + command + ": " + parameter(message.parameters.size() - 1));
                 if (command == "433" && !registered) {
                     registered = joined = false;
@@ -2017,7 +2031,8 @@ private:
     // Tells the room when this user starts or stops writing, at most every 3 seconds.
     void updateTyping() {
         if (!shareTyping || !roomTagsAvailable()) { typingActive = false; return; }
-        const bool typing = !input->toPlainText().trimmed().isEmpty();
+        const QString draft = input->toPlainText().trimmed();
+        const bool typing = !draft.isEmpty() && (!draft.startsWith('/') || draft.startsWith(QStringLiteral("/me "), Qt::CaseInsensitive));
         if (typing && (!typingActive || typingSent.hasExpired(3000))) {
             if (sendRaw("@+typing=active TAGMSG " + currentChannel)) { typingActive = true; typingSent.start(); }
         } else if (!typing && typingActive) {
@@ -2038,6 +2053,107 @@ private:
     QTimer typingTimer;
     QElapsedTimer typingSent;
     bool typingActive{}, shareTyping{true};
+    // Slash commands typed in the composer. "/me" stays a room action, and an
+    // unknown command goes to the server as typed, like /quote.
+    bool runCommand() {
+        const QString text = input->toPlainText().trimmed();
+        if (!text.startsWith('/') || text.startsWith(QStringLiteral("/me "), Qt::CaseInsensitive) || !editingId.isEmpty())
+            return false;
+        const QString name = text.section(' ', 0, 0).mid(1).toLower();
+        const QString rest = text.section(' ', 1).trimmed();
+        const QString first = rest.section(' ', 0, 0), tail = rest.section(' ', 1).trimmed();
+        auto usage = [this](const QString& how) { statusBar()->showMessage(tr("Usage: %1").arg(how)); return true; };
+        if (text.contains('\n') || text.contains('\r') || text.contains(QChar(0))) {
+            statusBar()->showMessage(tr("A command must fit on one line"));
+            return true;
+        }
+        if (name.isEmpty() || name == "help") {
+            serverReply(tr("Commands: /msg, /notice, /join, /part, /nick, /topic, /away, /back, /whois, /invite, "
+                           "/kick, /mode, /memo, /quote. Other commands go to the server as typed."));
+            input->clear();
+            return true;
+        }
+        if (!registered || closing || attachmentMode == AttachmentMode::resume) {
+            statusBar()->showMessage(tr("Connect before using /%1").arg(name));
+            return true;
+        }
+        auto sent = [this](bool ok) {
+            if (ok) { input->clear(); typingActive = false; }
+            return true;
+        };
+        auto line = [this](const QString& command) { return sendRaw(command); };
+        const bool inRoom = joined && !currentChannel.isEmpty();
+        if (name == "msg" || name == "query" || name == "notice") {
+            if (first.isEmpty() || tail.isEmpty()) return usage(QStringLiteral("/%1 nickname-or-#channel message").arg(name));
+            const bool room = first.startsWith('#') || first.startsWith('&');
+            if (name != "notice" && !room) {
+                const bool ok = sendPrivate(first, tail);
+                statusBar()->showMessage(ok ? tr("Sent a private message to %1").arg(first) : tr("Could not send to %1").arg(first));
+                return sent(ok);
+            }
+            if (room && !maySendTo(first.toStdString())) return true;
+            return sent(line((name == "notice" ? "NOTICE " : "PRIVMSG ") + first + " :" + tail));
+        }
+        if (name == "join" || name == "j") {
+            if (first.isEmpty()) return usage(QStringLiteral("/join #channel"));
+            QString channel = first;
+            if (!channel.startsWith('#') && !channel.startsWith('&')) channel.prepend('#');
+            if (!line("JOIN " + channel + (tail.isEmpty() ? QString{} : " " + tail.section(' ', 0, 0)))) return true;
+            pendingChannel = channel;
+            statusBar()->showMessage(tr("Joining %1…").arg(channel));
+            return sent(true);
+        }
+        if (name == "part" || name == "leave") {
+            if (!inRoom) { statusBar()->showMessage(tr("You are not in a channel")); return true; }
+            return sent(line("PART " + currentChannel + (rest.isEmpty() ? QString{} : " :" + rest)));
+        }
+        if (name == "nick") {
+            if (first.isEmpty() || !tail.isEmpty()) return usage(QStringLiteral("/nick new-nickname"));
+            return sent(line("NICK " + first));
+        }
+        if (name == "topic") {
+            if (!inRoom) { statusBar()->showMessage(tr("You are not in a channel")); return true; }
+            return sent(line("TOPIC " + currentChannel + (rest.isEmpty() ? QString{} : " :" + rest)));
+        }
+        if (name == "away") return sent(line(rest.isEmpty() ? QStringLiteral("AWAY") : "AWAY :" + rest));
+        if (name == "back") return sent(line(QStringLiteral("AWAY")));
+        if (name == "whois") {
+            if (first.isEmpty()) return usage(QStringLiteral("/whois nickname"));
+            return sent(line("WHOIS " + first));
+        }
+        if (name == "invite") {
+            const QString channel = tail.isEmpty() ? currentChannel : tail.section(' ', 0, 0);
+            if (first.isEmpty() || channel.isEmpty()) return usage(QStringLiteral("/invite nickname [#channel]"));
+            return sent(line("INVITE " + first + " " + channel));
+        }
+        if (name == "kick") {
+            if (first.isEmpty() || !inRoom) return usage(QStringLiteral("/kick nickname [reason]"));
+            return sent(line("KICK " + currentChannel + " " + first + (tail.isEmpty() ? QString{} : " :" + tail)));
+        }
+        if (name == "memo" && first.compare("SEND", Qt::CaseInsensitive) == 0) {
+            const QString account = tail.section(' ', 0, 0), words = tail.section(' ', 1).trimmed();
+            if (account.isEmpty() || words.isEmpty()) return usage(QStringLiteral("/memo send account message"));
+            return sent(line("MEMO SEND " + account + " :" + words));
+        }
+        QString raw = name == "quote" || name == "raw" ? rest : name.toUpper() + (rest.isEmpty() ? QString{} : " " + rest);
+        const QString verb = raw.section(' ', 0, 0).toUpper();
+        // The client runs these itself; sending them by hand would confuse its state.
+        static const QStringList owned{"CAP", "AUTHENTICATE", "PASS", "USER", "SESSION", "BATCH", "PING", "PONG",
+                                       "CHATHISTORY", "E2EEKEY", "E2EE", "MLS", "QUIT"};
+        if (raw.isEmpty()) return usage(QStringLiteral("/quote COMMAND parameters"));
+        if (raw.startsWith('@') || owned.contains(verb)) {
+            statusBar()->showMessage(verb == "QUIT" ? tr("Use Connect to disconnect") : tr("The client sends %1 itself").arg(verb));
+            return true;
+        }
+        if (raw.toUtf8().size() > 510) { statusBar()->showMessage(tr("A command must fit on one IRC line")); return true; }
+        return sent(line(raw));
+    }
+    // Shows server notices, standard replies and command results in the transcript.
+    void serverReply(const QString& text) {
+        if (text.trimmed().isEmpty()) return;
+        textView->event(TextTranscript::Kind::info, {}, text.left(1000));
+        statusBar()->showMessage(text.left(300));
+    }
     QString lastPoseAvatar,announcedSelf;
     QList<std::pair<QByteArray,QString>> poseEchoes;
     int lastFace{},lastGesture{};
@@ -2058,6 +2174,7 @@ private:
         if(!sealed.isEmpty() && writeProtected("@+onyx/e2ee=mls PRIVMSG "+currentChannel.toUtf8()+" :"+sealed))input->clear();
     }
     void sendMessage(QScrollArea *scroll) {
+        if (runCommand()) return;
         if (!registered || !joined || currentChannel.isEmpty()) { statusBar()->showMessage("Join an IRC channel before sending messages"); return; }
         auto encoded=composerPayload();if(encoded.isEmpty())return;
         if(protectedRoom && groupRequired()){

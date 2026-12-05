@@ -480,6 +480,34 @@ static bool messagingFlow(QApplication& app) {
     if (!waitFor(app, [&] { return entry("m3")->text == "typo" && entry("m3")->edited; })) return step("own edit");
     // Removal needs an authenticated account with draft/message-redaction.
     if (act("m3", QString::fromUtf8("Remove for everyone\xE2\x80\xA6"))) return step("removal offered to a guest");
+
+    // Slash commands, and the server's answers in the transcript.
+    auto command = [&](const QString& typed, const QByteArray& wire) {
+        composer->setPlainText(typed);
+        return send("Send") && waitFor(app, [&] { return received.contains(wire); }) && composer->toPlainText().isEmpty();
+    };
+    const auto typingBefore = received.count("@+typing=active");
+    if (!command("/whois bob", "\r\nWHOIS bob\r\n")) return step("/whois");
+    if (received.count("@+typing=active") != typingBefore) return step("a command was announced as typing");
+    peer->write(":s 311 Guest bob u h * :Bob Real\r\n:s NOTICE Guest :MEMO: sent to alice\r\n"
+                ":s FAIL MEMO ACCOUNT_REQUIRED :Log in to read your offline memos\r\n");
+    if (!waitFor(app, [&] {
+            const auto shown = text->plainText();
+            return shown.contains("bob u h * Bob Real") && shown.contains("MEMO: sent to alice") &&
+                   shown.contains("FAIL MEMO: Log in to read your offline memos"); }))
+        return step("server replies not shown");
+    if (!command("/memo send alice see you soon", "\r\nMEMO SEND alice :see you soon\r\n")) return step("/memo");
+    if (!command("/msg #room hi there", "\r\nPRIVMSG #room :hi there\r\n")) return step("/msg room");
+    if (!command("/msg bob psst", "\r\nPRIVMSG bob :psst\r\n")) return step("/msg nick");
+    if (!command("/away lunch", "\r\nAWAY :lunch\r\n") || !command("/back", "\r\nAWAY\r\n")) return step("/away");
+    if (!command("/topic new plan", "\r\nTOPIC #room :new plan\r\n")) return step("/topic");
+    if (!command("/monitor + bob", "\r\nMONITOR + bob\r\n")) return step("raw fallback");
+    if (!command("/quote MODE #room +m", "\r\nMODE #room +m\r\n")) return step("/quote");
+    composer->setPlainText("/quote CAP LS");
+    send("Send");
+    for (int i = 0; i < 10; ++i) app.processEvents(QEventLoop::AllEvents, 10);
+    if (received.contains("\r\nCAP LS\r\n") || composer->toPlainText().isEmpty()) return step("/quote CAP was sent");
+    composer->clear();
     return true;
 }
 
