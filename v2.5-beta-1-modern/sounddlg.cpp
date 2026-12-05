@@ -425,7 +425,7 @@ void CSoundDlg::OnOK()
 			m_rtfCtrl.m_prgdwFormatting->RemoveAll();
 			delete m_rtfCtrl.m_prgdwFormatting;
 		}
-		m_rtfCtrl.m_prgdwFormatting = PRGDWGetFormatting(&m_rtfCtrl, m_rtfCtrl.m_pFont, GetSysColor(COLOR_WINDOWTEXT));
+		m_rtfCtrl.m_prgdwFormatting = PRGDWGetFormatting(&m_rtfCtrl, m_rtfCtrl.m_pFont, ui::SysColor(COLOR_WINDOWTEXT));
 	}
 
 	m_rtfCtrl.GetWindowText(m_rtfCtrl.m_strText); 

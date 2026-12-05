@@ -98,6 +98,7 @@ BEGIN_MESSAGE_MAP(CChatApp, CWinApp)
 	ON_COMMAND(ID_FILE_OPEN, OnFileOpen)
 	ON_UPDATE_COMMAND_UI(ID_SESSION_CONNECT, OnUpdateSessionConnect)
 	ON_COMMAND(ID_SESSION_CONNECT, OnSessionConnect)
+	ON_COMMAND(ID_SESSION_CLOSECANCELLED, OnCloseCancelled)
 	ON_COMMAND(ID_SESSION_NEWROOM, OnNewroom)
 	ON_UPDATE_COMMAND_UI(ID_SESSION_NEWROOM, OnUpdateNewroom)
 	ON_COMMAND(ID_ROOM_CREATEROOM, OnCreateroom)
@@ -113,6 +114,10 @@ BEGIN_MESSAGE_MAP(CChatApp, CWinApp)
 	ON_COMMAND(ID_AWAY_TOGGLE, OnAwayToggle)
 	ON_UPDATE_COMMAND_UI(ID_AWAY_TOGGLE, OnUpdateAwayToggle)
 	ON_COMMAND(ID_VIEW_TABBAR, OnViewTabbar)
+	ON_COMMAND_RANGE(ID_THEME_SYSTEM, ID_THEME_DARK, OnTheme)
+	ON_UPDATE_COMMAND_UI_RANGE(ID_THEME_SYSTEM, ID_THEME_DARK, OnUpdateTheme)
+	ON_COMMAND_RANGE(ID_ACCENT_WINDOWS, ID_ACCENT_LAST, OnAccent)
+	ON_UPDATE_COMMAND_UI_RANGE(ID_ACCENT_WINDOWS, ID_ACCENT_LAST, OnUpdateAccent)
 	ON_UPDATE_COMMAND_UI(ID_VIEW_TABBAR, OnUpdateViewTabbar)
 	ON_COMMAND(ID_MOTD, OnMotd)
 	ON_UPDATE_COMMAND_UI(ID_MOTD, OnUpdateMotd)
@@ -397,7 +402,7 @@ void CChatApp::InitializeComicsFonts() {
 	strFace.LoadString(ID_COMIC_FONT_NAME);
 	strcpy(m_comicsFont.lfFaceName, strFace);
 
-	m_textColor = m_comicsColor = GetSysColor(COLOR_WINDOWTEXT);
+	m_textColor = m_comicsColor = ui::SysColor(COLOR_WINDOWTEXT);
 }
 
 /////////////////////////////////////////////////////////////////////////////
@@ -542,6 +547,12 @@ BOOL CChatApp::InitInstance()
 		AfxMessageBox(IDP_OLE_INIT_FAILED);
 		return FALSE;
 	}
+
+	// Light, dark or as Windows has it; every window and dialog follows.
+	void ThemeChanged(bool wasDark);
+	ui::LoadTheme();
+	ui::SetThemeListener(&ThemeChanged);
+	ui::InstallThemeHooks();
 
 	// Standard initialization
 	// If you are not using these features and wish to reduce the size
@@ -904,8 +915,8 @@ CAboutDlg::CAboutDlg() : CDialog(CAboutDlg::IDD)
 {
 	//{{AFX_DATA_INIT(CAboutDlg)
 	//}}AFX_DATA_INIT
-	// The dialog uses the window colours.
-	m_pBkBrush=new CBrush(ui::Window());
+	// The text sits on the illustration's white paper, in either theme.
+	m_pBkBrush=new CBrush(RGB(255, 255, 255));
 }
 
 void CAboutDlg::DoDataExchange(CDataExchange* pDX)
@@ -1042,7 +1053,7 @@ BOOL CAboutDlg::OnInitDialog()
 
 	// Set the background for the dialog to prevent flashing
 	dlgDC=GetDC();
-	dlgDC->SetBkColor(ui::Window());
+	dlgDC->SetBkColor(RGB(255, 255, 255));
 	ReleaseDC(dlgDC);
 
 	UpdateIllustration(ChatWindowDpi(GetSafeHwnd()));
@@ -1293,8 +1304,10 @@ HBRUSH CAboutDlg::OnCtlColor(CDC* pDC, CWnd* pWnd, UINT nCtlColor)
 	case CTLCOLOR_EDIT:
 	case CTLCOLOR_MSGBOX:
 	case CTLCOLOR_STATIC:
-		pDC->SetTextColor(ui::WindowText());
-		pDC->SetBkColor(ui::Window());
+	case CTLCOLOR_DLG:
+	case CTLCOLOR_BTN:
+		pDC->SetTextColor(RGB(0, 0, 0));
+		pDC->SetBkColor(RGB(255, 255, 255));
 		return (HBRUSH) (m_pBkBrush->GetSafeHandle());
 	default:
 		return CDialog::OnCtlColor(pDC, pWnd, nCtlColor);
@@ -1417,6 +1430,68 @@ BOOL CChatApp::ProcessShellCommand(CCommandLineInfo &cmdLine) {
 }
 
 
+// The look changed: restyle every window and recolour the text in them.
+void ThemeChanged(bool wasDark)
+{
+	const COLORREF oldText = ui::TextFor(wasDark);
+	if (theApp.m_textColor == oldText)
+		theApp.m_textColor = ui::WindowText();
+	ui::RethemeAll(wasDark);
+	// Rich edit controls remember the colour new text is typed in.
+	EnumThreadWindows(GetCurrentThreadId(), [](HWND top, LPARAM old) -> BOOL {
+		EnumChildWindows(top, [](HWND child, LPARAM old) -> BOOL {
+			CRtfCtrl* rtf = DYNAMIC_DOWNCAST(CRtfCtrl, CWnd::FromHandlePermanent(child));
+			if (rtf && rtf->m_crTextColor == static_cast<COLORREF>(old))
+				rtf->m_crTextColor = ui::WindowText();
+			return TRUE;
+		}, old);
+		return TRUE;
+	}, oldText);
+	if (CMainFrame* main = DYNAMIC_DOWNCAST(CMainFrame, AfxGetMainWnd()))
+	{
+		main->SendMessage(WM_SYSCOLORCHANGE);
+		main->RefreshStatusBar();
+		main->RedrawWindow(NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
+	}
+}
+
+// Posted when a connect dialog is cancelled: a server New Connection opened
+// that never connected closes its windows.
+void CChatApp::OnCloseCancelled()
+{
+	for (int i = ConnectionCount() - 1; i >= 0 && ConnectionCount() > 1; i--)
+	{
+		CServerConnection* conn = ConnectionAt(i);
+		if (conn->m_closeIfCancelled && conn->m_proto->GetConnectionStatus() == CX_DISCONNECTED)
+			CloseConnection(conn);
+	}
+}
+
+void CChatApp::OnTheme(UINT nID)
+{
+	ui::SetTheme(static_cast<ui::ThemeMode>(nID - ID_THEME_SYSTEM), ui::AccentChoice());
+}
+
+void CChatApp::OnUpdateTheme(CCmdUI* pCmdUI)
+{
+	pCmdUI->Enable(!ui::HighContrast());
+	pCmdUI->SetRadio(static_cast<UINT>(ui::GetThemeMode()) == pCmdUI->m_nID - ID_THEME_SYSTEM);
+}
+
+void CChatApp::OnAccent(UINT nID)
+{
+	const int index = static_cast<int>(nID) - ID_ACCENT_FIRST;
+	ui::SetTheme(ui::GetThemeMode(), index >= 0 && index < ui::kAccentCount ? ui::kAccents[index].color : CLR_INVALID);
+}
+
+void CChatApp::OnUpdateAccent(CCmdUI* pCmdUI)
+{
+	const int index = static_cast<int>(pCmdUI->m_nID) - ID_ACCENT_FIRST;
+	const COLORREF color = index >= 0 && index < ui::kAccentCount ? ui::kAccents[index].color : CLR_INVALID;
+	pCmdUI->Enable(!ui::HighContrast());
+	pCmdUI->SetRadio(ui::AccentChoice() == color);
+}
+
 void CChatApp::OnUpdateSessionConnect(CCmdUI* pCmdUI) 
 {
 	// Connected or not, New Connection can always open a server.
@@ -1428,11 +1503,15 @@ void CChatApp::OnSessionConnect()
 	if (GetIrcProto()->GetConnectionStatus() != CX_DISCONNECTED)
 	{
 		// Stay on this server and open another, with its own status window.
-		if (!NewConnection())
+		CServerConnection* conn = NewConnection();
+		if (!conn)
 			return;
+		// If its connect dialog is cancelled, the new server's windows go away again.
+		conn->m_closeIfCancelled = TRUE;
 		POSITION pos = GetFirstDocTemplatePosition();
 		if (CMultiDocTemplate* pTemplate = pos ? (CMultiDocTemplate*) GetNextDocTemplate(pos) : NULL)
 			CreateStatusWnd(pTemplate);
+		// The new room window asks where to connect.
 		AfxGetMainWnd()->SendMessage(WM_COMMAND, ID_FILE_NEW, 0);
 		return;
 	}
@@ -1739,7 +1818,7 @@ void CChatApp::OnAwayToggle()
 		away.m_rtfAwayMsg.m_strText = CString(szControlLess);
 		free(szControlFull);
 		
-		away.m_rtfAwayMsg.m_crTextColor = GetSysColor(COLOR_WINDOWTEXT);
+		away.m_rtfAwayMsg.m_crTextColor = ui::SysColor(COLOR_WINDOWTEXT);
 		away.m_rtfAwayMsg.DefineDefaultCharFormat();
 
 		if (DoModalDlg(&away) == IDOK)

@@ -625,7 +625,7 @@ BOOL CSayWnd::OnCreateClient(LPCREATESTRUCT lpcs, CCreateContext* pContext)
 		SetFont(theApp.m_textFont);
 
 	// Set color to default Windows Text color
-	m_wndSayCtrl.bSetTextColor(GetSysColor(COLOR_WINDOWTEXT));
+	m_wndSayCtrl.bSetTextColor(ui::SysColor(COLOR_WINDOWTEXT));
 
 	// Set left indentation
 	m_wndSayCtrl.bEmptyAndIndent();
@@ -738,7 +738,7 @@ BOOL CSayWnd::SetFont(LOGFONT &logFont, BOOL bMatchButtonsToSelection /* = FALSE
 void CSayWnd::OnPaint() 
 {
 	CPaintDC dc(this); // device context for painting
-	CBrush * pbrBtnFace = CBrush::FromHandle (::GetSysColorBrush (COLOR_BTNFACE));
+	CBrush * pbrBtnFace = CBrush::FromHandle (::ui::SysBrush(COLOR_BTNFACE));
 	RECT rect;
 	GetClientRect (&rect);
 	dc.FillRect (&rect, pbrBtnFace);

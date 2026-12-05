@@ -889,7 +889,7 @@ int CLabel::iDrawFormattedTextLine(CDC *pdc, int iLeftX, int iBaseY, char *szChu
 		if (wFormat & wForeground)
 		{
 			COLORREF crForeground = GetRBGColor((wFormat >> 4) & 0x000F);
-			if (crForeground != GetSysColor(COLOR_WINDOW))
+			if (crForeground != ui::SysColor(COLOR_WINDOW))
 				crFGTmp = crForeground;
 
 			if ((wFormat & wBackground) &&

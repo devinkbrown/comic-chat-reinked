@@ -607,6 +607,7 @@
 #define ID_SESSION_LEAVE                32920
 #define ID_SESSION_CONNECT              32921
 #define ID_SESSION_DISCONNECT           32922
+#define ID_SESSION_CLOSECANCELLED       42857
 #define ID_ADMINISTRATOR_SPEAKER        32923
 #define ID_ADDTONOTIFICATIONS			32925
 #define ID_CHANNELPROPS                 32926
@@ -949,6 +950,13 @@
 #define ID_TOOLBAR_IGNORE               42826
 #define ID_TOOLBAR_SAVE                 42827
 #define ID_MOTD                         42828
+#define ID_THEME_SYSTEM                 42845
+#define ID_THEME_LIGHT                  42846
+#define ID_THEME_DARK                   42847
+#define ID_ACCENT_WINDOWS               42848
+#define ID_ACCENT_FIRST                 42849
+#define ID_ACCENT_LAST                  42856
+#define IDC_HEADING                     1336
 #define ID_VIEW_STATUSWINDOW            42830
 #define ID_CLEAR_HISTORY                42831
 #define ID_TEXT_FIND                    42840
@@ -1181,8 +1189,8 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_3D_CONTROLS                     1
 #define _APS_NEXT_RESOURCE_VALUE        294
-#define _APS_NEXT_COMMAND_VALUE         42845
-#define _APS_NEXT_CONTROL_VALUE         1336
+#define _APS_NEXT_COMMAND_VALUE         42858
+#define _APS_NEXT_CONTROL_VALUE         1337
 #define _APS_NEXT_SYMED_VALUE           103
 #endif
 #endif

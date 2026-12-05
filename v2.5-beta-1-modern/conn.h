@@ -37,6 +37,7 @@ public:
 	CPtrList				m_docs;			// this server's rooms and status window
 	CConnectionTimers		m_timers;
 	int						m_number;		// 1 for the first connection, and so on
+	BOOL					m_closeIfCancelled = FALSE;	// opened by New Connection, not yet connected
 
 	// Held here while another connection is current.
 	void*			m_statusView = nullptr;
@@ -56,6 +57,8 @@ CServerConnection*	CurrentConnection();
 void				SetCurrentConnection(CServerConnection* conn);
 CServerConnection*	NewConnection();				// becomes current
 void				DeleteConnection(CServerConnection* conn);
+// Closes a server's windows and forgets it (never the last one).
+void CloseConnection(CServerConnection* conn);
 int					ConnectionCount();
 CServerConnection*	ConnectionAt(int index);
 CServerConnection*	ConnectionOfDoc(const CChatDoc* doc);

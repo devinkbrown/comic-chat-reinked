@@ -486,7 +486,7 @@ CPersonalPage::CPersonalPage(UINT id) : CCSPropertyPage(id /*CPersonalPage::IDD*
 	//{{AFX_DATA_INIT(CPersonalPage)
 	//}}AFX_DATA_INIT
 	GetProfileString(m_rtfProfile);
-	m_rtfProfile.m_crTextColor = GetSysColor(COLOR_WINDOWTEXT);
+	m_rtfProfile.m_crTextColor = ui::SysColor(COLOR_WINDOWTEXT);
 	m_rtfProfile.DefineDefaultCharFormat();
 
 	m_bOKing		= FALSE;
@@ -1335,7 +1335,7 @@ void SetTextFont()
 		theApp.m_bCfInitialized = theApp.m_bCfHLInitialized = TRUE;
 		for (int i = 0; i < NFONTS; i++)
 			theApp.m_cfArray[i] = fDialog.m_cfArray[i];
-		theApp.m_textColor = (theApp.m_cfArray[2].dwMask & CFM_COLOR) ? theApp.m_cfArray[2].crTextColor : GetSysColor(COLOR_WINDOWTEXT);
+		theApp.m_textColor = (theApp.m_cfArray[2].dwMask & CFM_COLOR) ? theApp.m_cfArray[2].crTextColor : ui::SysColor(COLOR_WINDOWTEXT);
 	}
 	
 	GetChatDoc()->SetFocusToSayWnd();   // put focus in saywnd (important for IME support)
@@ -1381,7 +1381,7 @@ void CTextFontPage::OnOK()
 	{
 		for (int i = 0; i < NREGULARFONTS; i++) 
 			theApp.m_cfArray[i] = m_cfArray[i];
-		theApp.m_textColor = (theApp.m_cfArray[2].dwMask & CFM_COLOR) ? theApp.m_cfArray[2].crTextColor : GetSysColor(COLOR_WINDOWTEXT);
+		theApp.m_textColor = (theApp.m_cfArray[2].dwMask & CFM_COLOR) ? theApp.m_cfArray[2].crTextColor : ui::SysColor(COLOR_WINDOWTEXT);
 	}
 
 	if (m_bCfHLInitialized)

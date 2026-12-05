@@ -1209,7 +1209,10 @@ void ChatSetServer(const char *serverName) {
 
 void CSetupPage::OnCancel() 
 {
-	AfxMessageBox(IDS_DISCONNECTMESSAGE);
+	// Cancelling New Connection leaves the other servers as they are.
+	CServerConnection* conn = CurrentConnection();
+	if (!conn || !conn->m_closeIfCancelled)
+		AfxMessageBox(IDS_DISCONNECTMESSAGE);
 	CCSPropertyPage::OnCancel();
 }
 

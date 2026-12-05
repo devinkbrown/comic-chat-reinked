@@ -9,6 +9,7 @@
 #include "binddoc.h"
 #include "chatdoc.h"
 #include "ui.h"
+#include "tabbar.h"
 #include "ircproto.h"
 #include "protsupp.h"
 
@@ -68,6 +69,13 @@ CString CServerConnection::NetworkName() const
 	if (!name.IsEmpty())
 		return name;
 	name = this == s_current ? theApp.m_strConnectedServer : m_connectedServer;
+	if (name.IsEmpty() && m_connector->m_strSvc.GetLength())
+	{
+		// Still connecting: the server being tried.
+		CChatService service(m_connector->m_strSvc);
+		if (service.GetServer())
+			name = service.GetServer();
+	}
 	const int colon = name.Find(':');
 	if (colon > 0)
 		name = name.Left(colon);
@@ -184,6 +192,27 @@ void DeleteConnection(CServerConnection* conn)
 			break;
 		}
 	delete conn;
+}
+
+void CloseConnection(CServerConnection* conn)
+{
+	if (!conn || s_connections.GetSize() < 2)
+		return;
+	SetCurrentConnection(conn);
+	CPtrList docs;
+	docs.AddTail(&conn->m_docs);
+	POSITION pos = docs.GetHeadPosition();
+	CTabBar* tabs = GetTabBar();
+	while (pos)
+	{
+		CChatDoc* doc = (CChatDoc*) docs.GetNext(pos);
+		doc->OnCloseDocument();
+		// A frame drops its tab when hidden, not when destroyed, and closing
+		// can re-add it: remove any tab left holding the closed window.
+		for (int tab; tabs && (tab = tabs->FindTabNum(doc)) >= 0; )
+			tabs->DelMDITab(tab);
+	}
+	DeleteConnection(conn);
 }
 
 int ConnectionCount()

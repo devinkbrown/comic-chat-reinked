@@ -210,9 +210,9 @@ UINT nCtlColor)
 			nFg = COLOR_GRAYTEXT;
 			nBk = COLOR_BTNFACE;
 		}
-		pDC->SetTextColor (::GetSysColor (nFg));
-		pDC->SetBkColor (::GetSysColor (nBk));
-		hbr = ::GetSysColorBrush (nBk);
+		pDC->SetTextColor (::ui::SysColor(nFg));
+		pDC->SetBkColor (::ui::SysColor(nBk));
+		hbr = ::ui::SysBrush(nBk);
 	}
 	else
 	{
@@ -521,7 +521,7 @@ LPDRAWITEMSTRUCT lpDrawItemStruct)
 		if (lpDrawItemStruct->itemID == -1)
 		{
 			::FillRect (lpDrawItemStruct->hDC, &lpDrawItemStruct->rcItem, 
-				::GetSysColorBrush (IsWindowEnabled () ? COLOR_WINDOW : COLOR_BTNFACE));
+				::ui::SysBrush(IsWindowEnabled () ? COLOR_WINDOW : COLOR_BTNFACE));
 		}
 		else
 		{
@@ -547,7 +547,7 @@ LPDRAWITEMSTRUCT lpDrawItemStruct)
 				nTextColor = COLOR_WINDOWTEXT;
 			}
 
-			::FillRect (pDC->m_hDC, rectIcon, ::GetSysColorBrush (COLOR_WINDOW));
+			::FillRect (pDC->m_hDC, rectIcon, ::ui::SysBrush(COLOR_WINDOW));
 			if (hicon != NULL)
 			{
 				::DrawIconEx (pDC->m_hDC, 
@@ -555,26 +555,26 @@ LPDRAWITEMSTRUCT lpDrawItemStruct)
 					hicon,
 					0, 0,
 					0, 
-					::GetSysColorBrush (COLOR_WINDOW),
+					::ui::SysBrush(COLOR_WINDOW),
 					DI_NORMAL);
 			}
 
-			::FillRect (pDC->m_hDC, rectText, ::GetSysColorBrush (nBkColor));
-			COLORREF clrrefBk = pDC->SetBkColor (::GetSysColor (nBkColor));
-			COLORREF clrrefText = pDC->SetTextColor (::GetSysColor (nTextColor));
+			::FillRect (pDC->m_hDC, rectText, ::ui::SysBrush(nBkColor));
+			COLORREF clrrefBk = pDC->SetBkColor (::ui::SysColor(nBkColor));
+			COLORREF clrrefText = pDC->SetTextColor (::ui::SysColor(nTextColor));
 			pDC->DrawText (strText, -1, rectTextAlpha, 
 				DT_LEFT | DT_NOPREFIX | DT_VCENTER | DT_SINGLELINE);
 			if ((lpDrawItemStruct->itemState & ODS_COMBOBOXEDIT) == 0 &&
 					ShouldDrawDivision (lpDrawItemStruct->itemID, strText, dwData) &&
 					brushDotted.Create ())
 			{
-				pDC->SetBkColor (::GetSysColor (COLOR_WINDOW));
-				pDC->SetTextColor (::GetSysColor (COLOR_WINDOWTEXT));
+				pDC->SetBkColor (::ui::SysColor(COLOR_WINDOW));
+				pDC->SetTextColor (::ui::SysColor(COLOR_WINDOWTEXT));
 				pDC->FillRect (CRect (rectIcon.left, rectIcon.bottom - 1, rectText.right, rectIcon.bottom), 
 							   &brushDotted);
 			}
-			pDC->SetBkColor (::GetSysColor (nBkColor));
-			pDC->SetTextColor (::GetSysColor (nTextColor));
+			pDC->SetBkColor (::ui::SysColor(nBkColor));
+			pDC->SetTextColor (::ui::SysColor(nTextColor));
 		}
 	}
 	if (lpDrawItemStruct->itemAction == ODA_FOCUS || 

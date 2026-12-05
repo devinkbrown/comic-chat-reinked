@@ -84,7 +84,7 @@ static bool SystemHighContrast()
 // rebar, tab strip and status bar read as one neutral surface.
 COLORREF ToolbarPaper()
 {
-    return GetSysColor(COLOR_BTNFACE);
+    return ui::SysColor(COLOR_BTNFACE);
 }
 
 // A themed rebar ignores its background color and paints its own, which left
@@ -330,7 +330,7 @@ CCoolBarEx::OnSysColorChange()
 {
 	CRebarBandInfo rbbi;
 	rbbi.fMask = RBBIM_COLORS;
-	rbbi.clrFore = GetSysColor(COLOR_BTNTEXT);
+	rbbi.clrFore = ui::SysColor(COLOR_BTNTEXT);
 	rbbi.clrBack = ToolbarPaper();
 	ApplyToolbarTheme(GetSafeHwnd());
 
@@ -381,7 +381,7 @@ BOOL bBreakBefore)
 	rbbi.cxMinChild = m_bOldVersion ? cx : szHorz.cx - 6;
 	rbbi.cyMinChild = szVert.cy;
 	rbbi.cx = cx;
-	rbbi.clrFore = GetSysColor(COLOR_BTNTEXT);
+	rbbi.clrFore = ui::SysColor(COLOR_BTNTEXT);
 	rbbi.clrBack = ToolbarPaper();
 	rbbi.wID = nID;
 

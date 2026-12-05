@@ -243,8 +243,11 @@ void CIrcProto::SetConnectionStatus(int iStat) {
 	}
 	UpdateStatus();
 	// Once connected, the server's status window carries its name.
-	if (iStat != CX_DISCONNECTED && iStat != CX_CONNECTING)
+	if (iStat != CX_DISCONNECTED)
 		NetworkNamed(ConnectionOfSocket(m_pSock));
+	if (iStat == CX_CONNECTED || iStat == CX_NOCHANNEL)
+		if (CServerConnection* conn = ConnectionOfSocket(m_pSock))
+			conn->m_closeIfCancelled = FALSE;
 	if (CFrameWnd* main = DYNAMIC_DOWNCAST(CFrameWnd, AfxGetMainWnd()))
 		main->DelayUpdateFrameTitle();
 }
@@ -5091,6 +5094,9 @@ void InitializeServerConnection(CRoomInfo* pEnterInfo, BOOL* pbCXPrompt)
 			int rval = DoConnectDialog();
 			if (rval != IDOK)
 			{	// on cancel or close, or anything except OK
+				if (CServerConnection* conn = CurrentConnection())
+					if (conn->m_closeIfCancelled)
+						AfxGetMainWnd()->PostMessage(WM_COMMAND, ID_SESSION_CLOSECANCELLED);
 				AdjustViewMode();
 				OfflineEditInits();
 				if (GetChatDoc())

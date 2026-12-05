@@ -200,7 +200,7 @@ void CTranscript::Attach(HWND edit, long maxChars)
     m_hwnd = edit;
     m_max = maxChars;
     if (!m_hwnd) return;
-    SendMessage(m_hwnd, EM_SETBKGNDCOLOR, TRUE, 0);    // follow the system window colour
+    SendMessage(m_hwnd, EM_SETBKGNDCOLOR, 0, ui::Window());
     HDC dc = GetDC(m_hwnd);
     const int margin = MulDiv(10, dc ? GetDeviceCaps(dc, LOGPIXELSX) : 96, 96);
     if (dc) ReleaseDC(m_hwnd, dc);

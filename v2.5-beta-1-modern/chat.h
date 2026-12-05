@@ -197,6 +197,11 @@ public:
 	afx_msg void OnAwayToggle();
 	afx_msg void OnUpdateAwayToggle(CCmdUI* pCmdUI);
 	afx_msg void OnViewTabbar();
+	afx_msg void OnCloseCancelled();
+	afx_msg void OnTheme(UINT nID);
+	afx_msg void OnUpdateTheme(CCmdUI* pCmdUI);
+	afx_msg void OnAccent(UINT nID);
+	afx_msg void OnUpdateAccent(CCmdUI* pCmdUI);
 	afx_msg void OnUpdateViewTabbar(CCmdUI* pCmdUI);
 	afx_msg BOOL OnViewToolBar(UINT nID);
 	afx_msg void OnUpdateViewToolBar(CCmdUI* pCmdUI);

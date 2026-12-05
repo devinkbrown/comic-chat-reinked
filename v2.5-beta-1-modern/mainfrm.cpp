@@ -356,6 +356,10 @@ LRESULT CMainFrame::WindowProc( UINT message, WPARAM wParam, LPARAM lParam )
         RedrawWindow(NULL,NULL,RDW_INVALIDATE | RDW_ALLCHILDREN);
         return 0;
     }
+    // Windows switched between light and dark apps, or changed its accent.
+    if ((message == WM_SETTINGCHANGE && lParam && !lstrcmpi(reinterpret_cast<LPCTSTR>(lParam), _T("ImmersiveColorSet"))) ||
+        message == WM_DWMCOLORIZATIONCOLORCHANGED)
+        ui::SystemThemeChanged();
     if (message == WM_SYSCOLORCHANGE || message == WM_SETTINGCHANGE)
         RefreshStatusBar();
 

@@ -60,7 +60,7 @@ CRtfCtrl::CRtfCtrl()
 	m_pFont				= NULL;
 
 	m_strText			= _T("");
-	m_crTextColor		= GetSysColor(COLOR_WINDOWTEXT);
+	m_crTextColor		= ui::SysColor(COLOR_WINDOWTEXT);
 }
 
 
@@ -464,8 +464,8 @@ void CRtfCtrl::SwitchSelectionFormat(WORD wFormat)
 			// make sure the user does not choose the backgound color!
 			dwMask |= CFM_COLOR;
 
-			if (cr == GetSysColor(COLOR_WINDOW))
-				cf.crTextColor = GetSysColor(COLOR_WINDOWTEXT);
+			if (cr == ui::SysColor(COLOR_WINDOW))
+				cf.crTextColor = ui::SysColor(COLOR_WINDOWTEXT);
 			else
 				cf.crTextColor = cr;
 		}
@@ -797,7 +797,7 @@ BOOL CRtfCtrl::bSetWindowFormattedText(CString strIn, CDWordArray *prgdwFormatti
 			if (wNextFormat & wForeground)
 			{
 				COLORREF crForeground = GetRBGColor((wNextFormat >> 4) & 0x000F);
-				if (crForeground != GetSysColor(COLOR_WINDOW))
+				if (crForeground != ui::SysColor(COLOR_WINDOW))
 					cfChunk.crTextColor = crForeground;
 				else
 					cfChunk.crTextColor = crDefTextColor;
@@ -805,7 +805,7 @@ BOOL CRtfCtrl::bSetWindowFormattedText(CString strIn, CDWordArray *prgdwFormatti
 				if ((wNextFormat & wBackground) &&
 					((wNextFormat >> 4) & 0x000F) == (wNextFormat & 0x000F))
 					// Sender wants transparency
-					cfChunk.crTextColor = GetSysColor(COLOR_WINDOW);
+					cfChunk.crTextColor = ui::SysColor(COLOR_WINDOW);
 
 				//if (wNextFormat & wBackground)
 				//{

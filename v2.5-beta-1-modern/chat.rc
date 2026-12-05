@@ -198,6 +198,22 @@ BEGIN
         MENUITEM SEPARATOR
         MENUITEM "Comic Stri&p",                ID_VIEW_COMICS
         MENUITEM "Plain Te&xt",                 ID_VIEW_TEXT
+        POPUP "T&heme"
+        BEGIN
+            MENUITEM "&Match Windows",              ID_THEME_SYSTEM
+            MENUITEM "&Light",                      ID_THEME_LIGHT
+            MENUITEM "&Dark",                       ID_THEME_DARK
+            MENUITEM SEPARATOR
+            MENUITEM "&Windows Accent Color",       ID_ACCENT_WINDOWS
+            MENUITEM "&Blue",                         42849
+            MENUITEM "&Teal",                         42850
+            MENUITEM "&Green",                        42851
+            MENUITEM "&Purple",                       42852
+            MENUITEM "P&ink",                         42853
+            MENUITEM "&Red",                          42854
+            MENUITEM "&Orange",                       42855
+            MENUITEM "Gr&aphite",                     42856
+        END
         MENUITEM SEPARATOR
         POPUP "&Member List"
         BEGIN
@@ -324,6 +340,22 @@ BEGIN
         MENUITEM SEPARATOR
         MENUITEM "Comic Stri&p",                ID_VIEW_COMICS
         MENUITEM "Plain Te&xt",                 ID_VIEW_TEXT
+        POPUP "T&heme"
+        BEGIN
+            MENUITEM "&Match Windows",              ID_THEME_SYSTEM
+            MENUITEM "&Light",                      ID_THEME_LIGHT
+            MENUITEM "&Dark",                       ID_THEME_DARK
+            MENUITEM SEPARATOR
+            MENUITEM "&Windows Accent Color",       ID_ACCENT_WINDOWS
+            MENUITEM "&Blue",                         42849
+            MENUITEM "&Teal",                         42850
+            MENUITEM "&Green",                        42851
+            MENUITEM "&Purple",                       42852
+            MENUITEM "P&ink",                         42853
+            MENUITEM "&Red",                          42854
+            MENUITEM "&Orange",                       42855
+            MENUITEM "Gr&aphite",                     42856
+        END
         MENUITEM SEPARATOR
         POPUP "&Member List"
         BEGIN
@@ -704,7 +736,7 @@ BEGIN
                     131,68,NOT WS_GROUP
     LTEXT           "Microsoft Corporation",IDC_CORP,159,20,103,8
     LTEXT           "User",IDC_USER,159,12,103,8
-    LTEXT           "Copyright ï¿½ 1996-1998 Microsoft Corporation",IDC_COPY,7,
+    LTEXT           "Copyright © 1996-1998 Microsoft Corporation",IDC_COPY,7,
                     12,144,16
     GROUPBOX        "This product is licensed to",IDC_LICENSE,153,4,120,28
     CONTROL         203,IDC_TIKI,"Static",SS_BITMAP | SS_CENTERIMAGE | 
@@ -1292,24 +1324,25 @@ STYLE WS_CHILD | WS_DISABLED | WS_CAPTION | WS_SYSMENU
 CAPTION "Connect"
 FONT 9, "Segoe UI"
 BEGIN
-    LTEXT           "Welcome to Microsoft Chat.  You can specify chat server connection information here, and optionally adjust your Personal Information from the next tab.  ",
-                    IDC_STATIC,7,7,238,26
-    LTEXT           "Users of comics mode can choose a character and background from two additional tabs.",
-                    IDC_COMICSWELCOME,7,35,238,18,NOT WS_VISIBLE
-    LTEXT           "&Favorites:",IDC_STATIC,40,67,32,8
-    COMBOBOX        IDC_CHATROOMS,40,81,161,63,CBS_DROPDOWNLIST | CBS_SORT | 
+    LTEXT           "Connect to a chat server",IDC_HEADING,10,8,232,15
+    LTEXT           "Pick a favorite or type a server address. Each server opens with its own status window and room tabs.",
+                    IDC_STATIC,10,25,232,18
+    LTEXT           "Choose your comic character and background on the next tabs.",
+                    IDC_COMICSWELCOME,10,44,232,9,NOT WS_VISIBLE
+    LTEXT           "&Favorites",IDC_STATIC,10,60,100,9
+    COMBOBOX        IDC_CHATROOMS,10,71,232,80,CBS_DROPDOWNLIST | CBS_SORT | 
                     WS_VSCROLL | WS_TABSTOP
-    LTEXT           "&Server:",IDC_STATIC,40,102,24,9
-    COMBOBOX        IDC_SERVER,40,116,162,84,CBS_DROPDOWN | CBS_AUTOHSCROLL | 
+    LTEXT           "&Server",IDC_STATIC,10,92,100,9
+    COMBOBOX        IDC_SERVER,10,103,232,84,CBS_DROPDOWN | CBS_AUTOHSCROLL | 
                     WS_VSCROLL | WS_TABSTOP
-    CONTROL         "",IDC_STATIC,"Static",SS_ETCHEDHORZ,40,141,162,1
+    GROUPBOX        "Once connected",IDC_STATIC,10,128,232,80
     CONTROL         "&Go to chat room:",IDC_CONCHAN,"Button",
-                    BS_AUTORADIOBUTTON | WS_GROUP,40,154,69,10
+                    BS_AUTORADIOBUTTON | WS_GROUP,16,145,76,12
     CONTROL         "S&how all available chat rooms",IDC_LISTCHAN,"Button",
-                    BS_AUTORADIOBUTTON,40,168,109,10
+                    BS_AUTORADIOBUTTON,16,165,160,12
     CONTROL         "Just &connect to server",IDC_CONNECTONLY,"Button",
-                    BS_AUTORADIOBUTTON,40,182,86,10
-    EDITTEXT        IDC_CHANNEL,110,152,91,14,ES_AUTOHSCROLL
+                    BS_AUTORADIOBUTTON,16,182,160,12
+    EDITTEXT        IDC_CHANNEL,94,144,148,14,ES_AUTOHSCROLL | WS_GROUP
 END
 
 IDD_AWAYDLG DIALOG DISCARDABLE  0, 0, 186, 87

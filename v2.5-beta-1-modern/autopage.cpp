@@ -44,12 +44,12 @@ CAutomationPage::CAutomationPage() : CCSPropertyPage(CAutomationPage::IDD)
 	char*		szControlLess = SzControlLess(szControlFull, m_rtfGreetingMesg.m_prgdwFormatting);
 
 	m_rtfGreetingMesg.m_strText = CString(szControlLess);
-	m_rtfGreetingMesg.m_crTextColor = GetSysColor(COLOR_WINDOWTEXT);
+	m_rtfGreetingMesg.m_crTextColor = ui::SysColor(COLOR_WINDOWTEXT);
 	m_rtfGreetingMesg.DefineDefaultCharFormat();
 	m_iGreetingType = theApp.m_iGreetingType;
 	free(szControlFull);
 
-	m_rtfMacro.m_crTextColor = GetSysColor(COLOR_WINDOWTEXT);
+	m_rtfMacro.m_crTextColor = ui::SysColor(COLOR_WINDOWTEXT);
 	m_rtfMacro.DefineDefaultCharFormat();
 
 	m_bAutoIgnore = ISTRUE(theApp.m_uFloodFlags & FLOOD_IGNORE);
@@ -1470,13 +1470,13 @@ void CRuleSetsListBox::DrawItem(LPDRAWITEMSTRUCT lpDrawItemStruct)
 	// Rule Sets list box control
 	if (lpDrawItemStruct->itemState & ODS_SELECTED)
 	{
-		rgbSelText = GetSysColor(COLOR_HIGHLIGHTTEXT);
-		rgbSel = GetSysColor(COLOR_HIGHLIGHT);
+		rgbSelText = ui::SysColor(COLOR_HIGHLIGHTTEXT);
+		rgbSel = ui::SysColor(COLOR_HIGHLIGHT);
 	}
 	else
 	{
-		rgbSelText = GetSysColor(COLOR_WINDOWTEXT);
-		rgbSel = GetSysColor(COLOR_WINDOW);
+		rgbSelText = ui::SysColor(COLOR_WINDOWTEXT);
+		rgbSel = ui::SysColor(COLOR_WINDOW);
 	}
 		
 	hbrush = CreateSolidBrush(rgbSel);
