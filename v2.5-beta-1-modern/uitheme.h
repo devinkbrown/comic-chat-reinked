@@ -24,12 +24,59 @@ enum class Tone {
     Error,      // something failed
 };
 
-enum class ThemeMode { System = 0, Light = 1, Dark = 2 };
+// Light or dark as Windows has it, one of the two built-in palettes, or the
+// user's own colours (which may have started from a preset).
+enum class ThemeMode { System = 0, Light = 1, Dark = 2, Custom = 3 };
+enum class TitleBar { Theme = 0, Accent = 1, Windows = 2 };
+enum class Corners { Default = 0, Round = 1, Small = 2, Square = 3 };
+enum class TabStyle { Underline = 0, Filled = 1 };
+
+// The colours a palette is made from; the rest are worked out from them.
+struct Colors {
+    COLORREF window;    // text areas
+    COLORREF face;      // bars, buttons and dialogs
+    COLORREF text;
+    COLORREF muted;     // quiet text
+    COLORREF border;    // dividers and control borders
+};
+
+struct ThemeSettings {
+    ThemeMode mode = ThemeMode::System;
+    COLORREF accent = CLR_INVALID;      // CLR_INVALID: the Windows accent
+    Colors custom = {};                 // used in Custom mode
+    char preset[32] = "";               // the preset the custom colours came from
+    COLORREF link = CLR_INVALID;        // CLR_INVALID: worked out from the accent
+    COLORREF selection = CLR_INVALID;   // likewise
+    TitleBar titleBar = TitleBar::Theme;
+    Corners corners = Corners::Default;
+    TabStyle tabs = TabStyle::Underline;
+    bool nickColors = true;             // each nickname in its own colour
+    bool paperArt = false;              // comic art on white paper in any theme
+};
 
 // The accents offered besides the Windows one.
 struct NamedAccent { const char* name; COLORREF color; };
 extern const NamedAccent kAccents[];
 extern const int kAccentCount;
+
+// Ready-made palettes, each with an accent of its own.
+struct ThemePreset { const char* name; Colors colors; COLORREF accent; };
+extern const ThemePreset kPresets[];
+extern const int kPresetCount;
+
+const ThemeSettings& Settings();
+// Saves the settings and tells the listener; the whole look follows.
+void ApplyTheme(const ThemeSettings& settings);
+// Settings for a preset, keeping the window options of these.
+ThemeSettings WithPreset(const ThemeSettings& base, int preset);
+// The preset these settings are, or -1.
+int PresetOf(const ThemeSettings& settings);
+Colors LightColors();
+Colors DarkColors();
+Colors CurrentColors();
+// A theme file (an .ini) holding every setting; false if it can't be used.
+bool ExportTheme(const char* path, const ThemeSettings& settings);
+bool ImportTheme(const char* path, ThemeSettings& settings);
 
 ThemeMode GetThemeMode();
 // The chosen accent, or CLR_INVALID for the Windows accent.
@@ -43,9 +90,11 @@ bool SystemThemeChanged();
 // Called after the look changes, with whether it was dark before.
 void SetThemeListener(void (*listener)(bool wasDark));
 
-bool DarkMode();            // the dark palette is in use
-COLORREF TextFor(bool dark); // the text colour of the dark or light palette
+bool DarkMode();            // the palette in use is a dark one
+COLORREF PreviousText();    // the text colour before the last change
 bool HighContrast();
+// Behind comic art: white paper, or the window colour.
+COLORREF ArtPaper();
 
 COLORREF Window();          // background of text areas
 COLORREF WindowText();
@@ -62,8 +111,11 @@ HBRUSH SysBrush(int index);
 // Blend b into a by percent (0 keeps a, 100 gives b).
 COLORREF Mix(COLORREF a, COLORREF b, int percent);
 bool IsDark(COLORREF color);
-// A colour picked for the other palette, made to read the same in this one.
+// A colour picked for the previous palette, made to read the same in this
+// one: its own colours map exactly, others swap light for dark if needed.
 COLORREF Recolor(COLORREF color, bool madeForDark);
+// Whether text coloured for the previous palette needs recolouring.
+bool RecolorNeeded(bool madeForDark);
 
 COLORREF ToneColor(Tone tone);
 

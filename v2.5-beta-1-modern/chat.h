@@ -199,6 +199,9 @@ public:
 	afx_msg void OnViewTabbar();
 	afx_msg void OnCloseCancelled();
 	afx_msg void OnTheme(UINT nID);
+	afx_msg void OnThemeCustomize();
+	afx_msg void OnPreset(UINT nID);
+	afx_msg void OnUpdatePreset(CCmdUI* pCmdUI);
 	afx_msg void OnUpdateTheme(CCmdUI* pCmdUI);
 	afx_msg void OnAccent(UINT nID);
 	afx_msg void OnUpdateAccent(CCmdUI* pCmdUI);

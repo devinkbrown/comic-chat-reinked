@@ -542,6 +542,272 @@ LRESULT CALLBACK EtchedProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
     return DefSubclassProc(hwnd, message, wParam, lParam);
 }
 
+// --- Disabled labels -------------------------------------------------------
+// Windows embosses disabled text, which smears on a dark face; ours is flat.
+
+LRESULT CALLBACK LabelProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR)
+{
+    switch (message) {
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(hwnd, LabelProc, id);
+        break;
+    case WM_ENABLE:
+        InvalidateRect(hwnd, nullptr, TRUE);
+        break;
+    case WM_PAINT:
+        if (!IsWindowEnabled(hwnd) && !HighContrast()) {
+            PAINTSTRUCT paint;
+            HDC dc = BeginPaint(hwnd, &paint);
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            FillRect(dc, &rc, ParentBrush(hwnd, dc, WM_CTLCOLORSTATIC));
+            const LONG style = GetWindowLong(hwnd, GWL_STYLE);
+            const LONG type = style & SS_TYPEMASK;
+            UINT flags = DT_EXPANDTABS | PrefixFlag(hwnd);
+            if (type == SS_CENTER) flags |= DT_CENTER | DT_WORDBREAK;
+            else if (type == SS_RIGHT) flags |= DT_RIGHT | DT_WORDBREAK;
+            else if (type == SS_LEFT) flags |= DT_WORDBREAK;
+            else flags |= DT_SINGLELINE;
+            if (style & SS_NOPREFIX) flags |= DT_NOPREFIX;
+            if (style & SS_CENTERIMAGE) flags = (flags & ~DT_WORDBREAK) | DT_SINGLELINE | DT_VCENTER;
+            HGDIOBJ oldFont = SelectObject(dc, FontOf(hwnd));
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, SysColor(COLOR_GRAYTEXT));
+            DrawTextA(dc, TextOf(hwnd).c_str(), -1, &rc, flags);
+            SelectObject(dc, oldFont);
+            EndPaint(hwnd, &paint);
+            return 0;
+        }
+        break;
+    }
+    return DefSubclassProc(hwnd, message, wParam, lParam);
+}
+
+// --- List headers ----------------------------------------------------------
+
+void PaintHeader(HWND hwnd, HDC dc, const RECT& rc)
+{
+    FillRect(dc, &rc, SysBrush(COLOR_BTNFACE));
+    Line(dc, rc.left, rc.bottom - 1, rc.right, rc.bottom - 1, Shadow());
+    HGDIOBJ oldFont = SelectObject(dc, FontOf(hwnd));
+    SetBkMode(dc, TRANSPARENT);
+    const int hot = static_cast<int>(reinterpret_cast<INT_PTR>(GetPropA(hwnd, kHotProp))) - 1;
+    const int pad = Scale(hwnd, 6);
+    const int count = Header_GetItemCount(hwnd);
+    for (int i = 0; i < count; ++i) {
+        RECT item;
+        if (!Header_GetItemRect(hwnd, i, &item)) continue;
+        char text[256] = "";
+        HDITEMA info = {};
+        info.mask = HDI_TEXT | HDI_FORMAT;
+        info.pszText = text;
+        info.cchTextMax = sizeof(text);
+        SendMessageA(hwnd, HDM_GETITEMA, i, reinterpret_cast<LPARAM>(&info));
+        if (i == hot) {
+            RECT hover = { item.left, item.top, item.right, item.bottom - 1 };
+            FillRect(dc, &hover, SysBrush(COLOR_3DLIGHT));
+        }
+        RECT label = { item.left + pad, item.top, item.right - pad, item.bottom - 1 };
+        UINT align = DT_LEFT;
+        if ((info.fmt & HDF_JUSTIFYMASK) == HDF_RIGHT) align = DT_RIGHT;
+        else if ((info.fmt & HDF_JUSTIFYMASK) == HDF_CENTER) align = DT_CENTER;
+        if (info.fmt & (HDF_SORTUP | HDF_SORTDOWN)) {
+            // A small arrow at the right shows the sort order.
+            const int size = Scale(hwnd, 4), x = label.right - size, y = (item.top + item.bottom) / 2;
+            const int dir = (info.fmt & HDF_SORTUP) ? -1 : 1;
+            POINT arrow[3] = { { x - size, y - dir * size / 2 }, { x + size, y - dir * size / 2 }, { x, y + dir * size / 2 } };
+            HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(DC_BRUSH));
+            HGDIOBJ oldPen = SelectObject(dc, GetStockObject(DC_PEN));
+            SetDCBrushColor(dc, SysColor(COLOR_GRAYTEXT));
+            SetDCPenColor(dc, SysColor(COLOR_GRAYTEXT));
+            Polygon(dc, arrow, 3);
+            SelectObject(dc, oldBrush);
+            SelectObject(dc, oldPen);
+            label.right -= size * 3;
+        }
+        SetTextColor(dc, IsWindowEnabled(hwnd) ? FaceText() : SysColor(COLOR_GRAYTEXT));
+        DrawTextA(dc, text, -1, &label, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX | align);
+        if (item.right - 1 > rc.left)
+            Line(dc, item.right - 1, item.top + Scale(hwnd, 4), item.right - 1, item.bottom - Scale(hwnd, 4), Shadow());
+    }
+    SelectObject(dc, oldFont);
+}
+
+LRESULT CALLBACK HeaderProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR)
+{
+    if (HighContrast())
+        return DefSubclassProc(hwnd, message, wParam, lParam);
+    switch (message) {
+    case WM_NCDESTROY:
+        RemovePropA(hwnd, kHotProp);
+        RemoveWindowSubclass(hwnd, HeaderProc, id);
+        break;
+    case WM_ERASEBKGND:
+        return TRUE;
+    case WM_PAINT: {
+        PAINTSTRUCT paint;
+        HDC dc = BeginPaint(hwnd, &paint);
+        Buffered(hwnd, dc, [hwnd](HDC buffer, const RECT& rc) { PaintHeader(hwnd, buffer, rc); });
+        EndPaint(hwnd, &paint);
+        return 0;
+    }
+    case WM_PRINTCLIENT: {
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        PaintHeader(hwnd, reinterpret_cast<HDC>(wParam), rc);
+        return 0;
+    }
+    case WM_MOUSEMOVE: {
+        HDHITTESTINFO hit = {};
+        hit.pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+        const int index = static_cast<int>(SendMessage(hwnd, HDM_HITTEST, 0, reinterpret_cast<LPARAM>(&hit))) + 1;
+        if (reinterpret_cast<INT_PTR>(GetPropA(hwnd, kHotProp)) != index) {
+            SetPropA(hwnd, kHotProp, reinterpret_cast<HANDLE>(static_cast<INT_PTR>(index)));
+            TRACKMOUSEEVENT track = { sizeof(track), TME_LEAVE, hwnd, 0 };
+            TrackMouseEvent(&track);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        break;
+    }
+    case WM_MOUSELEAVE:
+        RemovePropA(hwnd, kHotProp);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        break;
+    }
+    return DefSubclassProc(hwnd, message, wParam, lParam);
+}
+
+// --- Spin buttons ----------------------------------------------------------
+
+void Chevron(HDC dc, const RECT& r, bool up, COLORREF color, int size)
+{
+    const int x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2, d = up ? -1 : 1;
+    POINT points[3] = { { x - size, y - d * size / 2 }, { x + size, y - d * size / 2 }, { x, y + d * (size + 1) / 2 } };
+    HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(DC_BRUSH));
+    HGDIOBJ oldPen = SelectObject(dc, GetStockObject(DC_PEN));
+    SetDCBrushColor(dc, color);
+    SetDCPenColor(dc, color);
+    Polygon(dc, points, 3);
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
+}
+
+void PaintSpin(HWND hwnd, HDC dc, const RECT& rc)
+{
+    const bool horizontal = (GetWindowLong(hwnd, GWL_STYLE) & UDS_HORZ) != 0;
+    const int hot = static_cast<int>(reinterpret_cast<INT_PTR>(GetPropA(hwnd, kHotProp))) - 1;
+    const bool pressed = (GetKeyState(VK_LBUTTON) & 0x8000) != 0 && GetCapture() == hwnd;
+    RECT halves[2] = { rc, rc };
+    if (horizontal) halves[0].right = halves[1].left = (rc.left + rc.right) / 2;
+    else halves[0].bottom = halves[1].top = (rc.top + rc.bottom) / 2;
+    const COLORREF arrow = IsWindowEnabled(hwnd) ? FaceText() : SysColor(COLOR_GRAYTEXT);
+    for (int i = 0; i < 2; ++i) {
+        COLORREF fill = Face();
+        if (i == hot) fill = pressed ? Mix(Face(), FaceText(), 22) : Mix(Face(), FaceText(), 10);
+        Box(dc, halves[i], 0, fill, Shadow());
+        const int size = max(2, static_cast<int>(min(halves[i].right - halves[i].left, halves[i].bottom - halves[i].top) / 4));
+        if (horizontal) {
+            // Left and right: draw the chevron turned on its side.
+            const int x = (halves[i].left + halves[i].right) / 2, y = (halves[i].top + halves[i].bottom) / 2, d = i == 0 ? -1 : 1;
+            POINT points[3] = { { x - d * size / 2, y - size }, { x - d * size / 2, y + size }, { x + d * (size + 1) / 2, y } };
+            HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(DC_BRUSH));
+            HGDIOBJ oldPen = SelectObject(dc, GetStockObject(DC_PEN));
+            SetDCBrushColor(dc, arrow);
+            SetDCPenColor(dc, arrow);
+            Polygon(dc, points, 3);
+            SelectObject(dc, oldBrush);
+            SelectObject(dc, oldPen);
+        } else {
+            Chevron(dc, halves[i], i == 0, arrow, size);
+        }
+    }
+}
+
+LRESULT CALLBACK SpinProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR)
+{
+    if (HighContrast())
+        return DefSubclassProc(hwnd, message, wParam, lParam);
+    switch (message) {
+    case WM_NCDESTROY:
+        RemovePropA(hwnd, kHotProp);
+        RemoveWindowSubclass(hwnd, SpinProc, id);
+        break;
+    case WM_ERASEBKGND:
+        return TRUE;
+    case WM_PAINT: {
+        PAINTSTRUCT paint;
+        HDC dc = BeginPaint(hwnd, &paint);
+        Buffered(hwnd, dc, [hwnd](HDC buffer, const RECT& rc) { PaintSpin(hwnd, buffer, rc); });
+        EndPaint(hwnd, &paint);
+        return 0;
+    }
+    case WM_MOUSEMOVE: {
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        const bool horizontal = (GetWindowLong(hwnd, GWL_STYLE) & UDS_HORZ) != 0;
+        const int index = (horizontal ? GET_X_LPARAM(lParam) >= (rc.left + rc.right) / 2
+                                      : GET_Y_LPARAM(lParam) >= (rc.top + rc.bottom) / 2) ? 2 : 1;
+        if (reinterpret_cast<INT_PTR>(GetPropA(hwnd, kHotProp)) != index) {
+            SetPropA(hwnd, kHotProp, reinterpret_cast<HANDLE>(static_cast<INT_PTR>(index)));
+            TRACKMOUSEEVENT track = { sizeof(track), TME_LEAVE, hwnd, 0 };
+            TrackMouseEvent(&track);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        break;
+    }
+    case WM_MOUSELEAVE:
+        RemovePropA(hwnd, kHotProp);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        break;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONUP:
+    case WM_ENABLE: {
+        const LRESULT result = DefSubclassProc(hwnd, message, wParam, lParam);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return result;
+    }
+    }
+    return DefSubclassProc(hwnd, message, wParam, lParam);
+}
+
+// --- Owner-drawn lists of the Windows font dialog --------------------------
+// The font, style, size and colour lists are drawn by Windows in its own
+// colours; in dark mode the dialog draws them instead.
+
+bool FontDialogList(HWND dialog, UINT id)
+{
+    return id >= 1136 && id <= 1140 && GetDlgItem(dialog, 1136) && GetDlgItem(dialog, 1137) && GetDlgItem(dialog, 1138);
+}
+
+void DrawFontDialogItem(const DRAWITEMSTRUCT& item)
+{
+    HDC dc = item.hDC;
+    RECT rc = item.rcItem;
+    const bool selected = (item.itemState & ODS_SELECTED) != 0;
+    FillRect(dc, &rc, SysBrush(selected ? COLOR_HIGHLIGHT : COLOR_WINDOW));
+    if (item.itemID == static_cast<UINT>(-1)) return;
+    const bool list = item.CtlType == ODT_LISTBOX;
+    const UINT getLength = list ? LB_GETTEXTLEN : CB_GETLBTEXTLEN, getText = list ? LB_GETTEXT : CB_GETLBTEXT;
+    const LRESULT length = SendMessageA(item.hwndItem, getLength, item.itemID, 0);
+    std::string text(length > 0 ? length + 1 : 1, '\0');
+    if (length > 0) SendMessageA(item.hwndItem, getText, item.itemID, reinterpret_cast<LPARAM>(&text[0]));
+    text.resize(strlen(text.c_str()));
+    RECT label = rc;
+    label.left += Scale(item.hwndItem, 3);
+    if (item.CtlID == 1139) {
+        // The colour list: a swatch before the name.
+        const int h = rc.bottom - rc.top - Scale(item.hwndItem, 4);
+        RECT swatch = { label.left, rc.top + Scale(item.hwndItem, 2), label.left + h * 2, rc.top + Scale(item.hwndItem, 2) + h };
+        Box(dc, swatch, 0, static_cast<COLORREF>(item.itemData) & 0xFFFFFF, Shadow());
+        label.left = swatch.right + Scale(item.hwndItem, 5);
+    }
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, selected ? HighlightText() : WindowText());
+    DrawTextA(dc, text.c_str(), -1, &label, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+    if ((item.itemState & ODS_FOCUS) && !(item.itemState & ODS_NOFOCUSRECT))
+        DrawFocusRect(dc, &rc);
+}
+
 // --- Tabs ------------------------------------------------------------------
 
 void PaintTabs(HWND hwnd, HDC dc, const RECT& rc)
@@ -593,10 +859,20 @@ void PaintTabs(HWND hwnd, HDC dc, const RECT& rc)
             ImageList_Draw(images, tab.iImage, dc, content.left, (item.top + item.bottom - iconH) / 2, ILD_TRANSPARENT);
             content.left += iconW + gap;
         }
-        SetTextColor(dc, isSelected ? FaceText() : Mix(FaceText(), Face(), 30));
+        const bool filled = Settings().tabs == TabStyle::Filled;
+        if (filled && isSelected) {
+            // Filled tabs: the selected one is an accent-coloured pill.
+            RECT pill = item;
+            InflateRect(&pill, -1, -Scale(hwnd, 2));
+            pill.bottom = min(pill.bottom, static_cast<LONG>(stripBottom - Scale(hwnd, 3)));
+            Box(dc, pill, Scale(hwnd, 5), Highlight(), Highlight());
+            if (icon)
+                ImageList_Draw(images, tab.iImage, dc, content.left - iconW - gap, (item.top + item.bottom - iconH) / 2, ILD_TRANSPARENT);
+        }
+        SetTextColor(dc, filled && isSelected ? HighlightText() : isSelected ? FaceText() : Mix(FaceText(), Face(), 30));
         DrawTextA(dc, text, -1, &content, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
         SelectObject(dc, oldFont);
-        if (isSelected) {
+        if (isSelected && !filled) {
             RECT bar = { item.left + pad / 2, stripBottom - Scale(hwnd, 3), item.right - pad / 2, stripBottom - 1 };
             Box(dc, bar, Scale(hwnd, 1), Highlight(), Highlight());
             if (GetFocus() == hwnd && FocusCues(hwnd)) {
@@ -809,6 +1085,14 @@ void ThemeControl(HWND hwnd)
         const LONG type = style & SS_TYPEMASK;
         if (type == SS_ETCHEDHORZ || type == SS_ETCHEDVERT || type == SS_ETCHEDFRAME)
             SetWindowSubclass(hwnd, EtchedProc, kSubclassId, 0);
+        else if (type == SS_LEFT || type == SS_CENTER || type == SS_RIGHT || type == SS_SIMPLE ||
+                 type == SS_LEFTNOWORDWRAP)
+            SetWindowSubclass(hwnd, LabelProc, kSubclassId, 0);
+    } else if (!_stricmp(cls.c_str(), UPDOWN_CLASSA)) {
+        SetWindowSubclass(hwnd, SpinProc, kSubclassId, 0);
+    } else if (!_stricmp(cls.c_str(), WC_HEADERA)) {
+        if (api.allowWindow) api.allowWindow(hwnd, DarkMode());
+        SetWindowSubclass(hwnd, HeaderProc, kSubclassId, 0);
     } else if (!_stricmp(cls.c_str(), WC_TABCONTROLA)) {
         SetWindowSubclass(hwnd, TabProc, kSubclassId, 0);
     } else if (!_stricmp(cls.c_str(), STATUSCLASSNAMEA)) {
@@ -823,7 +1107,8 @@ void ThemeControl(HWND hwnd)
         }
     } else if (!_stricmp(cls.c_str(), "Edit")) {
         SetTheme(hwnd, L"DarkMode_CFD", nullptr);
-    } else if (!_stricmp(cls.c_str(), "ListBox") || !_stricmp(cls.c_str(), WC_TREEVIEWA) ||
+    } else if (!_stricmp(cls.c_str(), "ListBox") || !_stricmp(cls.c_str(), "ComboLBox") ||
+               !_stricmp(cls.c_str(), WC_TREEVIEWA) ||
                !_stricmp(cls.c_str(), "ScrollBar")) {
         SetTheme(hwnd, L"DarkMode_Explorer", L"Explorer");
         if (!_stricmp(cls.c_str(), WC_TREEVIEWA)) {
@@ -899,6 +1184,15 @@ LRESULT CALLBACK DialogProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             return TRUE;
         }
         break;
+    case WM_DRAWITEM: {
+        const DRAWITEMSTRUCT* item = reinterpret_cast<const DRAWITEMSTRUCT*>(lParam);
+        if (DarkMode() && item && (item->CtlType == ODT_COMBOBOX || item->CtlType == ODT_LISTBOX) &&
+            FontDialogList(hwnd, item->CtlID)) {
+            DrawFontDialogItem(*item);
+            return TRUE;
+        }
+        break;
+    }
     case WM_PAINT:
         // A message box paints a band behind its buttons; ours is one colour.
         if (GetPropA(hwnd, kMessageBoxProp) && !HighContrast()) {
@@ -913,6 +1207,24 @@ LRESULT CALLBACK DialogProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
     return DefSubclassProc(hwnd, message, wParam, lParam);
 }
 
+// A Windows message box: its text is an unnamed label, and it holds nothing
+// but labels and buttons (the colour and font dialogs have unnamed labels too).
+bool IsMessageBox(HWND dialog)
+{
+    if (CWnd::FromHandlePermanent(dialog) || !GetDlgItem(dialog, 0xFFFF))
+        return false;
+    bool onlyLabelsAndButtons = true;
+    EnumChildWindows(dialog, [](HWND child, LPARAM param) -> BOOL {
+        const std::string cls = ClassOf(child);
+        if (_stricmp(cls.c_str(), "Static") && _stricmp(cls.c_str(), "Button")) {
+            *reinterpret_cast<bool*>(param) = false;
+            return FALSE;
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&onlyLabelsAndButtons));
+    return onlyLabelsAndButtons;
+}
+
 void ThemeDialog(HWND dialog)
 {
     if (HostsShellView(dialog))
@@ -920,7 +1232,7 @@ void ThemeDialog(HWND dialog)
     SetWindowSubclass(dialog, DialogProc, kSubclassId, 0);
     // Property pages would otherwise paint the light tab-page texture.
     EnableThemeDialogTexture(dialog, ETDT_DISABLE);
-    if (!CWnd::FromHandlePermanent(dialog) && GetDlgItem(dialog, 0xFFFF))
+    if (IsMessageBox(dialog))
         SetPropA(dialog, kMessageBoxProp, reinterpret_cast<HANDLE>(1));
     if (GetWindowLong(dialog, GWL_STYLE) & WS_CAPTION)
         ThemeFrame(dialog);
@@ -941,6 +1253,7 @@ LRESULT CALLBACK CallWndRetProc(int code, WPARAM wParam, LPARAM lParam)
             HWND root = GetAncestor(call->hwnd, GA_ROOT);
             if (root == call->hwnd) {
                 if (ClassOf(call->hwnd) == TOOLTIPS_CLASSA) ThemeControl(call->hwnd);
+                else if (GetWindowLong(call->hwnd, GWL_STYLE) & WS_CAPTION) ThemeFrame(call->hwnd);
             } else if (ClassOf(root) != "#32770") {
                 // Dialog controls are styled with their dialog.
                 ThemeControl(call->hwnd);
@@ -958,11 +1271,22 @@ void ThemeFrame(HWND top)
     const BOOL dark = DarkMode();
     if (FAILED(DwmSetWindowAttribute(top, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &dark, sizeof(dark))))
         DwmSetWindowAttribute(top, 19, &dark, sizeof(dark));
-    // Windows 11: a caption in the dialog's own colour.
-    const COLORREF caption = Face(), text = FaceText(), border = Shadow();
+    // Windows 11: a caption in the theme's colour, the accent, or Windows' own.
+    const COLORREF kDefault = 0xFFFFFFFF;   // DWMWA_COLOR_DEFAULT
+    COLORREF caption = Face(), text = FaceText(), border = Shadow();
+    if (Settings().titleBar == TitleBar::Accent) {
+        caption = border = Highlight();
+        text = HighlightText();
+    } else if (Settings().titleBar == TitleBar::Windows) {
+        caption = text = border = kDefault;
+    }
     DwmSetWindowAttribute(top, 35 /*DWMWA_CAPTION_COLOR*/, &caption, sizeof(caption));
     DwmSetWindowAttribute(top, 36 /*DWMWA_TEXT_COLOR*/, &text, sizeof(text));
     DwmSetWindowAttribute(top, 34 /*DWMWA_BORDER_COLOR*/, &border, sizeof(border));
+    // DWMWA_WINDOW_CORNER_PREFERENCE: default, square, round, small round.
+    static const DWORD kCorner[] = { 0, 2, 3, 1 };
+    const DWORD corner = kCorner[static_cast<int>(Settings().corners)];
+    DwmSetWindowAttribute(top, 33, &corner, sizeof(corner));
 }
 
 void ThemeWindowTree(HWND top)
@@ -1015,7 +1339,7 @@ void RecolorRange(HWND edit, LONG from, LONG to, bool madeForDark)
 
 void RecolorRichText(HWND edit, bool madeForDark)
 {
-    if (madeForDark == DarkMode()) return;
+    if (!RecolorNeeded(madeForDark)) return;
     const LONG length = static_cast<LONG>(SendMessage(edit, WM_GETTEXTLENGTH, 0, 0));
     const DWORD events = static_cast<DWORD>(SendMessage(edit, EM_SETEVENTMASK, 0, 0));
     CHARRANGE selection = {};

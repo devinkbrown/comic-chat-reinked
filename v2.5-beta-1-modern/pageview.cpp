@@ -111,6 +111,7 @@ LRESULT CPageView::OnChatDpiChanged(WPARAM, LPARAM)
 
 BEGIN_MESSAGE_MAP(CPageView, CScrollView)
 	ON_MESSAGE(WM_CHAT_DPI_CHANGED, OnChatDpiChanged)
+	ON_WM_ERASEBKGND()
 	//{{AFX_MSG_MAP(CPageView)
 	ON_WM_SETFOCUS()
 	ON_WM_CHAR()
@@ -283,6 +284,15 @@ CChatDoc* CPageView::GetDocument() // non-debug version is inline
 
 /////////////////////////////////////////////////////////////////////////////
 // CPageView message handlers
+
+// Around and between the panels: the theme's window colour, or white paper.
+BOOL CPageView::OnEraseBkgnd(CDC* pDC)
+{
+	CRect rc;
+	pDC->GetClipBox(&rc);
+	pDC->FillSolidRect(&rc, ui::ArtPaper());
+	return TRUE;
+}
 
 void CPageView::OnSetFocus(CWnd* pOldWnd) 
 {

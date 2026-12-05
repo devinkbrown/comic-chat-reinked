@@ -2,6 +2,8 @@
 #include "uitheme.h"
 
 #include <math.h>
+#include <stdio.h>
+#include <string.h>
 
 namespace ui {
 
@@ -16,6 +18,21 @@ const NamedAccent kAccents[] = {
     { "Gr&aphite", RGB(105, 121, 126) },
 };
 const int kAccentCount = sizeof(kAccents) / sizeof(kAccents[0]);
+
+//                    window              face                text                muted               border
+const ThemePreset kPresets[] = {
+    { "Midnight", { RGB(18, 18, 21),   RGB(10, 10, 12),    RGB(232, 232, 238), RGB(138, 140, 150), RGB(42, 43, 50) },   RGB(88, 101, 242) },
+    { "Slate",    { RGB(38, 43, 52),   RGB(29, 33, 41),    RGB(222, 228, 238), RGB(142, 152, 168), RGB(58, 65, 79) },   RGB(110, 150, 200) },
+    { "Ocean",    { RGB(15, 34, 46),   RGB(10, 25, 35),    RGB(208, 228, 236), RGB(118, 150, 166), RGB(30, 56, 72) },   RGB(0, 172, 193) },
+    { "Forest",   { RGB(31, 39, 33),   RGB(23, 29, 25),    RGB(220, 232, 222), RGB(138, 160, 144), RGB(50, 62, 53) },   RGB(76, 166, 96) },
+    { "Plum",     { RGB(43, 33, 50),   RGB(33, 25, 39),    RGB(236, 225, 242), RGB(160, 140, 172), RGB(66, 52, 75) },   RGB(186, 104, 222) },
+    { "Ember",    { RGB(40, 33, 29),   RGB(30, 25, 22),    RGB(242, 229, 218), RGB(168, 146, 130), RGB(65, 54, 47) },   RGB(232, 118, 46) },
+    { "Contrast", { RGB(0, 0, 0),      RGB(0, 0, 0),       RGB(255, 255, 255), RGB(205, 205, 205), RGB(140, 140, 140) }, RGB(255, 214, 0) },
+    { "Paper",    { RGB(251, 250, 246), RGB(238, 236, 229), RGB(32, 31, 29),   RGB(112, 110, 104), RGB(208, 205, 196) }, RGB(58, 92, 160) },
+    { "Sand",     { RGB(253, 246, 227), RGB(238, 232, 213), RGB(56, 62, 66),   RGB(122, 124, 118), RGB(214, 206, 184) }, RGB(181, 137, 0) },
+    { "Mint",     { RGB(244, 251, 248), RGB(228, 242, 236), RGB(22, 40, 34),   RGB(98, 124, 114),  RGB(194, 219, 209) }, RGB(0, 150, 110) },
+};
+const int kPresetCount = sizeof(kPresets) / sizeof(kPresets[0]);
 
 namespace {
 
@@ -32,9 +49,9 @@ const Palette kLight = { RGB(255, 255, 255), RGB(27, 27, 31), RGB(243, 243, 245)
 const Palette kDark  = { RGB(43, 45, 49), RGB(229, 230, 234), RGB(32, 33, 36), RGB(62, 64, 70),
                          RGB(56, 58, 63), RGB(18, 18, 20), RGB(150, 152, 160) };
 
-ThemeMode s_mode = ThemeMode::System;
-COLORREF s_accentChoice = CLR_INVALID;
-bool s_dark = false;
+ThemeSettings s_settings;
+Palette s_palette = kLight, s_previous = kLight;
+bool s_dark = false, s_wasDark = false;
 COLORREF s_windowsAccent = RGB(0, 120, 212);
 void (*s_listener)(bool) = nullptr;
 HBRUSH s_brushes[COLOR_MENUBAR + 1] = {};
@@ -118,7 +135,24 @@ COLORREF WindowsAccent()
     return RGB(0, 120, 212);
 }
 
-const Palette& Current() { return s_dark ? kDark : kLight; }
+Colors ColorsOf(const Palette& p) { return { p.window, p.face, p.text, p.muted, p.shadow }; }
+
+// A palette from its five colours; the 3D light and dark edges follow them.
+Palette Build(const Colors& c)
+{
+    Palette p = { c.window, c.text, c.face, c.border, 0, 0, c.muted };
+    if (IsDark(c.window)) {
+        p.light = Mix(c.window, c.text, 8);
+        p.dark = Mix(c.face, RGB(0, 0, 0), 45);
+    } else {
+        p.light = Mix(c.window, RGB(255, 255, 255), 70);
+        p.dark = Mix(c.border, RGB(0, 0, 0), 25);
+    }
+    return p;
+}
+
+bool Same(const Palette& a, const Palette& b) { return memcmp(&a, &b, sizeof(a)) == 0; }
+bool Same(const Colors& a, const Colors& b) { return memcmp(&a, &b, sizeof(a)) == 0; }
 
 void ResetBrushes()
 {
@@ -128,69 +162,272 @@ void ResetBrushes()
     }
 }
 
-// Works out the palette; true when it differs from before.
-bool Resolve()
+// Works out the palette from the settings and Windows' own.
+void Resolve()
 {
-    const bool dark = s_mode == ThemeMode::Dark || (s_mode == ThemeMode::System && WindowsAppsDark());
-    const COLORREF accent = WindowsAccent();
-    const bool changed = dark != s_dark || accent != s_windowsAccent;
-    s_dark = dark;
-    s_windowsAccent = accent;
+    s_windowsAccent = WindowsAccent();
+    switch (s_settings.mode) {
+    case ThemeMode::Light:  s_palette = kLight; break;
+    case ThemeMode::Dark:   s_palette = kDark; break;
+    case ThemeMode::Custom: s_palette = Build(s_settings.custom); break;
+    default:                s_palette = WindowsAppsDark() ? kDark : kLight; break;
+    }
+    s_dark = IsDark(s_palette.window);
     ResetBrushes();
-    return changed;
 }
 
-void Notify(bool wasDark)
+void Notify()
 {
-    if (s_listener) s_listener(wasDark);
+    if (s_listener) s_listener(s_wasDark);
+}
+
+// Remembers the look before a change, for recolouring what was drawn in it.
+void Remember()
+{
+    s_previous = s_palette;
+    s_wasDark = s_dark;
+}
+
+// --- Saving ---
+
+DWORD ReadDword(const char* name, DWORD fallback)
+{
+    DWORD value = fallback, size = sizeof(value);
+    if (RegGetValueA(HKEY_CURRENT_USER, kThemeKey, name, RRF_RT_REG_DWORD, nullptr, &value, &size) != ERROR_SUCCESS)
+        return fallback;
+    return value;
+}
+
+void WriteDword(const char* name, DWORD value)
+{
+    RegSetKeyValueA(HKEY_CURRENT_USER, kThemeKey, name, REG_DWORD, &value, sizeof(value));
+}
+
+void Save(const ThemeSettings& t)
+{
+    WriteDword("Mode", static_cast<DWORD>(t.mode));
+    WriteDword("Accent", t.accent);
+    WriteDword("Window", t.custom.window);
+    WriteDword("Face", t.custom.face);
+    WriteDword("Text", t.custom.text);
+    WriteDword("Muted", t.custom.muted);
+    WriteDword("Border", t.custom.border);
+    WriteDword("Link", t.link);
+    WriteDword("Selection", t.selection);
+    WriteDword("TitleBar", static_cast<DWORD>(t.titleBar));
+    WriteDword("Corners", static_cast<DWORD>(t.corners));
+    WriteDword("Tabs", static_cast<DWORD>(t.tabs));
+    WriteDword("NickColors", t.nickColors);
+    WriteDword("PaperArt", t.paperArt);
+    RegSetKeyValueA(HKEY_CURRENT_USER, kThemeKey, "Preset", REG_SZ, t.preset, static_cast<DWORD>(strlen(t.preset) + 1));
+}
+
+// Keeps settings read from outside within what the program understands.
+void Clamp(ThemeSettings& t)
+{
+    if (static_cast<DWORD>(t.mode) > 3) t.mode = ThemeMode::System;
+    if (static_cast<DWORD>(t.titleBar) > 2) t.titleBar = TitleBar::Theme;
+    if (static_cast<DWORD>(t.corners) > 3) t.corners = Corners::Default;
+    if (static_cast<DWORD>(t.tabs) > 1) t.tabs = TabStyle::Underline;
+    auto color = [](COLORREF& c) { if (c != CLR_INVALID) c &= 0xFFFFFF; };
+    color(t.accent);
+    color(t.link);
+    color(t.selection);
+    t.custom.window &= 0xFFFFFF;
+    t.custom.face &= 0xFFFFFF;
+    t.custom.text &= 0xFFFFFF;
+    t.custom.muted &= 0xFFFFFF;
+    t.custom.border &= 0xFFFFFF;
+    t.preset[sizeof(t.preset) - 1] = '\0';
+}
+
+// --- Theme files ---
+
+void PutColor(const char* path, const char* key, COLORREF c)
+{
+    char text[16] = "auto";
+    if (c != CLR_INVALID)
+        sprintf_s(text, "#%02X%02X%02X", GetRValue(c), GetGValue(c), GetBValue(c));
+    WritePrivateProfileStringA("Theme", key, text, path);
+}
+
+COLORREF GetColor(const char* path, const char* key, COLORREF fallback)
+{
+    char text[32] = "";
+    GetPrivateProfileStringA("Theme", key, "", text, sizeof(text), path);
+    unsigned r, g, b;
+    if (!_stricmp(text, "auto")) return CLR_INVALID;
+    if (sscanf_s(text, "#%02x%02x%02x", &r, &g, &b) == 3) return RGB(r, g, b);
+    return fallback;
+}
+
+const char* const kModeNames[] = { "system", "light", "dark", "custom" };
+const char* const kTitleNames[] = { "theme", "accent", "windows" };
+const char* const kCornerNames[] = { "default", "round", "small", "square" };
+const char* const kTabNames[] = { "underline", "filled" };
+
+template <size_t N>
+int IndexOf(const char* const (&names)[N], const char* value, int fallback)
+{
+    for (size_t i = 0; i < N; ++i)
+        if (!_stricmp(names[i], value)) return static_cast<int>(i);
+    return fallback;
 }
 
 } // namespace
 
-ThemeMode GetThemeMode() { return s_mode; }
-COLORREF AccentChoice() { return s_accentChoice; }
+const ThemeSettings& Settings() { return s_settings; }
+ThemeMode GetThemeMode() { return s_settings.mode; }
+COLORREF AccentChoice() { return s_settings.accent; }
 void SetThemeListener(void (*listener)(bool)) { s_listener = listener; }
+Colors LightColors() { return ColorsOf(kLight); }
+Colors DarkColors() { return ColorsOf(kDark); }
+Colors CurrentColors() { return ColorsOf(s_palette); }
 
 void LoadTheme()
 {
-    DWORD mode = 0, accent = CLR_INVALID, size = sizeof(DWORD);
-    RegGetValueA(HKEY_CURRENT_USER, kThemeKey, "Mode", RRF_RT_REG_DWORD, nullptr, &mode, &size);
-    size = sizeof(DWORD);
-    RegGetValueA(HKEY_CURRENT_USER, kThemeKey, "Accent", RRF_RT_REG_DWORD, nullptr, &accent, &size);
-    s_mode = mode <= 2 ? static_cast<ThemeMode>(mode) : ThemeMode::System;
-    s_accentChoice = accent;
+    ThemeSettings t;
+    t.mode = static_cast<ThemeMode>(ReadDword("Mode", 0));
+    t.accent = ReadDword("Accent", CLR_INVALID);
+    const Colors dark = DarkColors();
+    t.custom.window = ReadDword("Window", dark.window);
+    t.custom.face = ReadDword("Face", dark.face);
+    t.custom.text = ReadDword("Text", dark.text);
+    t.custom.muted = ReadDword("Muted", dark.muted);
+    t.custom.border = ReadDword("Border", dark.border);
+    t.link = ReadDword("Link", CLR_INVALID);
+    t.selection = ReadDword("Selection", CLR_INVALID);
+    t.titleBar = static_cast<TitleBar>(ReadDword("TitleBar", 0));
+    t.corners = static_cast<Corners>(ReadDword("Corners", 0));
+    t.tabs = static_cast<TabStyle>(ReadDword("Tabs", 0));
+    t.nickColors = ReadDword("NickColors", 1) != 0;
+    t.paperArt = ReadDword("PaperArt", 0) != 0;
+    DWORD size = sizeof(t.preset);
+    if (RegGetValueA(HKEY_CURRENT_USER, kThemeKey, "Preset", RRF_RT_REG_SZ, nullptr, t.preset, &size) != ERROR_SUCCESS)
+        t.preset[0] = '\0';
+    Clamp(t);
+    s_settings = t;
     Resolve();
+    Remember();
+}
+
+void ApplyTheme(const ThemeSettings& settings)
+{
+    Remember();
+    s_settings = settings;
+    Clamp(s_settings);
+    Save(s_settings);
+    Resolve();
+    Notify();
 }
 
 void SetTheme(ThemeMode mode, COLORREF accent)
 {
-    const bool wasDark = s_dark;
-    const COLORREF wasAccent = Accent();
-    s_mode = mode;
-    s_accentChoice = accent;
-    DWORD value = static_cast<DWORD>(mode);
-    RegSetKeyValueA(HKEY_CURRENT_USER, kThemeKey, "Mode", REG_DWORD, &value, sizeof(value));
-    value = accent;
-    RegSetKeyValueA(HKEY_CURRENT_USER, kThemeKey, "Accent", REG_DWORD, &value, sizeof(value));
-    Resolve();
-    if (wasDark != s_dark || wasAccent != Accent())
-        Notify(wasDark);
+    ThemeSettings t = s_settings;
+    t.mode = mode;
+    t.accent = accent;
+    ApplyTheme(t);
+}
+
+ThemeSettings WithPreset(const ThemeSettings& base, int preset)
+{
+    ThemeSettings t = base;
+    if (preset < 0 || preset >= kPresetCount) return t;
+    t.mode = ThemeMode::Custom;
+    t.custom = kPresets[preset].colors;
+    t.accent = kPresets[preset].accent;
+    t.link = t.selection = CLR_INVALID;
+    strncpy_s(t.preset, kPresets[preset].name, _TRUNCATE);
+    return t;
+}
+
+int PresetOf(const ThemeSettings& t)
+{
+    if (t.mode != ThemeMode::Custom) return -1;
+    for (int i = 0; i < kPresetCount; ++i)
+        if (!strcmp(t.preset, kPresets[i].name) && Same(t.custom, kPresets[i].colors))
+            return i;
+    return -1;
+}
+
+bool ExportTheme(const char* path, const ThemeSettings& t)
+{
+    DeleteFileA(path);
+    if (!WritePrivateProfileStringA("Theme", "Mode", kModeNames[static_cast<int>(t.mode)], path))
+        return false;
+    WritePrivateProfileStringA("Theme", "Preset", t.preset, path);
+    PutColor(path, "Background", t.custom.window);
+    PutColor(path, "Panels", t.custom.face);
+    PutColor(path, "Text", t.custom.text);
+    PutColor(path, "MutedText", t.custom.muted);
+    PutColor(path, "Borders", t.custom.border);
+    PutColor(path, "Accent", t.accent);
+    PutColor(path, "Links", t.link);
+    PutColor(path, "Selection", t.selection);
+    WritePrivateProfileStringA("Theme", "TitleBar", kTitleNames[static_cast<int>(t.titleBar)], path);
+    WritePrivateProfileStringA("Theme", "Corners", kCornerNames[static_cast<int>(t.corners)], path);
+    WritePrivateProfileStringA("Theme", "Tabs", kTabNames[static_cast<int>(t.tabs)], path);
+    WritePrivateProfileStringA("Theme", "NicknameColors", t.nickColors ? "yes" : "no", path);
+    const BOOL written = WritePrivateProfileStringA("Theme", "PaperArt", t.paperArt ? "yes" : "no", path);
+    WritePrivateProfileStringA(nullptr, nullptr, nullptr, path);   // flush (this always returns FALSE)
+    return written != FALSE;
+}
+
+bool ImportTheme(const char* path, ThemeSettings& t)
+{
+    char text[64] = "";
+    if (!GetPrivateProfileStringA("Theme", "Mode", "", text, sizeof(text), path))
+        return false;
+    ThemeSettings in = t;
+    in.mode = static_cast<ThemeMode>(IndexOf(kModeNames, text, 3));
+    GetPrivateProfileStringA("Theme", "Preset", "", in.preset, sizeof(in.preset), path);
+    in.custom.window = GetColor(path, "Background", in.custom.window);
+    in.custom.face = GetColor(path, "Panels", in.custom.face);
+    in.custom.text = GetColor(path, "Text", in.custom.text);
+    in.custom.muted = GetColor(path, "MutedText", in.custom.muted);
+    in.custom.border = GetColor(path, "Borders", in.custom.border);
+    // The palette's own colours can't be "auto".
+    const Colors fallback = DarkColors();
+    if (in.custom.window == CLR_INVALID) in.custom.window = fallback.window;
+    if (in.custom.face == CLR_INVALID) in.custom.face = fallback.face;
+    if (in.custom.text == CLR_INVALID) in.custom.text = fallback.text;
+    if (in.custom.muted == CLR_INVALID) in.custom.muted = fallback.muted;
+    if (in.custom.border == CLR_INVALID) in.custom.border = fallback.border;
+    in.accent = GetColor(path, "Accent", in.accent);
+    in.link = GetColor(path, "Links", in.link);
+    in.selection = GetColor(path, "Selection", in.selection);
+    GetPrivateProfileStringA("Theme", "TitleBar", "", text, sizeof(text), path);
+    in.titleBar = static_cast<TitleBar>(IndexOf(kTitleNames, text, static_cast<int>(in.titleBar)));
+    GetPrivateProfileStringA("Theme", "Corners", "", text, sizeof(text), path);
+    in.corners = static_cast<Corners>(IndexOf(kCornerNames, text, static_cast<int>(in.corners)));
+    GetPrivateProfileStringA("Theme", "Tabs", "", text, sizeof(text), path);
+    in.tabs = static_cast<TabStyle>(IndexOf(kTabNames, text, static_cast<int>(in.tabs)));
+    GetPrivateProfileStringA("Theme", "NicknameColors", in.nickColors ? "yes" : "no", text, sizeof(text), path);
+    in.nickColors = !_stricmp(text, "yes");
+    GetPrivateProfileStringA("Theme", "PaperArt", in.paperArt ? "yes" : "no", text, sizeof(text), path);
+    in.paperArt = !_stricmp(text, "yes");
+    Clamp(in);
+    t = in;
+    return true;
 }
 
 bool SystemThemeChanged()
 {
-    const bool wasDark = s_dark;
-    const COLORREF wasAccent = Accent();
+    const Palette before = s_palette;
+    const COLORREF accentBefore = Accent();
+    Remember();
     Resolve();
-    if (wasDark == s_dark && wasAccent == Accent())
+    if (Same(before, s_palette) && accentBefore == Accent())
         return false;
-    Notify(wasDark);
+    Notify();
     return true;
 }
 
 bool DarkMode() { return s_dark && !HighContrast(); }
 
-COLORREF TextFor(bool dark) { return HighContrast() ? GetSysColor(COLOR_WINDOWTEXT) : (dark ? kDark : kLight).text; }
+COLORREF PreviousText() { return HighContrast() ? GetSysColor(COLOR_WINDOWTEXT) : s_previous.text; }
+
+COLORREF ArtPaper() { return s_settings.paperArt || HighContrast() ? RGB(255, 255, 255) : Window(); }
 
 bool HighContrast()
 {
@@ -199,13 +436,13 @@ bool HighContrast()
            (contrast.dwFlags & HCF_HIGHCONTRASTON);
 }
 
-COLORREF Accent() { return s_accentChoice != CLR_INVALID ? s_accentChoice : s_windowsAccent; }
+COLORREF Accent() { return s_settings.accent != CLR_INVALID ? s_settings.accent : s_windowsAccent; }
 
 COLORREF SysColor(int index)
 {
     if (HighContrast())
         return GetSysColor(index);
-    const Palette& p = Current();
+    const Palette& p = s_palette;
     switch (index) {
     case COLOR_WINDOW:          return p.window;
     case COLOR_WINDOWTEXT:
@@ -228,9 +465,13 @@ COLORREF SysColor(int index)
     case COLOR_GRAYTEXT:
     case COLOR_INACTIVECAPTIONTEXT: return p.muted;
     case COLOR_HIGHLIGHT:
-    case COLOR_MENUHILIGHT:     return AccentBetween(0.30, 0.48);
-    case COLOR_HIGHLIGHTTEXT:   return RGB(255, 255, 255);
-    case COLOR_HOTLIGHT:        return s_dark ? AccentBetween(0.66, 0.80) : AccentBetween(0.25, 0.42);
+    case COLOR_MENUHILIGHT:
+        return s_settings.selection != CLR_INVALID ? s_settings.selection : AccentBetween(0.30, 0.48);
+    case COLOR_HIGHLIGHTTEXT:
+        return IsDark(SysColor(COLOR_HIGHLIGHT)) ? RGB(255, 255, 255) : RGB(0, 0, 0);
+    case COLOR_HOTLIGHT:
+        if (s_settings.link != CLR_INVALID) return s_settings.link;
+        return s_dark ? AccentBetween(0.66, 0.80) : AccentBetween(0.25, 0.42);
     default:                    return GetSysColor(index);
     }
 }
@@ -260,18 +501,25 @@ COLORREF Mix(COLORREF a, COLORREF b, int percent)
 
 bool IsDark(COLORREF color) { return Luma(color) < 128; }
 
+bool RecolorNeeded(bool madeForDark)
+{
+    return madeForDark != DarkMode() || !Same(s_previous, s_palette);
+}
+
 COLORREF Recolor(COLORREF color, bool madeForDark)
 {
-    if (madeForDark == DarkMode() || color == CLR_INVALID)
+    if (color == CLR_INVALID)
         return color;
     // The palettes' own colours map onto each other exactly.
-    const Palette& from = madeForDark ? kDark : kLight;
-    const Palette& to = madeForDark ? kLight : kDark;
+    const Palette& from = s_previous;
+    const Palette& to = s_palette;
     if (color == from.window) return to.window;
     if (color == from.text) return to.text;
     if (color == from.face) return to.face;
     if (color == from.muted) return to.muted;
     if (color == from.shadow) return to.shadow;
+    if (madeForDark == DarkMode())
+        return color;
     // Anything else keeps its hue and swaps light for dark.
     double h, s, l;
     ToHsl(color, h, s, l);
@@ -300,7 +548,7 @@ COLORREF ToneColor(Tone tone)
 
 COLORREF NickColor(const char* nick)
 {
-    if (HighContrast() || !nick) return WindowText();
+    if (HighContrast() || !nick || !s_settings.nickColors) return WindowText();
     // FNV-1a, case-insensitive, so a name keeps its colour.
     unsigned hash = 2166136261u;
     for (const unsigned char* c = reinterpret_cast<const unsigned char*>(nick); *c; ++c) {

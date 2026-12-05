@@ -5,6 +5,7 @@
 #include "uitheme.h"
 #include <afxpriv.h>
 #include "chat.h"
+#include "themedlg.h"
 #include "uiartids.h"
 #include <icchat.h>
 
@@ -115,6 +116,9 @@ BEGIN_MESSAGE_MAP(CChatApp, CWinApp)
 	ON_UPDATE_COMMAND_UI(ID_AWAY_TOGGLE, OnUpdateAwayToggle)
 	ON_COMMAND(ID_VIEW_TABBAR, OnViewTabbar)
 	ON_COMMAND_RANGE(ID_THEME_SYSTEM, ID_THEME_DARK, OnTheme)
+	ON_COMMAND(ID_THEME_CUSTOMIZE, OnThemeCustomize)
+	ON_COMMAND_RANGE(ID_PRESET_FIRST, ID_PRESET_LAST, OnPreset)
+	ON_UPDATE_COMMAND_UI_RANGE(ID_PRESET_FIRST, ID_PRESET_LAST, OnUpdatePreset)
 	ON_UPDATE_COMMAND_UI_RANGE(ID_THEME_SYSTEM, ID_THEME_DARK, OnUpdateTheme)
 	ON_COMMAND_RANGE(ID_ACCENT_WINDOWS, ID_ACCENT_LAST, OnAccent)
 	ON_UPDATE_COMMAND_UI_RANGE(ID_ACCENT_WINDOWS, ID_ACCENT_LAST, OnUpdateAccent)
@@ -1433,7 +1437,7 @@ BOOL CChatApp::ProcessShellCommand(CCommandLineInfo &cmdLine) {
 // The look changed: restyle every window and recolour the text in them.
 void ThemeChanged(bool wasDark)
 {
-	const COLORREF oldText = ui::TextFor(wasDark);
+	const COLORREF oldText = ui::PreviousText();
 	if (theApp.m_textColor == oldText)
 		theApp.m_textColor = ui::WindowText();
 	ui::RethemeAll(wasDark);
@@ -1465,6 +1469,24 @@ void CChatApp::OnCloseCancelled()
 		if (conn->m_closeIfCancelled && conn->m_proto->GetConnectionStatus() == CX_DISCONNECTED)
 			CloseConnection(conn);
 	}
+}
+
+void CChatApp::OnThemeCustomize()
+{
+	CThemeDlg dialog(AfxGetMainWnd());
+	dialog.DoModal();
+}
+
+void CChatApp::OnPreset(UINT nID)
+{
+	ui::ApplyTheme(ui::WithPreset(ui::Settings(), static_cast<int>(nID - ID_PRESET_FIRST)));
+}
+
+void CChatApp::OnUpdatePreset(CCmdUI* pCmdUI)
+{
+	const int index = static_cast<int>(pCmdUI->m_nID - ID_PRESET_FIRST);
+	pCmdUI->Enable(!ui::HighContrast() && index < ui::kPresetCount);
+	pCmdUI->SetRadio(ui::PresetOf(ui::Settings()) == index);
 }
 
 void CChatApp::OnTheme(UINT nID)

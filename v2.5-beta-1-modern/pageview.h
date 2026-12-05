@@ -106,6 +106,7 @@ protected:
 	//{{AFX_MSG(CPageView)
 	afx_msg LRESULT OnChatDpiChanged(WPARAM dpi, LPARAM previousDpi);
 	afx_msg void OnSetFocus(CWnd* pOldWnd);
+	afx_msg BOOL OnEraseBkgnd(CDC* pDC);
 	afx_msg void OnChar(UINT nChar, UINT nRepCnt, UINT nFlags);
 	afx_msg void OnMouseMove(UINT nFlags, CPoint point);
 	afx_msg void OnContextMenu(CWnd* pWnd, CPoint point);

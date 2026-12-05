@@ -203,16 +203,34 @@ BEGIN
             MENUITEM "&Match Windows",              ID_THEME_SYSTEM
             MENUITEM "&Light",                      ID_THEME_LIGHT
             MENUITEM "&Dark",                       ID_THEME_DARK
+            POPUP "&Presets"
+            BEGIN
+                MENUITEM "&Midnight",                     42859
+                MENUITEM "&Slate",                        42860
+                MENUITEM "&Ocean",                        42861
+                MENUITEM "&Forest",                       42862
+                MENUITEM "P&lum",                         42863
+                MENUITEM "&Ember",                        42864
+                MENUITEM "&Contrast",                     42865
+                MENUITEM "&Paper",                        42866
+                MENUITEM "S&and",                         42867
+                MENUITEM "M&int",                         42868
+            END
+            POPUP "&Accent Color"
+            BEGIN
+                MENUITEM "&Windows Accent Color",       ID_ACCENT_WINDOWS
+                MENUITEM SEPARATOR
+                MENUITEM "&Blue",                         42849
+                MENUITEM "&Teal",                         42850
+                MENUITEM "&Green",                        42851
+                MENUITEM "&Purple",                       42852
+                MENUITEM "P&ink",                         42853
+                MENUITEM "&Red",                          42854
+                MENUITEM "&Orange",                       42855
+                MENUITEM "Gr&aphite",                     42856
+            END
             MENUITEM SEPARATOR
-            MENUITEM "&Windows Accent Color",       ID_ACCENT_WINDOWS
-            MENUITEM "&Blue",                         42849
-            MENUITEM "&Teal",                         42850
-            MENUITEM "&Green",                        42851
-            MENUITEM "&Purple",                       42852
-            MENUITEM "P&ink",                         42853
-            MENUITEM "&Red",                          42854
-            MENUITEM "&Orange",                       42855
-            MENUITEM "Gr&aphite",                     42856
+            MENUITEM "&Customize...",               ID_THEME_CUSTOMIZE
         END
         MENUITEM SEPARATOR
         POPUP "&Member List"
@@ -345,16 +363,34 @@ BEGIN
             MENUITEM "&Match Windows",              ID_THEME_SYSTEM
             MENUITEM "&Light",                      ID_THEME_LIGHT
             MENUITEM "&Dark",                       ID_THEME_DARK
+            POPUP "&Presets"
+            BEGIN
+                MENUITEM "&Midnight",                     42859
+                MENUITEM "&Slate",                        42860
+                MENUITEM "&Ocean",                        42861
+                MENUITEM "&Forest",                       42862
+                MENUITEM "P&lum",                         42863
+                MENUITEM "&Ember",                        42864
+                MENUITEM "&Contrast",                     42865
+                MENUITEM "&Paper",                        42866
+                MENUITEM "S&and",                         42867
+                MENUITEM "M&int",                         42868
+            END
+            POPUP "&Accent Color"
+            BEGIN
+                MENUITEM "&Windows Accent Color",       ID_ACCENT_WINDOWS
+                MENUITEM SEPARATOR
+                MENUITEM "&Blue",                         42849
+                MENUITEM "&Teal",                         42850
+                MENUITEM "&Green",                        42851
+                MENUITEM "&Purple",                       42852
+                MENUITEM "P&ink",                         42853
+                MENUITEM "&Red",                          42854
+                MENUITEM "&Orange",                       42855
+                MENUITEM "Gr&aphite",                     42856
+            END
             MENUITEM SEPARATOR
-            MENUITEM "&Windows Accent Color",       ID_ACCENT_WINDOWS
-            MENUITEM "&Blue",                         42849
-            MENUITEM "&Teal",                         42850
-            MENUITEM "&Green",                        42851
-            MENUITEM "&Purple",                       42852
-            MENUITEM "P&ink",                         42853
-            MENUITEM "&Red",                          42854
-            MENUITEM "&Orange",                       42855
-            MENUITEM "Gr&aphite",                     42856
+            MENUITEM "&Customize...",               ID_THEME_CUSTOMIZE
         END
         MENUITEM SEPARATOR
         POPUP "&Member List"
@@ -1317,6 +1353,51 @@ BEGIN
                     BS_AUTOCHECKBOX | WS_TABSTOP,7,127,123,10
     GROUPBOX        "Static",IDC_EDITPOS,7,7,284,115,NOT WS_VISIBLE
     DEFPUSHBUTTON   "OK",IDOK,241,125,50,14
+END
+
+IDD_THEMEDLG DIALOGEX 0, 0, 300, 290
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Customize Theme"
+FONT 9, "Segoe UI", 400, 0, 0x0
+BEGIN
+    LTEXT           "Make it yours",IDC_HEADING,10,7,280,16
+    LTEXT           "Every change shows at once. Cancel puts back what you had.",IDC_STATIC,10,25,280,9
+    LTEXT           "&Start from:",IDC_STATIC,10,44,50,9
+    COMBOBOX        IDC_THEME_PRESET,62,42,228,200,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    GROUPBOX        "Colors",IDC_STATIC,10,62,280,98
+    CONTROL         "",IDC_SWATCH_WINDOW,"Button",BS_OWNERDRAW | WS_TABSTOP,14,77,30,13
+    LTEXT           "&Background",IDC_STATIC,50,79,90,9
+    CONTROL         "",IDC_SWATCH_FACE,"Button",BS_OWNERDRAW | WS_TABSTOP,14,95,30,13
+    LTEXT           "&Panels and bars",IDC_STATIC,50,97,90,9
+    CONTROL         "",IDC_SWATCH_TEXT,"Button",BS_OWNERDRAW | WS_TABSTOP,14,113,30,13
+    LTEXT           "&Text",IDC_STATIC,50,115,90,9
+    CONTROL         "",IDC_SWATCH_MUTED,"Button",BS_OWNERDRAW | WS_TABSTOP,14,131,30,13
+    LTEXT           "&Quiet text",IDC_STATIC,50,133,90,9
+    CONTROL         "",IDC_SWATCH_BORDER,"Button",BS_OWNERDRAW | WS_TABSTOP,152,77,30,13
+    LTEXT           "Bor&ders",IDC_STATIC,188,79,98,9
+    CONTROL         "",IDC_SWATCH_ACCENT,"Button",BS_OWNERDRAW | WS_TABSTOP,152,95,30,13
+    LTEXT           "&Accent",IDC_STATIC,188,97,98,9
+    CONTROL         "",IDC_SWATCH_LINK,"Button",BS_OWNERDRAW | WS_TABSTOP,152,113,30,13
+    LTEXT           "&Links",IDC_STATIC,188,115,98,9
+    CONTROL         "",IDC_SWATCH_SELECTION,"Button",BS_OWNERDRAW | WS_TABSTOP,152,131,30,13
+    LTEXT           "Se&lection",IDC_STATIC,188,133,98,9
+    CONTROL         "Use the &Windows accent color",IDC_THEME_WINACCENT,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,14,148,134,10
+    CONTROL         "Links and selection &follow the accent",IDC_THEME_AUTOCOLORS,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,152,148,138,10
+    GROUPBOX        "Windows",IDC_STATIC,10,166,280,46
+    LTEXT           "Title &bar:",IDC_STATIC,14,183,40,9
+    COMBOBOX        IDC_THEME_TITLEBAR,56,181,90,80,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "C&orners:",IDC_STATIC,152,183,36,9
+    COMBOBOX        IDC_THEME_CORNERS,190,181,100,80,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Ta&bs:",IDC_STATIC,14,199,40,9
+    COMBOBOX        IDC_THEME_TABS,56,197,90,80,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    GROUPBOX        "Chat",IDC_STATIC,10,218,280,30
+    CONTROL         "&Color each nickname",IDC_THEME_NICKS,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,14,234,134,10
+    CONTROL         "Comic art on &white paper",IDC_THEME_PAPER,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,152,234,138,10
+    PUSHBUTTON      "&Import...",IDC_THEME_IMPORT,10,266,50,14
+    PUSHBUTTON      "E&xport...",IDC_THEME_EXPORT,64,266,50,14
+    PUSHBUTTON      "&Reset",IDC_THEME_RESET,118,266,44,14
+    DEFPUSHBUTTON   "OK",IDOK,186,266,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,240,266,50,14
 END
 
 IDD_SETUPDIALOG DIALOG DISCARDABLE  0, 0, 252, 218

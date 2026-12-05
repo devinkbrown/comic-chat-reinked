@@ -268,6 +268,7 @@ OBJS= $(VIEW_OBJ) $(NAV_OBJ) $(PAIR_OBJ) \
 	"$(INTDIR)\titlebar.obj" \
 	"$(INTDIR)\conn.obj" \
 	"$(INTDIR)\uiwindows.obj" \
+	"$(INTDIR)\themedlg.obj" \
 	"$(INTDIR)\uitheme.obj" \
 	"$(INTDIR)\traj.obj" \
 	"$(INTDIR)\txtfntdg.obj" \

@@ -608,6 +608,29 @@
 #define ID_SESSION_CONNECT              32921
 #define ID_SESSION_DISCONNECT           32922
 #define ID_SESSION_CLOSECANCELLED       42857
+#define ID_THEME_CUSTOMIZE              42858
+#define ID_PRESET_FIRST                 42859
+#define ID_PRESET_LAST                  42868
+#define IDD_THEMEDLG                    294
+#define IDC_THEME_PRESET                1337
+#define IDC_SWATCH_WINDOW               1338
+#define IDC_SWATCH_FACE                 1339
+#define IDC_SWATCH_TEXT                 1340
+#define IDC_SWATCH_MUTED                1341
+#define IDC_SWATCH_BORDER               1342
+#define IDC_SWATCH_ACCENT               1343
+#define IDC_SWATCH_LINK                 1344
+#define IDC_SWATCH_SELECTION            1345
+#define IDC_THEME_WINACCENT             1346
+#define IDC_THEME_AUTOCOLORS            1347
+#define IDC_THEME_TITLEBAR              1348
+#define IDC_THEME_CORNERS               1349
+#define IDC_THEME_TABS                  1350
+#define IDC_THEME_NICKS                 1351
+#define IDC_THEME_PAPER                 1352
+#define IDC_THEME_IMPORT                1353
+#define IDC_THEME_EXPORT                1354
+#define IDC_THEME_RESET                 1355
 #define ID_ADMINISTRATOR_SPEAKER        32923
 #define ID_ADDTONOTIFICATIONS			32925
 #define ID_CHANNELPROPS                 32926
@@ -1188,9 +1211,9 @@
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_3D_CONTROLS                     1
-#define _APS_NEXT_RESOURCE_VALUE        294
-#define _APS_NEXT_COMMAND_VALUE         42858
-#define _APS_NEXT_CONTROL_VALUE         1337
+#define _APS_NEXT_RESOURCE_VALUE        295
+#define _APS_NEXT_COMMAND_VALUE         42869
+#define _APS_NEXT_CONTROL_VALUE         1356
 #define _APS_NEXT_SYMED_VALUE           103
 #endif
 #endif

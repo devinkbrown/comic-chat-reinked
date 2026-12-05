@@ -181,7 +181,8 @@ void CBodyCam::OnPaint()
 	GetClientRect(&rect);
 
 	// get background brush
-	pbrOld = (CBrush *) dc.SelectStockObject(WHITE_BRUSH);
+	pbrOld = (CBrush *) dc.SelectStockObject(DC_BRUSH);
+	SetDCBrushColor(dc.GetSafeHdc(), ui::ArtPaper());
     ppenOld = (CPen *) dc.SelectStockObject(BLACK_PEN);
 
 	DrawBullsEye(&dc, rect);
@@ -194,7 +195,7 @@ void CBodyCam::OnPaint()
 
 	// need to clear part of window north of emotion wheel (why isn't this done automatically?
 	if (!m_avatar) 
-		dc.FillSolidRect(0, 0, rect.right, rect.bottom - m_bullSide, RGB(255, 255, 255));
+		dc.FillSolidRect(0, 0, rect.right, rect.bottom - m_bullSide, ui::ArtPaper());
 
 	// now draw body feedback
 	if (m_avatar) {
@@ -518,8 +519,9 @@ RECT CBodyCam::DrawBody(CDC *dc, CBody *body) {
 		CBitmap *retCBit = temp.FromHandle(m_retSec);
 		CBitmap *bmpOld = memDC.SelectObject(retCBit); // must use a CBitmap
 
-		memDC.FillSolidRect(&m_bodyRect, RGB(255, 255, 255));
-		brect = body->DrawBody(&memDC, rect2, FALSE);   // note: is the clippath set up right from compatible dc?
+		memDC.FillSolidRect(&m_bodyRect, ui::ArtPaper());
+		// On paper other than white, the silhouette (nimbus) keeps the art's own whites.
+		brect = body->DrawBody(&memDC, rect2, ui::ArtPaper() != RGB(255, 255, 255));   // note: is the clippath set up right from compatible dc?
 		VERIFY(dc->BitBlt(rect.left, oldTop, rect.right, rect.bottom, &memDC, 0, 0, SRCCOPY));
 		
 		GetBrushOrgEx(memDC.GetSafeHdc(),&point);
@@ -684,7 +686,7 @@ BOOL CBodySingle::IsSame(CBody *other) {
 
 
 void CBodyCam::EraseRect(CDC *dc, RECT *rect) {
-	dc->FillSolidRect(rect, RGB(255, 255, 255));
+	dc->FillSolidRect(rect, ui::ArtPaper());
 }
 
 short CBodyCam::m_cursorRadius = 5;
