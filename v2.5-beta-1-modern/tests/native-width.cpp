@@ -125,6 +125,17 @@ bool serverSyntax() {
     if (stacked.GetName() != "dana" || !stacked.IsOperator() || !stacked.CheckFlag(UF_HASVOICE) ||
         founder.GetName() != "erin" || !founder.IsOwner() || half.GetName() != "finn" || !half.IsOperator() ||
         half.IsOwner()) return false;
+    // Each rank has its own icon; losing one status leaves the others.
+    CUserInfo hostess("@hostess", nullptr);
+    if (boss.StatusImage() != 5 || admin.StatusImage() != 6 || classicOwner.StatusImage() != 7 ||
+        founder.StatusImage() != 7 || hostess.StatusImage() != 1 || half.StatusImage() != 9 ||
+        voice.StatusImage() != 10 || plain.StatusImage() != -1 || stacked.StatusImage() != 1 ||
+        boss.StatusOrder() >= admin.StatusOrder() || stacked.StatusOrder() >= voice.StatusOrder()) return false;
+    stacked.SetPrefixMode('o', FALSE);
+    if (stacked.IsOperator() || !stacked.CheckFlag(UF_HASVOICE) || stacked.StatusImage() != 10) return false;
+    half.SetPrefixMode('o', TRUE);
+    half.SetPrefixMode('h', FALSE);
+    if (!half.IsOperator() || half.StatusImage() != 1) return false;
     CaptureProto room;
     room.m_strChannel = "#fixture";
     // ChatSetMode compares with the current room's modes.

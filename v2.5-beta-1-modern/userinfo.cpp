@@ -120,6 +120,62 @@ CUserInfo::CUserInfo()
 }
 
 
+namespace {
+// Ranks from highest to lowest. Other letters take the slot of their rank
+// in the server's PREFIX: owner, operator or voice.
+constexpr char kRankOrder[] = "YQqaohv";
+// Status image for each slot, after say, check, glasses, ignored and coffee.
+constexpr int kRankImage[] = { 5, 6, 7, 8, 1, 9, 10 };
+
+int RankSlot(char mode)
+{
+	if (const char* at = mode ? strchr(kRankOrder, mode) : nullptr)
+		return static_cast<int>(at - kRankOrder);
+	const ircv3::ServerSyntax& IrcServerSyntax();
+	switch (IrcServerSyntax().rank(mode)) {
+	case 3: return 2;
+	case 2: return 4;
+	case 1: return 6;
+	}
+	return -1;
+}
+} // namespace
+
+int CUserInfo::StatusOrder() const
+{
+	int best = 7;
+	for (int i = 0; i < m_prefixModes.GetLength(); ++i) {
+		const int slot = RankSlot(m_prefixModes[i]);
+		if (slot >= 0 && slot < best) best = slot;
+	}
+	return best;
+}
+
+int CUserInfo::StatusImage() const
+{
+	const int slot = StatusOrder();
+	return slot < 7 ? kRankImage[slot] : -1;
+}
+
+void CUserInfo::SetPrefixMode(char mode, BOOL held)
+{
+	const int at = m_prefixModes.Find(mode);
+	if (held && at < 0) m_prefixModes += mode;
+	else if (!held && at >= 0) m_prefixModes.Delete(at);
+	// Taking away one status, such as half-operator, leaves the others.
+	BOOL owner = FALSE, op = FALSE, voice = FALSE;
+	for (int i = 0; i < m_prefixModes.GetLength(); ++i) {
+		const int slot = RankSlot(m_prefixModes[i]);
+		if (slot < 0) continue;
+		owner |= slot <= 2;
+		op |= slot <= 5;
+		voice |= slot == 6;
+	}
+	SetOwner(owner);
+	SetOperator(op);
+	SetFlag(UF_HASVOICE, voice);
+}
+
 CUserInfo::CUserInfo(const char *attedNick, const char *fullName) {
 	m_uRequests		= 0;
 	m_flags			= 0;
@@ -135,17 +191,12 @@ CUserInfo::CUserInfo(const char *attedNick, const char *fullName) {
 		SetFlag(UF_SPECTATOR, TRUE);
 	} else if (*attedNick) {
 		// The server's 005 PREFIX names its member symbols. Onyx adds * and !
-		// above the owner's dot; they count as owner here.
+		// above the owner's dot; they count as owner for the classic flags.
 		const ircv3::ServerSyntax& IrcServerSyntax();
 		const auto& syntax = IrcServerSyntax();
 		std::string_view rest(attedNick);
-		for (const char mode : syntax.strip_prefixes(rest)) {
-			switch (syntax.rank(mode)) {
-			case 3: SetOperator(TRUE); SetOwner(TRUE); break;
-			case 2: SetOperator(TRUE); break;
-			case 1: SetFlag(UF_HASVOICE, TRUE); break;
-			}
-		}
+		for (const char mode : syntax.strip_prefixes(rest))
+			SetPrefixMode(mode, TRUE);
 		nickname = attedNick + (rest.data() - attedNick);
 	}
 

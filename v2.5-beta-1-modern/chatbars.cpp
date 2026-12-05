@@ -26,8 +26,11 @@ bool LoadChatCommandImages(CImageList& ready, UINT id, CSize scaled)
     static const UINT tabIcons[] = {
         IDI_UI_MEMBER_SAY, IDI_UI_MEMBER_ALERT, IDI_UI_TEXTMODE, IDI_UI_TEXT_ALERT
     };
+    // Order matters: CUserInfo::StatusImage indexes this list.
     static const UINT statusIcons[] = {
-        IDI_UI_MEMBER_SAY, IDI_UI_CHECK, IDI_UI_GLASSES, IDI_UI_IGNORED, IDI_UI_COFFEE
+        IDI_UI_MEMBER_SAY, IDI_UI_CHECK, IDI_UI_GLASSES, IDI_UI_IGNORED, IDI_UI_COFFEE,
+        IDI_UI_RANK_NETOP, IDI_UI_RANK_FOUNDER, IDI_UI_RANK_OWNER, IDI_UI_RANK_ADMIN,
+        IDI_UI_RANK_HALFOP, IDI_UI_RANK_VOICE
     };
     const UINT* ids = nullptr;
     int count = 0;

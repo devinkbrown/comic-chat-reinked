@@ -34,4 +34,10 @@
 #define IDI_UI_TEXT_ALERT           4952
 #define IDI_UI_CHECK                4953
 #define IDI_UI_GLASSES              4954
+#define IDI_UI_RANK_NETOP           4955
+#define IDI_UI_RANK_FOUNDER         4956
+#define IDI_UI_RANK_OWNER           4957
+#define IDI_UI_RANK_ADMIN           4958
+#define IDI_UI_RANK_HALFOP          4959
+#define IDI_UI_RANK_VOICE           4960
 #define IDB_UI_TIKI_DETAIL          4980

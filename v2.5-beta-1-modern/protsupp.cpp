@@ -2268,26 +2268,23 @@ void ProcessNick(CChatDoc *doc, const char *oldNick, const char *newNick, BOOL u
 }
 
 // much of this code similar to that in ProcessNick.  Combine?
-void ChatChangeAdmin(CChatDoc *doc, const char *szNickname, int setModes, int unsetModes) {
+// A member gains or loses one status letter from the server's PREFIX.
+void ChatChangeMemberPrefix(CChatDoc *doc, const char *szNickname, char mode, BOOL add) {
 	CUserInfo *pui = LookupPui(szNickname, doc);
 	if (!pui)
 		return;
 
-	// Fix 2659
-	//if (setModes & UF_OPERATOR)
-	//	pui->Ignore(FALSE);	// can't ignore ops (do in case ignored before)
-
+	const BOOL wasOperator = pui->IsOperator();
 	LV_ITEM item;
 	PreMemberNameChange(doc, pui, item);
-	pui->SetFlag(setModes, TRUE);
-	pui->SetFlag(unsetModes, FALSE);
+	pui->SetPrefixMode(mode, add);
 	pui->SetFlag(UF_SPECTATOR, (doc->m_proto->m_dwModes & CM_MODERATED) && !pui->CheckFlag(UF_HASVOICE) && !pui->CheckFlag(UF_OPERATOR));
 	PostMemberNameChange(doc, pui, item);
 
 	if (pui == g_puiSelf)
 		doc->UpdateAdminMenu();
 
-	if (setModes & UF_OPERATOR)
+	if (!wasOperator && pui->IsOperator())
 	{
 		CString strNewHostIdent = szNickname;
 		if (!pui->GetFullName().IsEmpty())

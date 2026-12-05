@@ -311,10 +311,12 @@ void CMemberList::OnDblClick(NMHDR* pNotifyStruct, LRESULT* result)
 }
 
 int GetSort(CUserInfo *pui)
-{	
-	if (pui->IsOperator()) return 0;
-	else if (pui->IsSpectator()) return 2;
-	else return 1;
+{
+	// Highest rank first, then members, then spectators.
+	if (pui->IsSpectator()) return 9;
+	const int order = pui->StatusOrder();
+	if (order < 7) return order;
+	return pui->IsOperator() ? 4 : 7;
 }
 
 int CompareStringsWithoutQuotes(
@@ -416,6 +418,7 @@ void CMemberList::OnGetdispinfo(NMHDR* pNMHDR, LRESULT* pResult)
 		} else {
 			if (pui->Ignored()) lv->iImage = 3;
 			else if (pui->CheckFlag(UF_AWAY)) lv->iImage = 4;
+			else if (pui->StatusImage() >= 0) lv->iImage = pui->StatusImage();
 			else if (pui->IsOperator()) lv->iImage = 1;
 			else if (pui->CheckFlag(UF_SPECTATOR)) lv->iImage = 2;
 			else lv->iImage = 0;
@@ -427,6 +430,7 @@ void CMemberList::OnGetdispinfo(NMHDR* pNMHDR, LRESULT* pResult)
 			int state;
 			if (pui->Ignored()) state = 4;
 			else if (pui->CheckFlag(UF_AWAY)) state = 5;
+			else if (pui->StatusImage() >= 0) state = pui->StatusImage() + 1;
 			else if (pui->IsOperator()) state = 2;
 			else if (pui->CheckFlag(UF_SPECTATOR)) state = 3;
 			else state = 1;

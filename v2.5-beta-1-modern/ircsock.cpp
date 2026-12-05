@@ -91,7 +91,7 @@ PRIRCCMD g_rgIrcCmd[]=
 	SET_CMD("WHOIS"),	0x03, 0x01
 };
 
-extern void ChatChangeAdmin(CChatDoc *doc, const char *szNickname, int sets, int unsets);
+extern void ChatChangeMemberPrefix(CChatDoc *doc, const char *szNickname, char mode, BOOL add);
 extern void IgnoreUser(const char *, const char *, BOOL, BOOL);
 extern void ShowIdentity(const char *nick, const char *user, const char *host);
 
@@ -329,14 +329,15 @@ void ParseChannelMode(CChatDoc *doc, const ircv3::ServerSyntax& syntax, const st
 		DWORD		dwDelta = 0;
 		const char	*szArg2 = change.argument.c_str();
 		char		mode = change.mode;
-		// Member ranks the classic client lacks fold onto owner, host and voice.
-		// Where q, o or v is not a member status, such as a quiet list, skip it.
+		// Member statuses keep their own letter, for the member list icons;
+		// the owner, host and voice flags follow the highest one held.
 		if (syntax.is_prefix_mode(mode))
 		{
-			const int rank = syntax.rank(mode);
-			mode = rank == 3 ? 'q' : rank == 2 ? 'o' : 'v';
+			ChatChangeMemberPrefix(doc, szArg2, mode, bAdd);
+			continue;
 		}
-		else if (mode == 'q' || mode == 'o' || mode == 'v')
+		// Where q, o or v is not a member status, such as a quiet list, skip it.
+		if (mode == 'q' || mode == 'o' || mode == 'v')
 			continue;
 		switch (mode)
 		{
@@ -368,24 +369,6 @@ void ParseChannelMode(CChatDoc *doc, const ircv3::ServerSyntax& syntax, const st
 				doc->m_proto->m_strPassword = szArg2;
 			else
 				doc->m_proto->m_strPassword = ""; // clear it out, since we check for changes in the value before setting
-			break;
-		case 'q':
-		    if (bAdd)
-				ChatChangeAdmin(doc, szArg2, UF_OWNER | UF_OPERATOR, 0);
-			else
-				ChatChangeAdmin(doc, szArg2, 0, UF_OWNER);
-			break;
-		case 'o':
-			if (bAdd)
-				ChatChangeAdmin(doc, szArg2, UF_OPERATOR, 0);
-			else
-				ChatChangeAdmin(doc, szArg2, 0, UF_OPERATOR);
-			break;
-		case 'v':
-			if (bAdd)
-				ChatChangeAdmin(doc, szArg2, UF_HASVOICE, 0);
-			else
-				ChatChangeAdmin(doc, szArg2, 0, UF_HASVOICE);
 			break;
 		case 'f':
 			if (GetIrcProto()->IsIRCX())

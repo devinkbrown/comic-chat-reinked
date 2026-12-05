@@ -73,7 +73,7 @@ void PreMemberNameChange(CChatDoc *doc, CUserInfo *pui, LV_ITEM &item);
 void PostMemberNameChange(CChatDoc *doc, CUserInfo *pui, LV_ITEM &item);
 void ReinstallPui(CUserInfo *pui, const char *newNick);
 void ProcessNick(CChatDoc *doc, const char *oldNick, const char *newNick, BOOL updateMemberList);
-void ChatChangeAdmin(CChatDoc *doc, const char *szNickname, int setModes, int unsetModes);
+void ChatChangeMemberPrefix(CChatDoc *doc, const char *szNickname, char mode, BOOL add);
 void AddIgnore(const char *nickMask);
 void RemoveIgnore(const char *nickMask);
 BOOL IsIgnored(const char *nickMask);

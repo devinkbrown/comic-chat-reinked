@@ -153,6 +153,17 @@ public:
 
 	BYTE				m_bbValidUDI;
 	CUserDisplayInfo	m_udi;
+
+	// Member status letters held in this room, as the server's PREFIX names
+	// them: Onyx network operator Y and founder Q, owner q, admin a,
+	// operator o, half-operator h, voice v. The owner, operator and voice
+	// flags follow the highest of them.
+	CString				m_prefixModes;
+	void SetPrefixMode(char mode, BOOL held);
+	// 0 for the highest rank (network operator) to 6 for voice, 7 for none.
+	int StatusOrder() const;
+	// Index of the rank's icon in the member status images, -1 for none.
+	int StatusImage() const;
 	// CPtrArray		m_talkTos;	// REGISB 11/13/97 using m_udi.m_talkTos instead
 };
 
