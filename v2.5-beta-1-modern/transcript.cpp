@@ -5,40 +5,70 @@
 #include <algorithm>
 #include <vector>
 
-#ifndef ST_UNICODE
-#define ST_UNICODE 8
-#endif
-
 BOOL GetTextViewTimestamps();
 
 namespace {
 
-constexpr ULONGLONG kGroupWindow = 5 * 60 * 1000;   // messages this close share a sender line
-constexpr ULONGLONG kMergeWindow = 60 * 1000;       // joins this close share an event line
-constexpr wchar_t kFixedFace[] = L"Consolas";
+constexpr LONGLONG kGroupWindow = 5 * 60 * 1000;    // messages this close share a sender line
+constexpr LONGLONG kMergeWindow = 60 * 1000;        // joins this close share an event line
+constexpr char kFixedFace[] = "Consolas";
 
-std::wstring Widen(const char* text, int length)
+// UTF-8 for the marks the transcript draws.
+constexpr char kDash[] = "\xE2\x80\x94";
+constexpr char kRightQuote[] = "\xC2\xBB";
+constexpr char kLeftQuote[] = "\xC2\xAB";
+constexpr char kBullet[] = "\xE2\x80\xA2";
+constexpr char kMiddot[] = "\xC2\xB7";
+constexpr char kEllipsis[] = "\xE2\x80\xA6";
+constexpr char kPencil[] = "\xE2\x9C\x8E";
+constexpr char kQuoteBar[] = "\xE2\x96\x8E";
+constexpr char kStar[] = "\xE2\x98\x85";
+
+std::string Narrow(const wchar_t* text, int length)
 {
-    if (!text || length <= 0) return std::wstring();
+    if (!text || length <= 0) return std::string();
+    const int size = WideCharToMultiByte(CP_UTF8, 0, text, length, nullptr, 0, nullptr, nullptr);
+    std::string out(size, '\0');
+    if (size) WideCharToMultiByte(CP_UTF8, 0, text, length, &out[0], size, nullptr, nullptr);
+    return out;
+}
+
+std::string Narrow(const wchar_t* text) { return text ? Narrow(text, static_cast<int>(wcslen(text))) : std::string(); }
+
+// Text from the wire is UTF-8; text typed here is in the Windows code page.
+// Valid UTF-8 is kept as it is, anything else is converted from the code page.
+std::string Utf8(const char* text, int length)
+{
+    if (!text || length <= 0) return std::string();
+    bool ascii = true;
+    for (int i = 0; i < length && ascii; ++i) ascii = static_cast<unsigned char>(text[i]) < 0x80;
+    if (ascii || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, length, nullptr, 0) > 0)
+        return std::string(text, length);
     const int size = MultiByteToWideChar(CP_ACP, 0, text, length, nullptr, 0);
     std::wstring wide(size, L'\0');
     if (size) MultiByteToWideChar(CP_ACP, 0, text, length, &wide[0], size);
-    return wide;
+    return Narrow(wide.c_str(), size);
 }
 
-std::wstring Widen(const char* text) { return text ? Widen(text, static_cast<int>(strlen(text))) : std::wstring(); }
+std::string Utf8(const char* text) { return text ? Utf8(text, static_cast<int>(strlen(text))) : std::string(); }
 
-// A name as it fits the sender column.
-std::wstring ColumnName(const char* nick)
+// A name as it fits the sender column: at most 16 characters.
+std::string ColumnName(const char* nick)
 {
-    std::wstring name = Widen(nick);
-    if (name.size() > 16) name = name.substr(0, 15) + L"\u2026";
+    std::string name = Utf8(nick);
+    size_t chars = 0, cut = std::string::npos;
+    for (size_t i = 0; i < name.size(); ++i) {
+        if ((static_cast<unsigned char>(name[i]) & 0xC0) == 0x80) continue;
+        if (++chars == 16) cut = i;
+        if (chars > 16) return name.substr(0, cut) + kEllipsis;
+    }
     return name;
 }
 
 int Luma(COLORREF c) { return (GetRValue(c) * 299 + GetGValue(c) * 587 + GetBValue(c) * 114) / 1000; }
 
-bool NickChar(unsigned char c) { return isalnum(c) || strchr("_-[]\\`^{}|", c) != nullptr; }
+bool NickChar(unsigned char c) { return c >= 0x80 || isalnum(c) || strchr("_-[]\\`^{}|", c) != nullptr; }
+bool WordChar(unsigned char c) { return c >= 0x80 || isalnum(c); }
 
 // True when name appears in text as a word of its own, ignoring case.
 bool Mentions(const char* text, const char* name)
@@ -55,21 +85,21 @@ bool Mentions(const char* text, const char* name)
 }
 
 // Marks web, IRC and mail addresses in text.
-void FindLinks(const std::wstring& text, std::vector<char>& link)
+void FindLinks(const std::string& text, std::vector<char>& link)
 {
-    static const wchar_t* const kStarts[] = { L"https://", L"http://", L"ftp://", L"ircs://", L"irc://", L"mailto:", L"www." };
+    static const char* const kStarts[] = { "https://", "http://", "ftp://", "ircs://", "irc://", "mailto:", "www." };
     const size_t n = text.size();
     for (size_t i = 0; i < n; ++i) {
-        if (i && iswalnum(text[i - 1])) continue;
-        for (const wchar_t* start : kStarts) {
-            const size_t len = wcslen(start);
-            if (_wcsnicmp(text.c_str() + i, start, len) != 0) continue;
+        if (i && WordChar(static_cast<unsigned char>(text[i - 1]))) continue;
+        for (const char* start : kStarts) {
+            const size_t len = strlen(start);
+            if (_strnicmp(text.c_str() + i, start, len) != 0) continue;
             size_t j = i + len;
-            while (j < n && !iswspace(text[j]) && !wcschr(L"<>\"\v", text[j])) ++j;
-            while (j > i + len && wcschr(L".,;:!?'", text[j - 1])) --j;
-            if (j > i + len && text[j - 1] == L')') {
-                const auto opens = std::count(text.begin() + i, text.begin() + j, L'(');
-                const auto closes = std::count(text.begin() + i, text.begin() + j, L')');
+            while (j < n && !isspace(static_cast<unsigned char>(text[j])) && !strchr("<>\"\v", text[j])) ++j;
+            while (j > i + len && strchr(".,;:!?'", text[j - 1])) --j;
+            if (j > i + len && text[j - 1] == ')') {
+                const auto opens = std::count(text.begin() + i, text.begin() + j, '(');
+                const auto closes = std::count(text.begin() + i, text.begin() + j, ')');
                 if (closes > opens) --j;
             }
             if (j > i + len) {
@@ -81,20 +111,44 @@ void FindLinks(const std::wstring& text, std::vector<char>& link)
     }
 }
 
+LONGLONG NowMs()
+{
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    const ULONGLONG ticks = (static_cast<ULONGLONG>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+    return static_cast<LONGLONG>((ticks - 116444736000000000ULL) / 10000);
+}
+
+SYSTEMTIME LocalTime(LONGLONG ms)
+{
+    const ULONGLONG ticks = static_cast<ULONGLONG>(ms) * 10000 + 116444736000000000ULL;
+    FILETIME utc = { static_cast<DWORD>(ticks), static_cast<DWORD>(ticks >> 32) };
+    SYSTEMTIME system = {}, local = {};
+    FileTimeToSystemTime(&utc, &system);
+    if (!SystemTimeToTzSpecificLocalTime(nullptr, &system, &local)) local = system;
+    return local;
+}
+
+int DayNumber(const SYSTEMTIME& t) { return t.wYear * 10000 + t.wMonth * 100 + t.wDay; }
+
 } // namespace
 
 // Saves where the reader is, makes the change without repainting, then puts
 // the selection and scroll position back, or follows the new text when the
-// reader was already at the bottom.
+// reader was already at the bottom. The typing row steps aside meanwhile so
+// it always stays last.
 class CTranscript::Edit {
 public:
     Edit(CTranscript& owner, long incoming) : m_owner(owner), m_hwnd(owner.m_hwnd)
     {
+        m_outer = owner.m_editDepth++ == 0;
+        if (!m_outer) return;
         SendMessage(m_hwnd, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&m_selection));
         SendMessage(m_hwnd, EM_GETSCROLLPOS, 0, reinterpret_cast<LPARAM>(&m_scroll));
         m_follow = AtBottom();
         m_events = SendMessage(m_hwnd, EM_SETEVENTMASK, 0, 0);
         SendMessage(m_hwnd, WM_SETREDRAW, FALSE, 0);
+        owner.HideTyping();
         const long before = owner.Length();
         owner.Trim(incoming);
         m_cut = before - owner.Length();
@@ -102,6 +156,9 @@ public:
 
     ~Edit()
     {
+        --m_owner.m_editDepth;
+        if (!m_outer) return;
+        m_owner.ShowTyping();
         const long length = m_owner.Length();
         CHARRANGE selection = { length, length };
         if (m_selection.cpMin != m_selection.cpMax && m_selection.cpMax > m_cut) {
@@ -129,6 +186,7 @@ private:
 
     CTranscript& m_owner;
     HWND m_hwnd;
+    bool m_outer = false;
     CHARRANGE m_selection = {};
     POINT m_scroll = {};
     bool m_follow = true;
@@ -167,6 +225,8 @@ void CTranscript::SetBaseFont(const CHARFORMAT* format)
         m_charset = metrics.lfMessageFont.lfCharSet;
         m_pitch = metrics.lfMessageFont.lfPitchAndFamily;
     }
+    // The text is Unicode, so the font should not be tied to one code page.
+    m_charset = DEFAULT_CHARSET;
     m_size = format && (format->dwMask & CFM_SIZE) && format->yHeight > 0 ? format->yHeight : 200;
     m_haveColumns = false;
 }
@@ -175,7 +235,8 @@ void CTranscript::Clear()
 {
     if (m_hwnd) SetWindowTextA(m_hwnd, "");
     m_lastNick.clear();
-    m_lastEnd = m_eventEnd = m_eventNamesEnd = m_markerStart = m_markerEnd = -1;
+    m_lastEnd = m_eventEnd = m_eventNamesEnd = m_markerStart = m_markerEnd = m_typingStart = -1;
+    m_typing.clear();
     m_day = 0;
     m_sawForeground = true;
 }
@@ -274,7 +335,7 @@ void CTranscript::BeginParagraph(Para para, bool gapBefore)
     const long length = Length();
     CHARRANGE end = { length, length };
     SendMessage(m_hwnd, EM_EXSETSEL, 0, reinterpret_cast<LPARAM>(&end));
-    if (length) Put(L"\r", Style());
+    if (length) Put("\r", Style());
 
     const Columns columns = Layout();
     PARAFORMAT2 format = {};
@@ -284,6 +345,7 @@ void CTranscript::BeginParagraph(Para para, bool gapBefore)
     format.wAlignment = PFA_LEFT;
     format.bLineSpacingRule = 0;
     format.dySpaceBefore = gapBefore && length ? 100 : 0;
+    format.dySpaceAfter = 20;
     switch (para) {
     case Para::Message:
     case Para::Event:
@@ -308,15 +370,15 @@ void CTranscript::BeginParagraph(Para para, bool gapBefore)
     SendMessage(m_hwnd, EM_SETPARAFORMAT, 0, reinterpret_cast<LPARAM>(&format));
 }
 
-void CTranscript::Put(const std::wstring& text, const Style& style)
+void CTranscript::Put(const std::string& utf8, const Style& style)
 {
-    if (text.empty()) return;
+    if (utf8.empty()) return;
     CHARFORMAT2 format = {};
     format.cbSize = sizeof(format);
     format.dwMask = CFM_FACE | CFM_SIZE | CFM_CHARSET | CFM_COLOR | CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE |
                     CFM_STRIKEOUT | CFM_LINK | CFM_BACKCOLOR | CFM_OFFSET | CFM_PROTECTED;
     if (style.fixed) {
-        WideCharToMultiByte(CP_ACP, 0, kFixedFace, -1, format.szFaceName, LF_FACESIZE, nullptr, nullptr);
+        lstrcpynA(format.szFaceName, kFixedFace, LF_FACESIZE);
         format.bCharSet = DEFAULT_CHARSET;
         format.bPitchAndFamily = FIXED_PITCH | FF_MODERN;
     } else {
@@ -335,22 +397,24 @@ void CTranscript::Put(const std::wstring& text, const Style& style)
     else
         format.crBackColor = style.back;
     SendMessage(m_hwnd, EM_SETCHARFORMAT, SCF_SELECTION, reinterpret_cast<LPARAM>(&format));
-    SETTEXTEX set = { ST_SELECTION | ST_UNICODE, 1200 };
-    SendMessage(m_hwnd, EM_SETTEXTEX, reinterpret_cast<WPARAM>(&set), reinterpret_cast<LPARAM>(text.c_str()));
+    SETTEXTEX set = { ST_SELECTION, CP_UTF8 };
+    SendMessage(m_hwnd, EM_SETTEXTEX, reinterpret_cast<WPARAM>(&set), reinterpret_cast<LPARAM>(utf8.c_str()));
 }
 
-// Writes text with its IRC formatting (bold, colours and so on) on top of base.
+// Writes text with its IRC formatting (bold, colours and so on) on top of
+// base. Rich text also gets links, `code` spans, "> " quotes and the names of
+// people in the room in their colours.
 void CTranscript::PutText(const char* text, int length, const DWORD* format, int formats,
-                          const Style& base, bool detectLinks)
+                          const Style& base, bool rich)
 {
     if (!text || length <= 0) return;
-    std::wstring wide;
+    std::string out;
     std::vector<WORD> flags;
     auto add = [&](int from, int to, WORD flag) {
         to = min(to, length);
         if (to <= from) return;
-        const std::wstring part = Widen(text + from, to - from);
-        wide += part;
+        const std::string part = Utf8(text + from, to - from);
+        out += part;
         flags.insert(flags.end(), part.size(), flag);
     };
     int at = 0;
@@ -363,30 +427,93 @@ void CTranscript::PutText(const char* text, int length, const DWORD* format, int
     }
     add(at, length, current);
 
+    auto erase = [&](size_t i, size_t n) {
+        out.erase(i, n);
+        flags.erase(flags.begin() + i, flags.begin() + i + n);
+    };
     // One paragraph per message: line breaks stay inside it, tabs would
     // break the columns.
-    for (size_t i = 0; i < wide.size(); ++i) {
-        if (wide[i] == L'\n') wide[i] = L'\v';
-        else if (wide[i] == L'\t') wide[i] = L' ';
-        else if (wide[i] == L'\r') { wide.erase(i, 1); flags.erase(flags.begin() + i); --i; }
+    for (size_t i = 0; i < out.size(); ++i) {
+        if (out[i] == '\n') out[i] = '\v';
+        else if (out[i] == '\t') out[i] = ' ';
+        else if (out[i] == '\r') { erase(i, 1); --i; }
     }
 
-    std::vector<char> link(wide.size(), 0);
-    for (size_t i = 0; i < wide.size(); ++i)
-        if (flags[i] & wLink) link[i] = 1;
-    if (detectLinks) FindLinks(wide, link);
+    Style paper = base;
+    if (rich && out.size() > 2 && out[0] == '>' && out[1] == ' ') {
+        erase(0, 2);
+        Style bar;
+        bar.color = ui::ToneColor(ui::Tone::Accent);
+        bar.back = base.back;
+        Put(std::string(kQuoteBar) + " ", bar);
+        paper.color = ui::Mix(base.color == CLR_INVALID ? ui::WindowText() : base.color,
+                              ui::ToneColor(ui::Tone::Muted), 55);
+        paper.italic = true;
+    }
 
-    const COLORREF paper = base.back == CLR_INVALID ? ui::Window() : base.back;
-    for (size_t i = 0; i < wide.size();) {
+    // `code`: the backticks go, the text between them is fixed-pitch.
+    std::vector<char> code(out.size(), 0);
+    if (rich) {
+        for (size_t i = 0; i < out.size(); ++i) {
+            if (out[i] != '`') continue;
+            const size_t close = out.find('`', i + 1);
+            if (close == std::string::npos) break;
+            if (close == i + 1 || out.find('\v', i) < close) { i = close - 1; continue; }
+            erase(close, 1);
+            code.erase(code.begin() + close);
+            erase(i, 1);
+            code.erase(code.begin() + i);
+            std::fill(code.begin() + i, code.begin() + close - 1, 1);
+            i = close - 2;
+        }
+    }
+
+    std::vector<char> link(out.size(), 0);
+    for (size_t i = 0; i < out.size(); ++i)
+        if (flags[i] & wLink) link[i] = 1;
+    if (rich) FindLinks(out, link);
+
+    // Names of people in the room, in their own colours.
+    std::vector<COLORREF> name(out.size(), CLR_INVALID);
+    if (rich && m_isMember) {
+        for (size_t i = 0; i < out.size();) {
+            if (!NickChar(static_cast<unsigned char>(out[i]))) { ++i; continue; }
+            size_t j = i;
+            while (j < out.size() && NickChar(static_cast<unsigned char>(out[j]))) ++j;
+            const bool plain = std::none_of(link.begin() + i, link.begin() + j, [](char c) { return c != 0; }) &&
+                               std::none_of(code.begin() + i, code.begin() + j, [](char c) { return c != 0; });
+            if (j - i >= 2 && j - i <= 64 && plain) {
+                const std::string word = out.substr(i, j - i);
+                if (m_isMember(m_memberContext, word.c_str()))
+                    std::fill(name.begin() + i, name.begin() + j,
+                              !_stricmp(word.c_str(), m_me.c_str()) ? ui::ToneColor(ui::Tone::Accent)
+                                                                   : ui::NickColor(word.c_str()));
+            }
+            i = j;
+        }
+    }
+
+    const COLORREF window = paper.back == CLR_INVALID ? ui::Window() : paper.back;
+    const COLORREF codeBack = ui::Mix(window, ui::WindowText(), ui::IsDark(ui::Window()) ? 16 : 8);
+    for (size_t i = 0; i < out.size();) {
         size_t j = i;
-        while (j < wide.size() && flags[j] == flags[i] && link[j] == link[i]) ++j;
+        while (j < out.size() && flags[j] == flags[i] && link[j] == link[i] && code[j] == code[i] &&
+               name[j] == name[i]) ++j;
         const WORD flag = flags[i];
-        Style style = base;
+        Style style = paper;
         style.bold |= (flag & wBold) != 0;
         style.italic |= (flag & wItalic) != 0;
         style.underline |= (flag & wUnderline) != 0;
         style.fixed |= (flag & wFixedPitch) != 0;
-        COLORREF back = paper;
+        COLORREF back = window;
+        if (code[i]) {
+            style.fixed = true;
+            style.back = back = codeBack;
+        }
+        if (name[i] != CLR_INVALID) {
+            style.color = name[i];
+            style.bold = true;
+        }
         if (flag & wBackground) style.back = back = GetRBGColor(flag & 0x0F);
         if (flag & wForeground) {
             const COLORREF fore = GetRBGColor((flag >> 4) & 0x0F);
@@ -398,40 +525,66 @@ void CTranscript::PutText(const char* text, int length, const DWORD* format, int
             style.link = style.underline = true;
             style.color = ui::ToneColor(ui::Tone::Link);
         }
-        Put(wide.substr(i, j - i), style);
+        Put(out.substr(i, j - i), style);
         i = j;
     }
 }
 
-void CTranscript::PutTime()
+void CTranscript::PutTime(LONGLONG time)
 {
     if (GetTextViewTimestamps()) {
-        SYSTEMTIME now;
-        GetLocalTime(&now);
+        const SYSTEMTIME when = LocalTime(time ? time : NowMs());
         wchar_t text[32] = {};
-        GetTimeFormatW(LOCALE_USER_DEFAULT, TIME_NOSECONDS, &now, nullptr, text, 32);
+        GetTimeFormatW(LOCALE_USER_DEFAULT, TIME_NOSECONDS, &when, nullptr, text, 32);
         Style muted;
         muted.color = ui::ToneColor(ui::Tone::Muted);
         muted.compact = true;
-        Put(text, muted);
+        Put(Narrow(text), muted);
     }
-    Put(L"\t", Style());
+    Put("\t", Style());
 }
 
-void CTranscript::DayDivider()
+// A divider whenever the day changes: Today, Yesterday or the date.
+void CTranscript::DayDivider(LONGLONG time)
 {
-    SYSTEMTIME now;
-    GetLocalTime(&now);
-    const int day = now.wYear * 10000 + now.wMonth * 100 + now.wDay;
+    const SYSTEMTIME when = LocalTime(time ? time : NowMs());
+    const int day = DayNumber(when);
     if (day == m_day) return;
     m_day = day;
-    wchar_t date[80] = {};
-    GetDateFormatW(LOCALE_USER_DEFAULT, DATE_LONGDATE, &now, nullptr, date, 80);
+
+    const SYSTEMTIME today = LocalTime(NowMs());
+    const SYSTEMTIME yesterday = LocalTime(NowMs() - 24LL * 60 * 60 * 1000);
+    std::string label;
+    if (day == DayNumber(today))
+        label = "Today";
+    else if (day == DayNumber(yesterday))
+        label = "Yesterday";
+    else {
+        wchar_t date[80] = {};
+        GetDateFormatW(LOCALE_USER_DEFAULT, DATE_LONGDATE, &when, nullptr, date, 80);
+        label = Narrow(date);
+    }
     BeginParagraph(Para::Divider, true);
     Style muted;
     muted.color = ui::ToneColor(ui::Tone::Muted);
     muted.compact = true;
-    Put(std::wstring(L"\u2014\u2014\u2014   ") + date + L"   \u2014\u2014\u2014", muted);
+    Style strong = muted;
+    strong.bold = true;
+    Put(std::string(kDash) + kDash + kDash + "   ", muted);
+    Put(label, strong);
+    Put(std::string("   ") + kDash + kDash + kDash, muted);
+    m_lastEnd = m_eventEnd = -1;
+}
+
+void CTranscript::Divider(const char* label, ui::Tone tone)
+{
+    if (!m_hwnd || !label) return;
+    Edit edit(*this, 64);
+    BeginParagraph(Para::Divider, true);
+    Style style;
+    style.color = ui::ToneColor(tone);
+    style.compact = true;
+    Put(std::string(kDash) + kDash + kDash + "   " + Utf8(label) + "   " + kDash + kDash + kDash, style);
     m_lastEnd = m_eventEnd = -1;
 }
 
@@ -466,9 +619,59 @@ void CTranscript::UnreadMarker()
     Style accent;
     accent.color = ui::ToneColor(ui::Tone::Accent);
     accent.bold = accent.compact = true;
-    Put(L"\u2014\u2014\u2014   New   \u2014\u2014\u2014", accent);
+    Put(std::string(kDash) + kDash + kDash + "   New   " + kDash + kDash + kDash, accent);
     m_markerEnd = Length();
     m_lastEnd = m_eventEnd = -1;
+}
+
+void CTranscript::HideTyping()
+{
+    if (m_typingStart < 0) return;
+    const long length = Length();
+    if (m_typingStart < length) {
+        CHARRANGE range = { m_typingStart, length };
+        SendMessage(m_hwnd, EM_EXSETSEL, 0, reinterpret_cast<LPARAM>(&range));
+        SendMessage(m_hwnd, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(""));
+        // The row above now ends the text: give it its own layout back.
+        if (m_underTyping.cbSize) {
+            const long end = Length();
+            CHARRANGE last = { end, end };
+            SendMessage(m_hwnd, EM_EXSETSEL, 0, reinterpret_cast<LPARAM>(&last));
+            SendMessage(m_hwnd, EM_SETPARAFORMAT, 0, reinterpret_cast<LPARAM>(&m_underTyping));
+        }
+    }
+    m_typingStart = -1;
+}
+
+void CTranscript::ShowTyping()
+{
+    if (m_typing.empty() || m_typingStart >= 0) return;
+    const long length = Length();
+    CHARRANGE end = { length, length };
+    SendMessage(m_hwnd, EM_EXSETSEL, 0, reinterpret_cast<LPARAM>(&end));
+    m_underTyping = {};
+    m_underTyping.cbSize = sizeof(m_underTyping);
+    SendMessage(m_hwnd, EM_GETPARAFORMAT, 0, reinterpret_cast<LPARAM>(&m_underTyping));
+    m_underTyping.dwMask = PFM_STARTINDENT | PFM_RIGHTINDENT | PFM_OFFSET | PFM_TABSTOPS | PFM_ALIGNMENT |
+                           PFM_SPACEBEFORE | PFM_SPACEAFTER | PFM_LINESPACING;
+    if (!length) m_underTyping.cbSize = 0;
+    m_typingStart = length;
+    BeginParagraph(Para::Event, false);
+    Style muted;
+    muted.color = ui::ToneColor(ui::Tone::Muted);
+    muted.compact = true;
+    Put("\t", Style());
+    Put(kPencil, muted);
+    Put("\t", Style());
+    muted.italic = true;
+    Put(m_typing, muted);
+}
+
+void CTranscript::Typing(const std::string& who)
+{
+    if (!m_hwnd || who == m_typing) return;
+    Edit edit(*this, 64);
+    m_typing = who;
 }
 
 void CTranscript::Message(const Line& line)
@@ -480,16 +683,18 @@ void CTranscript::Message(const Line& line)
     // Something you sent means you are here: no unread marker above it.
     if (line.self)
         m_sawForeground = true;
-    else
+    else if (!line.history)
         UnreadMarker();
-    DayDivider();
+    const LONGLONG now = line.time ? line.time : NowMs();
+    DayDivider(now);
+    m_me = line.me ? line.me : "";
 
-    const ULONGLONG now = GetTickCount64();
     const bool groupable = !line.action && line.nick && (line.kind == Kind::Say || line.kind == Kind::Think);
     const bool grouped = groupable && line.kind == m_lastKind && m_lastEnd == Length() &&
-                         now - m_lastTick < kGroupWindow && !_stricmp(m_lastNick.c_str(), line.nick);
+                         now >= m_lastTime && now - m_lastTime < kGroupWindow &&
+                         !_stricmp(m_lastNick.c_str(), line.nick);
     BeginParagraph(Para::Message, !grouped);
-    PutTime();
+    PutTime(now);
 
     Style nick;
     nick.bold = true;
@@ -508,15 +713,15 @@ void CTranscript::Message(const Line& line)
 
     int skip = 0;
     if (line.action) {
-        Put(L"\u2022", muted);
-        Put(L"\t", Style());
+        Put(kBullet, muted);
+        Put("\t", Style());
         body.italic = true;
         const size_t n = line.nick ? strlen(line.nick) : 0;
         if (n && !strncmp(line.text, line.nick, n)) {
             Style who = nick;
             who.italic = true;
             who.back = body.back;
-            Put(Widen(line.nick), who);
+            Put(Utf8(line.nick), who);
             skip = static_cast<int>(n);
         }
     } else {
@@ -524,21 +729,21 @@ void CTranscript::Message(const Line& line)
             if (line.rank) {
                 Style rank = muted;
                 rank.compact = true;
-                Put(std::wstring(1, static_cast<wchar_t>(static_cast<unsigned char>(line.rank))), rank);
+                Put(std::string(1, line.rank), rank);
             }
             Style who = nick;
             if (mention || line.highlight) who.back = body.back;
             Put(ColumnName(line.nick), who);
         }
-        Put(L"\t", Style());
+        Put("\t", Style());
     }
 
     if (line.to && *line.to && (line.kind == Kind::Whisper || line.kind == Kind::Room)) {
         Style where = muted;
         where.italic = true;
         where.color = ui::ToneColor(line.kind == Kind::Whisper ? ui::Tone::Notice : ui::Tone::Muted);
-        const std::wstring label = line.kind == Kind::Whisper ? L"whisper to " : L"in ";
-        Put(L"(" + label + Widen(line.to) + L")  ", where);
+        const std::string label = line.kind == Kind::Whisper ? "whisper to " : "in ";
+        Put("(" + label + Utf8(line.to) + ")  ", where);
         if (line.kind == Kind::Whisper && body.back == CLR_INVALID)
             body.back = ui::Mix(ui::Window(), ui::ToneColor(ui::Tone::Notice), ui::IsDark(ui::Window()) ? 14 : 7);
     }
@@ -558,20 +763,20 @@ void CTranscript::Message(const Line& line)
 
     m_lastNick = line.action || !line.nick ? std::string() : std::string(line.nick);
     m_lastKind = line.kind;
-    m_lastTick = now;
+    m_lastTime = now;
     m_lastEnd = Length();
     m_eventEnd = -1;
 }
 
 void CTranscript::Event(EventKind kind, const char* nick, char rank, const char* detail,
-                        const DWORD* format, int formats)
+                        const DWORD* format, int formats, LONGLONG time)
 {
     if (!m_hwnd) return;
     const int detailLength = detail ? static_cast<int>(strlen(detail)) : 0;
     Edit edit(*this, detailLength + 96);
-    DayDivider();
+    const LONGLONG now = time ? time : NowMs();
+    DayDivider(now);
 
-    const ULONGLONG now = GetTickCount64();
     Style muted;
     muted.color = ui::ToneColor(ui::Tone::Muted);
     Style who;
@@ -579,51 +784,53 @@ void CTranscript::Event(EventKind kind, const char* nick, char rank, const char*
 
     const bool burst = kind == EventKind::Join || kind == EventKind::Part;
     if (burst && nick && kind == m_eventKind && m_eventEnd == Length() && m_eventNamesEnd >= 0 &&
-        now - m_eventTick < kMergeWindow && m_eventNames < 12) {
+        now >= m_eventTime && now - m_eventTime < kMergeWindow && m_eventNames < 12) {
         CHARRANGE at = { m_eventNamesEnd, m_eventNamesEnd };
         SendMessage(m_hwnd, EM_EXSETSEL, 0, reinterpret_cast<LPARAM>(&at));
         const long before = Length();
-        Put(L", ", muted);
-        Put(Widen(nick), who);
+        Put(", ", muted);
+        Put(Utf8(nick), who);
         const long added = Length() - before;
         m_eventNamesEnd += added;
         m_eventEnd += added;
-        m_eventTick = now;
+        m_eventTime = now;
         ++m_eventNames;
         return;
     }
 
     BeginParagraph(Para::Event, m_eventEnd != Length());
-    PutTime();
+    PutTime(now);
     Style glyph = muted;
-    const wchar_t* mark = L"\u00B7";
+    const char* mark = kMiddot;
     switch (kind) {
-    case EventKind::Join: mark = L"\u00BB"; glyph.color = ui::ToneColor(ui::Tone::Success); break;
-    case EventKind::Part: mark = L"\u00AB"; break;
-    case EventKind::Nick: mark = L"\u2022"; break;
-    case EventKind::Info: mark = L"i"; glyph.color = ui::ToneColor(ui::Tone::Info); glyph.bold = true; break;
+    case EventKind::Join: mark = kRightQuote; glyph.color = ui::ToneColor(ui::Tone::Success); break;
+    case EventKind::Part: mark = kLeftQuote; break;
+    case EventKind::Nick: mark = kBullet; break;
+    case EventKind::Info: mark = "i"; glyph.color = ui::ToneColor(ui::Tone::Info); glyph.bold = true; break;
+    case EventKind::Joined: mark = kRightQuote; glyph.color = ui::ToneColor(ui::Tone::Accent); glyph.bold = true; break;
+    case EventKind::Topic: mark = kStar; glyph.color = ui::ToneColor(ui::Tone::Warning); break;
     }
     Put(mark, glyph);
-    Put(L"\t", Style());
+    Put("\t", Style());
 
     m_eventNamesEnd = -1;
     m_eventNames = 0;
     switch (kind) {
     case EventKind::Join:
     case EventKind::Part:
-        if (rank) Put(std::wstring(1, static_cast<wchar_t>(static_cast<unsigned char>(rank))), muted);
-        Put(Widen(nick), who);
+        if (rank) Put(std::string(1, rank), muted);
+        Put(Utf8(nick), who);
         m_eventNamesEnd = Length();
         m_eventNames = 1;
-        Put(kind == EventKind::Join ? L" joined" : L" left", muted);
+        Put(kind == EventKind::Join ? " joined" : " left", muted);
         break;
     case EventKind::Nick: {
-        Put(Widen(nick), muted);
-        Put(L" is now known as ", muted);
+        Put(Utf8(nick), muted);
+        Put(" is now known as ", muted);
         Style renamed;
         renamed.bold = true;
         renamed.color = ui::NickColor(detail);
-        Put(Widen(detail), renamed);
+        Put(Utf8(detail), renamed);
         break;
     }
     case EventKind::Info: {
@@ -632,10 +839,27 @@ void CTranscript::Event(EventKind kind, const char* nick, char rank, const char*
         PutText(detail, detailLength, format, formats, info, true);
         break;
     }
+    case EventKind::Joined: {
+        Style strong;
+        strong.bold = true;
+        strong.color = ui::ToneColor(ui::Tone::Accent);
+        PutText(detail, detailLength, format, formats, strong, false);
+        break;
+    }
+    case EventKind::Topic: {
+        if (nick && *nick) {
+            Put(Utf8(nick), who);
+            Put(" set the topic: ", muted);
+        } else {
+            Put("Topic: ", muted);
+        }
+        PutText(detail, detailLength, format, formats, Style(), true);
+        break;
+    }
     }
     m_eventKind = kind;
     m_eventEnd = Length();
-    m_eventTick = now;
+    m_eventTime = now;
     m_lastEnd = -1;
 }
 
@@ -644,9 +868,9 @@ void CTranscript::Status(const char* text, int length, const DWORD* format, int 
 {
     if (!m_hwnd || !text) return;
     Edit edit(*this, length + 32);
-    DayDivider();
+    DayDivider(0);
     BeginParagraph(Para::Status, gapBefore);
-    if (GetTextViewTimestamps()) PutTime();
+    if (GetTextViewTimestamps()) PutTime(0);
     Style base;
     if (tone != ui::Tone::Text) base.color = ui::ToneColor(tone);
     PutText(text, length, format, formats, base, true);

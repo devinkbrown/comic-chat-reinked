@@ -75,6 +75,7 @@ public:
 	void ShowInfo(CUserInfo *pui, const char *szInfo);
 	void ClearTextView();
 	void ApplyTranscriptFont();
+	static bool IsRoomMember(void *context, const char *szName);
 	void DisplayPart(const char *szNick, char cHighlightType = -1);
 	void DisplayJoin(const char *szNick, char cHighlightType = -1);
 	void DisplayNickChange(CUserInfo *pui, const char *szOldNick);

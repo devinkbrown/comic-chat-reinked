@@ -514,6 +514,7 @@ void CIrcSocket::Reset(void)
     if (CChatServer::UsesSasl(m_nAuthenticationType)) FreePassword(m_pszPassword);
     ResetTransport();
     m_roomPolicies->reset();
+    ResetModern();
 	m_nSecuPackIndex= -1;
 	m_bIrcXServer	= FALSE;
 	m_bRegistered	= FALSE;
@@ -1116,13 +1117,24 @@ void CIrcSocket::ConfigureRoomPolicies(bool onyx) {
     m_roomPolicies->reset(onyx);
 }
 
+static bool s_policyStatusShown = false;
+
 static void ShowRoomPolicyStatus() {
-    if (auto* frame=DYNAMIC_DOWNCAST(CFrameWnd,AfxGetMainWnd()))
+    if (auto* frame=DYNAMIC_DOWNCAST(CFrameWnd,AfxGetMainWnd())) {
         frame->SetMessageText("Onyx sending is locked until a verified TLS server confirms room encryption permits plaintext.");
+        s_policyStatusShown = true;
+    }
 }
 
 bool CIrcSocket::MaySendTo(const char* target) {
-    if (target && m_roomPolicies->allows(target)) return true;
+    if (target && m_roomPolicies->allows(target)) {
+        // The lock is gone: take its notice off the status bar.
+        if (s_policyStatusShown) {
+            s_policyStatusShown = false;
+            if (auto* frame=DYNAMIC_DOWNCAST(CFrameWnd,AfxGetMainWnd())) frame->SetMessageText(AFX_IDS_IDLEMESSAGE);
+        }
+        return true;
+    }
     ShowRoomPolicyStatus();
     return false;
 }
@@ -1166,6 +1178,22 @@ BOOL CIrcSocket::QueueLine(const char* line) {
         // Untagged device replies belong exclusively to the active review dialog.
         if (CanReviewDevices() && (message->command == "E2EEKEY" || message->command == "E2EEGROUP")) return FALSE;
 #endif
+    }
+    // The wire is UTF-8: text typed in the Windows code page is converted.
+    std::string utf8;
+    if (line) {
+        bool ascii = true;
+        for (const char* at = line; *at && ascii; ++at) ascii = static_cast<unsigned char>(*at) < 0x80;
+        if (!ascii && !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, line, -1, nullptr, 0)) {
+            const int wide = MultiByteToWideChar(CP_ACP, 0, line, -1, nullptr, 0);
+            std::wstring text(wide, L'\0');
+            MultiByteToWideChar(CP_ACP, 0, line, -1, &text[0], wide);
+            const int size = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, nullptr, 0, nullptr, nullptr);
+            utf8.assign(size, '\0');
+            WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, &utf8[0], size, nullptr, nullptr);
+            utf8.resize(strlen(utf8.c_str()));
+            line = utf8.c_str();
+        }
     }
     if (!HasQueuedOutput()) m_roomPolicies->output_drained();
     if (!line || !m_roomPolicies->outbound(line)) {
@@ -1384,7 +1412,8 @@ void CIrcSocket::BeginAccountLogin(const char* nick, const char* realName) {
     const auto start = m_capabilities->begin({"message-tags","account-tag","echo-message","multi-prefix"},mechanism);
 #else
     // Every member status, not only the highest, so ranks the classic list lacks still parse.
-    const auto start = m_capabilities->begin({"multi-prefix"}, mechanism);
+    const auto start = m_capabilities->begin({"multi-prefix","server-time","message-tags","batch",
+                                              "draft/chathistory"}, mechanism);
 #endif
     auto* wnd = AfxGetMainWnd();
     m_accountDeadline = GetTickCount64() + 30000;
@@ -1800,13 +1829,24 @@ bool CIrcSocket::FilterRoomTraffic(char*& szLine, std::string& locked) {
             !_strnicmp(message->parameters.back().c_str(), "SESSIONTOKEN ", 13)) return true;
         if (usesAccount && message->command == "001" && !m_replayingWelcome) m_lastWelcome = szLine;
         if (usesAccount && HandleAccountMessage(*message)) return true;
+        if (HandleModernTraffic(*message, usesAccount)) return true;
         if (!HasQueuedOutput()) m_roomPolicies->output_drained();
         const auto result=m_roomPolicies->receive(*message,VerifiedTls());
         if (HasQueuedOutput() && !m_roomPolicies->queued_allowed()) {FailWrite(WSAEACCES); return true;}
         for (const auto& command:result.send) {
-            if (usesAccount && command == "CAP END") continue;
+            // Signed-in connections end the negotiation after SASL, guests
+            // after their capability request is answered.
+            if ((usesAccount || m_guestCapPending) && command == "CAP END") continue;
             if (!CClassicIrcTransport::QueueLine((command+"\r\n").c_str())) return true;
         }
+        if (!m_heldHistory.empty()) ReleaseHistory();
+        // Once the room is confirmed open, the lock notice no longer applies.
+        if (s_policyStatusShown)
+            if (CChatDoc* doc = GetChatDoc())
+                if (m_roomPolicies->allows((const char*) doc->m_proto->m_strChannel)) {
+                    s_policyStatusShown = false;
+                    if (auto* frame=DYNAMIC_DOWNCAST(CFrameWnd,AfxGetMainWnd())) frame->SetMessageText(AFX_IDS_IDLEMESSAGE);
+                }
 #ifdef COMIC_CHAT_NATIVE_GROUP_ACCEPTANCE
         if (message->command == "001" && AttachNativeReview(AfxGetMainWnd())) {
             const auto host=[](void* owner, uint32_t gen, cc_group_operation op,const char* room,const char* wire,size_t size){
@@ -1880,7 +1920,7 @@ bool CIrcSocket::FilterRoomTraffic(char*& szLine, std::string& locked) {
             locked=":"+message->prefix+" "+message->command+" "+message->parameters[0]+" :[Encrypted room message]\r\n";
             if (locked.size()>size_t(m_nMaxMsgLength)) return true;
             szLine=locked.data();
-        } else if (usesAccount && szLine[0]=='@') {
+        } else if (szLine[0]=='@') {
             // Legacy renderers take the traditional IRC line after validated tags.
             if (auto* space=strchr(szLine,' ')) szLine=space+1;
         }
@@ -1889,6 +1929,8 @@ bool CIrcSocket::FilterRoomTraffic(char*& szLine, std::string& locked) {
 }
 
 void CIrcSocket::ProcessMessage(char *szLine) {
+    // The time of this line is only good while it is handled.
+    struct LineScope { ~LineScope() { EndCurrentLine(); } } lineScope;
     std::string locked;
     if (FilterRoomTraffic(szLine,locked)) return;
 
@@ -3347,16 +3389,21 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 			if (pQuery)
 			{
 				ASSERT(pos);
+				BOOL bJoined = FALSE;
 				switch (pQuery->GetQueryPurpose())
 				{
 					case qpInitialNames:
 						ASSERT(0 == strcmp(pParse->args[2], pQuery->GetChannelName()));
+						bJoined = TRUE;
 						break;
 					default:
 						ASSERT(FALSE);
 				}
 				m_queries.FreeRemoveAt(pos);
 				pIrcPrint->SetFormat(PT_NONE);
+				// Recent history, then who is here and the topic.
+				if (bJoined && pParse->nArgs >= 3)
+					RoomJoined(pParse->args[2]);
 			}
 			else
 				pIrcPrint->SetFormat(PT_OFFSET, szLine, ui::Tone::Muted, 3, TRUE);

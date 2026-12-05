@@ -2,7 +2,9 @@
 #define __IRCSOCK_H__
 #include "classic_irc_transport.h"
 #include "uitheme.h"
+#include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 namespace ircv3 {class ClassicRoomPolicies; class Capabilities; class Scram; class ServerSyntax; struct Message;}
@@ -551,10 +553,38 @@ protected:
     void EndAccountTimer();
     void FailAccount();
     bool FilterRoomTraffic(char*& line, std::string& locked);
+
+    // IRCv3 for everyone: capabilities for guests, room history, typing.
+    struct HistoryLine { LONGLONG time; std::string line; };
+    struct HistoryBatch { std::string room; std::vector<HistoryLine> lines; };
+    std::set<std::string> m_guestCaps, m_guestCapsOn;
+    bool m_guestCapPending = false;
+    bool m_replayingHistory = false;
+    std::map<std::string, HistoryBatch> m_historyBatches;
+    std::set<std::string> m_historyWanted;   // rooms whose join summary waits for history
+    // History that came before the room's encryption policy was read, and
+    // when to show it anyway.
+    std::vector<std::pair<ULONGLONG, HistoryBatch>> m_heldHistory;
+    void ReleaseHistory();
+    bool HasCap(const char* name) const;
+    bool HandleModernTraffic(const ircv3::Message& message, bool usesAccount);
+    void ReplayHistory(HistoryBatch& batch);
+    void ResetModern();
+public:
+    // The first member list of a room we joined is complete.
+    void RoomJoined(const char* channel);
+    void ShowJoinSummary(const char* channel);
+protected:
     void OnTransportReady() override;
     void ReceivePlain(const unsigned char* bytes, size_t length) override;
 };
 
+
+// When the line being handled was sent (ms since 1970 UTC, 0: now) and
+// whether it comes from the room history.
+LONGLONG CurrentLineTime();
+void EndCurrentLine();
+bool CurrentLineHistory();
 
 extern PRIRCCMD	g_rgIrcCmd[];
 extern void		ParseIt(const char *szMessage, PIRCPARSE pParse, BOOL bDoubleQuotes = FALSE);

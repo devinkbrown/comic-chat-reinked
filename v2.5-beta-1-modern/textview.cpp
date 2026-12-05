@@ -17,6 +17,9 @@
 #include "memblst.h"
 #include "format.h"
 #include "protsupp.h"
+
+LONGLONG CurrentLineTime();
+bool CurrentLineHistory();
 const char *GetMyScreenName();
 
 #define IDC_RICHEDIT	501
@@ -230,6 +233,7 @@ int CTextView::OnCreate(LPCREATESTRUCT lpCreateStruct)
 	VERIFY(m_textCore.bSetTextViewBufferMaxSize(256000)); // FMs want a large limit
 	InitializeTextCore(&m_textCore, FALSE, TRUE);
 	m_transcript.Attach(m_pRichEdit->m_hWnd, 256000);
+	m_transcript.SetMemberTest(&IsRoomMember, this);
 	ApplyTranscriptFont();
 
 	return 0;
@@ -298,6 +302,18 @@ const char *TranscriptName(CUserInfo *pui, const char *szNick)
 
 } // namespace
 
+// Whether a word in a message names someone in this room.
+bool CTextView::IsRoomMember(void *context, const char *szName)
+{
+	CTextView *view = static_cast<CTextView *>(context);
+	CChatDoc *doc = view ? view->GetDocument() : NULL;
+	return doc && LookupPui(szName, doc) != NULL;
+}
+
+namespace {
+
+} // namespace
+
 void CTextView::ApplyTranscriptFont()
 {
 	m_transcript.SetBaseFont(theApp.m_bCfInitialized ? &theApp.m_cfArray[2] : NULL);
@@ -339,13 +355,15 @@ void CTextView::TextLine(CUserInfo *puiSender, const char *szSenderNickname, con
 		line.nick = TranscriptName(puiSender, szSenderNickname);
 	if (puiSender)
 		line.rank = puiSender->RankSymbol();
-	line.self = puiSender ? puiSender->IsSelf() : (line.nick && szMe && !strcmp(line.nick, szMe));
+	line.self = (puiSender && puiSender->IsSelf()) || (line.nick && szMe && !_stricmp(line.nick, szMe));
 	line.me = szMe;
 	line.to = strTo.IsEmpty() ? NULL : (const char *) strTo;
 	line.text = szLine;
 	line.format = prgdwFormatting ? prgdwFormatting->GetData() : NULL;
 	line.formats = prgdwFormatting ? (int) prgdwFormatting->GetSize() : 0;
 	line.highlight = cHighlightType >= 0;
+	line.time = CurrentLineTime();
+	line.history = CurrentLineHistory();
 	m_transcript.Message(line);
 }
 
@@ -353,14 +371,16 @@ void CTextView::TextLine(CUserInfo *puiSender, const char *szSenderNickname, con
 void CTextView::DisplayPart(const char *szNick, char cHighlightType)
 {
 	CUserInfo *pui = LookupPui(szNick);
-	m_transcript.Event(CTranscript::EventKind::Part, TranscriptName(pui, szNick), pui ? pui->RankSymbol() : 0, NULL);
+	m_transcript.Event(CTranscript::EventKind::Part, TranscriptName(pui, szNick), pui ? pui->RankSymbol() : 0, NULL,
+					   NULL, 0, CurrentLineTime());
 }
 
 
 void CTextView::DisplayJoin(const char *szNick, char cHighlightType)
 {
 	CUserInfo *pui = LookupPui(szNick);
-	m_transcript.Event(CTranscript::EventKind::Join, TranscriptName(pui, szNick), pui ? pui->RankSymbol() : 0, NULL);
+	m_transcript.Event(CTranscript::EventKind::Join, TranscriptName(pui, szNick), pui ? pui->RankSymbol() : 0, NULL,
+					   NULL, 0, CurrentLineTime());
 }
 
 
