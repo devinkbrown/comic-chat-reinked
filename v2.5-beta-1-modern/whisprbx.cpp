@@ -764,17 +764,6 @@ BOOL CWhisperBox::PreTranslateMessage(MSG* pMsg)
 			return TRUE;
 		}
 	}
-	else if (pMsg->message == WM_SYSKEYDOWN)
-	{
-		if (pMsg->wParam >= '0' && pMsg->wParam <= '9')
-		{
-			if (m_currentIndex >= 0)
-			{
-				theApp.m_macros[pMsg->wParam - '0'].Invoke (NULL, NULL, FALSE, TRUE /*bInWhisperBox*/);
-			}
-			return TRUE;
-		}
-	}
 
 	return CDialog::PreTranslateMessage(pMsg);
 }

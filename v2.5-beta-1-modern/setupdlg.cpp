@@ -240,16 +240,6 @@ BOOL GetValue(const char *szBuff, char *value, UINT uBuffSize) {
 	return TRUE;
 }
 
-int CMacro::Serialize(char *szBuff, int iBuffLen) {
-	int iNameLen = strlen(m_strName);
-	int iValLen = strlen(m_strValue);
-	int iTotalLen = iNameLen + iValLen + 3;
-	if (iBuffLen < iTotalLen) return 0;
-	strcpy(szBuff, m_strName);
-	strcpy(szBuff + iNameLen + 1, m_strValue);
-	szBuff[iTotalLen - 1] = '\0';
-	return iTotalLen;
-}
 
 void CMacro::UnSerialize(const char *szBuff) {
 	m_bDefined = TRUE;
@@ -258,30 +248,9 @@ void CMacro::UnSerialize(const char *szBuff) {
 	if (szBreakPtr) m_strValue = szBreakPtr + 1;
 }
 
-void SaveMacros() {
-	HKEY hKey = NULL;
-	char szBuff[(MAX_FORMATTINGPERBYTE+1)*MAX_INPUTLEN];
-	CString strMacroKey(szRootRegKeyName), strRegName;
 
-	strMacroKey += "\\Macros";
-	if (RegCreateKeyEx (HKEY_CURRENT_USER, strMacroKey, 
-						0, "Macro Data", REG_OPTION_NON_VOLATILE,
-						KEY_ALL_ACCESS,	NULL, &hKey, NULL) == ERROR_SUCCESS) {
-		for (int i = 0; i < NMACROS; i++) {
-			strRegName.Format("%d", i);
-			if (!theApp.m_macros[i].m_bDefined) RegDeleteValue(hKey, strRegName);
-			else {
-				int size = theApp.m_macros[i].Serialize(szBuff, sizeof(szBuff));
-				if (size >= 0)
-				   RegSetValueEx (hKey, strRegName, 0, REG_MULTI_SZ,
-								  (const unsigned char *)(LPCTSTR)szBuff,
-								  size);
-			}
-		}
-	}
-	RegCloseKey (hKey);
-}
-
+// Macros (Alt+0 to Alt+9) are no longer a feature: they are read once so
+// scripting can turn them into macros.mrc, and so rules can still name them.
 void LoadMacros() {
 	HKEY hKey = NULL;
 	char szBuff[(MAX_FORMATTINGPERBYTE+1)*MAX_INPUTLEN];
@@ -867,8 +836,6 @@ BOOL CChatApp::SaveToReg(BOOL bShort)
 						sizeof(m_rectNotifs));
 	}
 	RegCloseKey (hKey);
-
-	SaveMacros();
 
 	m_dynaRules.bSaveRulesToReg();
 	m_dynaNotifs.bSaveNotifsToReg();

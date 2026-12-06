@@ -642,10 +642,7 @@ void CMainFrame::OnMenuSelect(UINT nItemID, UINT nFlags, HMENU hSysMenu)
 {
 	if (m_bCustomFrame)
 		m_titleBar.NoteMenuSelect(nFlags, hSysMenu);
-	if (ID_MACRO_A1 <= nItemID && ID_MACRO_A9 >= nItemID)
-		SetMessageText(ID_MACRO_A0);
-	else
-		CMDIFrameWnd::OnMenuSelect(nItemID, nFlags, hSysMenu);
+	CMDIFrameWnd::OnMenuSelect(nItemID, nFlags, hSysMenu);
 }
 
 

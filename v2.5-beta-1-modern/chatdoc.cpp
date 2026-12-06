@@ -140,8 +140,6 @@ BEGIN_MESSAGE_MAP(CChatDoc, CDocObjectServerDoc)
 	ON_COMMAND(ID_VIEW_TEXT, OnViewText)
 	ON_COMMAND(ID_VIEW_ICON, OnViewIcon)
 	ON_UPDATE_COMMAND_UI(ID_VIEW_ICON, OnUpdateViewIcon)
-	ON_COMMAND_RANGE(ID_MACRO_A0, ID_MACRO_A9, OnMacro)
-	ON_UPDATE_COMMAND_UI_RANGE(ID_MACRO_A0, ID_MACRO_A9, OnUpdateMacro)
 	ON_COMMAND(ID_VIEW_LIST, OnViewList)
 	ON_UPDATE_COMMAND_UI(ID_VIEW_LIST, OnUpdateViewList)
 	ON_UPDATE_COMMAND_UI(ID_GET_VERSION, OnUpdateGetidentity)
@@ -1194,51 +1192,6 @@ void CChatDoc::OnViewIcon()
 	theApp.m_bIconMembers = m_bIconMembers = TRUE;
 }
 
-void CChatDoc::OnMacro(UINT nID)
-{
-	int mNum = nID - ID_MACRO_A0;
-
-	if (mNum < 0 || mNum >= NMACROS)
-		return;
-
-	theApp.m_macros[mNum].Invoke();
-	TRACE("Got macro: %d\n", nID);
-}
-
-
-void CChatDoc::OnUpdateMacro(CCmdUI *pCmdUI)
-{
-	INT			iStatus = GetConnectionStatus();
-	INT			iNum = pCmdUI->m_nID - ID_MACRO_A0;
-	BOOL		bEnable, bDisconnected;
-	CString		strContents;
-
-	ASSERT(iNum >= 0 && iNum < NMACROS);
-	
-	strContents = theApp.m_macros[iNum].m_strValue;
-	
-	bEnable = ExpandVariables(strContents, this);
-	
-	bDisconnected = (iStatus == CX_DISCONNECTED || iStatus == CX_CONNECTING);
-
-	if (m_bStatusView)
-	{
-		if (bDisconnected)
-			bEnable = FALSE;
-		else
-		{
-			bEnable &= m_view->IsWindowVisible();
-			bEnable &= strContents[0] == '/';
-		}
-	}
-	else
-	{
-		if (bDisconnected && strContents[0] == '/')
-			bEnable = FALSE;
-	}
-
-	pCmdUI->Enable(bEnable);
-}
 
 
 void CChatDoc::OnUpdateViewIcon(CCmdUI* pCmdUI) 
@@ -1356,87 +1309,6 @@ void CChatDoc::UpdateAdminMenu()
 }
 
 
-/* REGISB 05/05/98 Macros menu alwasy visible because of Define macro sub menu
-void CChatDoc::InsertMacroMenu() {
-	// first get the main menu
-	CWnd* pWnd = AfxGetMainWnd();
-	CMenu* pSub = GetMenu(VIEWMENUPOS);
-	if (!pSub) return;
-
-	// create a menu object representing the menu to insert
-	theApp.m_pmenuMacro = new CMenu;
-	theApp.m_pmenuMacro->CreatePopupMenu();
-
-	//and insert
-	int nItems = pSub->GetMenuItemCount();				      // insert at bottom - 2 because of Automations & Options
-	CString label;
-	label.LoadString(IDS_MACROMENU_LABEL);
-	BOOL bResult = pSub->InsertMenu(nItems-2,MF_BYPOSITION | MF_POPUP,(UINT)theApp.m_pmenuMacro->m_hMenu, label);
-	
-	// make sure to redraw the menubar
-	RedrawFrameMenu();
-}
-*/
-
-/*
-void CChatDoc::EnableMacroMenus(BOOL bEnableMacros)
-{
-	INT		nItems, nTmp;
-	UINT	nEnable = bEnableMacros ? MF_ENABLED : MF_GRAYED;
-	CMenu*	pMenuView = GetMenu(VIEWMENUPOS);
-	CMenu*	pMenuMacros;
-
-	if (!pMenuView)
-		return;
-
-	// get macros sub menu (- 3 because of Automation & Options)
-	pMenuMacros = pMenuView->GetSubMenu(pMenuView->GetMenuItemCount() - 3);
-
-	if (!pMenuMacros)
-		return;
-
-	nItems = pMenuMacros->GetMenuItemCount();	
-	if (nItems <= 2)
-		return;	// no defined macros
-
-	for (nTmp = 2; nTmp < nItems; nTmp++)
-		VERIFY(pMenuMacros->EnableMenuItem(nTmp, MF_BYPOSITION | nEnable) != -1);
-}
-*/
-
-
-void CChatDoc::UpdateMacroMenu()
-{
-	BOOL	bMacroPresent = FALSE;
-	INT		nItems, nTmp;
-	CMenu	*pMenuMacros, *pMenuView = GetMenu(VIEWMENUPOS);
-
-	if (!pMenuView)
-		return;
-
-	// get macros sub menu (- 3 because of Automation & Options)
-	pMenuMacros = pMenuView->GetSubMenu(pMenuView->GetMenuItemCount() - 3);
-
-	if (!pMenuMacros)
-		return;
-
-	nItems = pMenuMacros->GetMenuItemCount();	
-	
-	// 1 for Define Macro
-	while (pMenuMacros->RemoveMenu(1, MF_BYPOSITION));
-
-	for (nTmp = 0; nTmp < NMACROS; nTmp++)
-		if (theApp.m_macros[nTmp].m_bDefined)
-		{
-			CString strMacroName;
-			strMacroName.Format("%s\tAlt+%d", theApp.m_macros[nTmp].m_strName, nTmp);
-			VERIFY(pMenuMacros->AppendMenu(MF_STRING, ID_MACRO_A0+nTmp, strMacroName));
-			bMacroPresent = TRUE;
-		}
-
-	if (bMacroPresent)
-		VERIFY(pMenuMacros->InsertMenu(1, MF_SEPARATOR | MF_BYPOSITION));
-}
 
 
 //BOOL CChatDoc::bEnableMenu(UINT uMain, UINT uSub, BOOL bEnable)
@@ -2149,8 +2021,6 @@ void CChatDoc::OnCloseDocument()
 	if (!(pSub = pMenu->GetSubMenu(2)))						// REGISB: 2 for View top menu
 		return;
 	pSub->EnableMenuItem(9, MF_BYPOSITION | MF_GRAYED);		// REGISB: 9 for Member List sub menu
-
-	UpdateMacroMenu();
 }
 
 

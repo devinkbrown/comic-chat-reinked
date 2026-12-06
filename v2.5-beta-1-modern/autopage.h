@@ -38,19 +38,15 @@ public:
 	~CAutomationPage() {};
 
 	int		m_iGreetingType;
-	CMacro	m_macros[NMACROS];
 	BOOL	m_bOKing;
 	BOOL	m_bSetActiveNeverCalled;
 
 // Dialog Data
 	//{{AFX_DATA(CAutomationPage)
 	enum { IDD = IDD_AUTOMATION_PAGE };
-	CRtfCtrl		m_rtfMacro;
 	CRtfCtrl		m_rtfGreetingMesg;
-	CEdit			m_macroNameCtl;
 	CEdit			m_mesgCntCtl;
 	CEdit			m_intervalCtl;
-	CComboBox		m_keyCtl;
 	CSpinButtonCtrl	m_spinMesgCnt;
 	CSpinButtonCtrl	m_spinInterval;
 	BOOL			m_bAutoIgnore;
@@ -75,7 +71,6 @@ public:
 // Implementation
 protected:
 	void				OnFilterGreetingMesg(NMHDR *pNotifyStruct, LRESULT *plResult);
-	void				OnFilterMacro(NMHDR *pNotifyStruct, LRESULT *plResult);
 	static const  DWORD m_nHelpIDs[];
 	virtual const DWORD *GetHelpIDs() {return m_nHelpIDs;}
 
@@ -87,9 +82,8 @@ protected:
 	afx_msg void OnNogreeting();
 	afx_msg void OnSaygreeting();
 	afx_msg void OnWhispergreeting();
-	afx_msg void OnAddMacro();
-	afx_msg void OnDeleteMacro();
-	afx_msg void OnSelchangeKey();
+	afx_msg void OnScripts();
+	afx_msg void OnFlood();
 	afx_msg void OnChangeGreetingMesg();
 	//}}AFX_MSG
 	DECLARE_MESSAGE_MAP()

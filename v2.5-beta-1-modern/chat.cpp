@@ -146,7 +146,6 @@ BEGIN_MESSAGE_MAP(CChatApp, CWinApp)
 	ON_UPDATE_COMMAND_UI(ID_ROOM_CREATEROOM, OnUpdateNewroom)
 	ON_COMMAND(ID_CHATROOM_LIST, OnChatroomList)
 	ON_UPDATE_COMMAND_UI(ID_CHATROOM_LIST, OnUpdateCanSearch)
-	ON_COMMAND(ID_DEFINE_MACRO, OnDefineMacro)
 	//}}AFX_MSG_MAP
 	// Standard file based document commands
 	ON_COMMAND(ID_HELP, OnHelpTopics)
@@ -2493,10 +2492,6 @@ CFrameWnd *CChatApp::CreateStatusWnd(CMultiDocTemplate *pDocTemplate) {
 	return pFrame;
 }
 
-void CChatApp::OnDefineMacro() 
-{
-	OnViewAutomations();
-}
 
 // Maximum reasonable limit for size of files to be downloaded
 #define WEBREQ_MAXFILESIZE (2 * 1024 * 1024)

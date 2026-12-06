@@ -686,20 +686,6 @@ LRESULT CChatView::OnLoginDlg(WPARAM wParam, LPARAM lParam)
 	}
 #endif
 
-	/* REGISB 05/05/98 Macros menu always visible and no more created on the fly
-	// Insert the macro menu -- really shouldn't be here, but necessary to do
-	// this somewhat after InitMyDocument, or there is no effect
-	if (!theApp.m_pmenuMacro)
-	{
-		GetDocument()->InsertMacroMenu();   // Insert and fill the macro menu
-		GetDocument()->UpdateMacroMenu();
-	}
-	*/
-	// The connection dialog pumps messages. Closing the frame can destroy
-	// this view and its document before ChatInitialize returns.
-	if (CWnd::FromHandlePermanent(viewWindow) == this)
-		GetDocument()->UpdateMacroMenu();
-
 	return 0;
 }
 

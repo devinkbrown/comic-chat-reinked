@@ -204,8 +204,6 @@
 // Main Menu item positions - 0 based
 #define VIEWMENUPOS				2
 #define MEMBERMENUPOS			5
-#define MACROSUBMENUTEXT		6
-#define MACROSUBMENUCOMIC		7
 
 // Focus window/component types
 #define CHATFOCUS_COMICVIEW		1		// Main comics output pane

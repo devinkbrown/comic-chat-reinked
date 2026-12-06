@@ -35,8 +35,6 @@ public:
     CMacro () { m_bDefined = FALSE; }
 
 	void	UnSerialize(const char *szBuff);
-	int		Serialize(char *szBuff, int iBuffLen);
-	void	Invoke(const char *szEncodedChannelName = NULL, CUserInfo *pui = NULL, BOOL bInvokedByRule = FALSE, BOOL bInWhisperBox = FALSE);
 };
 
 class CHiddenInThreadWnd : public CWnd
@@ -227,7 +225,6 @@ public:
 	afx_msg void OnViewLoginNotifs();
 	afx_msg void OnUpdateViewStatuswindow(CCmdUI* pCmdUI);
 	afx_msg void OnUpdateViewLoginNotifs(CCmdUI* pCmdUI);
-	afx_msg void OnDefineMacro();
 	afx_msg void OnConnectError();
 	afx_msg void OnConnectConnected();
 	afx_msg void OnToolBarDropDown(NMHDR* pnmhdr, LRESULT *plr);

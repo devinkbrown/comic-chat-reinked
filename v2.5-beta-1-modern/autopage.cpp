@@ -50,9 +50,6 @@ CAutomationPage::CAutomationPage() : CCSPropertyPage(CAutomationPage::IDD)
 	m_iGreetingType = theApp.m_iGreetingType;
 	free(szControlFull);
 
-	m_rtfMacro.m_crTextColor = ui::SysColor(COLOR_WINDOWTEXT);
-	m_rtfMacro.DefineDefaultCharFormat();
-
 	m_bAutoIgnore = ISTRUE(theApp.m_uFloodFlags & FLOOD_IGNORE);
 
 	m_strMesgCnt.Format("%d", m_uMesgCnt = theApp.m_uFloodCount);
@@ -65,9 +62,6 @@ void CAutomationPage::DoDataExchange(CDataExchange* pDX)
 {
 	CCSPropertyPage::DoDataExchange(pDX);
 	//{{AFX_DATA_MAP(CAutomationPage)
-	DDX_Control(pDX, IDC_MACRORICHEDIT, m_rtfMacro);
-	DDX_Control(pDX, IDC_MACRONAME, m_macroNameCtl);
-	DDX_Control(pDX, IDC_KEY, m_keyCtl);
 	DDX_Control(pDX, IDC_GREETINGMESG, m_rtfGreetingMesg);
 	DDX_Control(pDX, IDC_MESGCOUNTSPIN, m_spinMesgCnt);
 	DDX_Control(pDX, IDC_INTERVALSPIN, m_spinInterval);
@@ -86,93 +80,22 @@ BEGIN_MESSAGE_MAP(CAutomationPage, CCSPropertyPage)
 	//{{AFX_MSG_MAP(CAutomationPage)
 	ON_CONTROL(EN_CHANGE, IDC_GREETINGMESG, OnChangeGreetingMesg)
 	ON_NOTIFY(EN_MSGFILTER, IDC_GREETINGMESG, OnFilterGreetingMesg)
-	ON_NOTIFY(EN_MSGFILTER, IDC_MACRORICHEDIT, OnFilterMacro)
 	ON_EN_CHANGE(IDC_MESGCOUNT, OnMesgCountChg)
 	ON_EN_CHANGE(IDC_INTERVAL, OnIntervalChg)
 	ON_BN_CLICKED(IDC_AUTOIGNORE, OnAutoIgnore)
 	ON_BN_CLICKED(IDC_NOGREETING, OnNogreeting)
 	ON_BN_CLICKED(IDC_SAYGREETING, OnSaygreeting)
 	ON_BN_CLICKED(IDC_WHISPERGREETING, OnWhispergreeting)
-	ON_BN_CLICKED(IDC_ADD_MACRO, OnAddMacro)
-	ON_BN_CLICKED(IDC_DELETE_MACRO, OnDeleteMacro)
-	ON_CBN_SELCHANGE(IDC_KEY, OnSelchangeKey)
+	ON_BN_CLICKED(IDC_AUTO_SCRIPTS, OnScripts)
+	ON_BN_CLICKED(IDC_AUTO_FLOOD, OnFlood)
 	//}}AFX_MSG_MAP
 END_MESSAGE_MAP()
 
 /////////////////////////////////////////////////////////////////////////////
 // CAutomationPage message handlers
 
-void CMacro::Invoke(
-const char *szEncodedChannelName /*= NULL*/, 
-CUserInfo *pui /*= NULL*/, 
-BOOL bInvokedByRule /*= FALSE*/,
-BOOL bInWhisperBox /*= FALSE*/)
-{
-	if (m_bDefined)
-	{
-		CDWordArray	rgdwFormatting, *prgdwFormatting;
-		extern CChatDoc *LookupDoc(const char *);
-
-		CString		strControlFull = m_strValue;
-		CChatDoc*	doc = szEncodedChannelName ? LookupDoc(szEncodedChannelName) : NULL;
-
-		if (!ExpandVariables(strControlFull, doc, pui, bInvokedByRule))
-			return;
-
-		char*	szControlFull = strdup((LPCTSTR) strControlFull);
-		char*	szControlLess = SzControlLess(szControlFull, &rgdwFormatting);
-		char*	szEnd;
-
-		if (bInvokedByRule)
-			g_rgpuiWhisperees.RemoveAll();
-
-		while (szEnd = strchr(szControlLess, g_chLF))
-		{
-			*szEnd = g_chEOS;
-			if (szEnd > szControlLess && *(szEnd-1) == g_chCR)
-				*(szEnd-1) = g_chEOS;
-			if (*szControlLess)
-			{
-				CString strMessage(szControlLess);
-				ChatPreSendText (strMessage);
-				prgdwFormatting = PullFormattingOffsets(&rgdwFormatting, (SHORT) (szControlLess - szControlFull));
-				prgdwFormatting = CutFormattingArray(prgdwFormatting, strlen(szControlLess));
-				if (bInWhisperBox)
-					bWhisperInBox("", strMessage, prgdwFormatting, BM_WHISPER);
-				else
-					bChatSendText(strMessage, BM_SAY, TRUE, prgdwFormatting, szEncodedChannelName, bInvokedByRule /*bWhispereesFilled*/);
-				FreeAndNullFormatting(&prgdwFormatting);
-			}
-			szControlLess = szEnd+1;
-		}
-		if (*szControlLess)
-		{
-			CString strMessage(szControlLess);
-			ChatPreSendText (strMessage);
-			prgdwFormatting = PullFormattingOffsets(&rgdwFormatting, (SHORT) (szControlLess - szControlFull));
-			prgdwFormatting = CutFormattingArray(prgdwFormatting, strlen(szControlLess));
-			if (bInWhisperBox)
-				bWhisperInBox("", strMessage, prgdwFormatting, BM_WHISPER);
-			else
-				bChatSendText(strMessage, BM_SAY, TRUE, prgdwFormatting, szEncodedChannelName, bInvokedByRule /*bWhispereesFilled*/);
-			FreeAndNullFormatting(&prgdwFormatting);
-		}
-
-		free(szControlFull);
-		rgdwFormatting.RemoveAll();
-	}
-}
 
 
-void CopyMacros(CMacro src[], CMacro dest[])
-{
-	for (int i = 0; i < NMACROS; i++)
-	{
-		dest[i].m_strValue = src[i].m_strValue;
-		dest[i].m_strName  = src[i].m_strName;
-		dest[i].m_bDefined = src[i].m_bDefined;
-	}
-}
 
 
 void CAutomationPage::OnChangeGreetingMesg()
@@ -197,17 +120,6 @@ void CAutomationPage::OnFilterGreetingMesg(NMHDR *pNotifyStruct, LRESULT *plResu
 }
 
 
-void CAutomationPage::OnFilterMacro(NMHDR *pNotifyStruct, LRESULT *plResult)
-{
-	MSGFILTER*	pMSGFILTER = (MSGFILTER*) pNotifyStruct;
-
-	ASSERT(pNotifyStruct, "pNotifyStruct NULL in CAutomationPage::OnFilterMacro");
-
-	if((pNotifyStruct->code == EN_MSGFILTER) && (pMSGFILTER->msg == WM_RBUTTONDOWN))
-		m_rtfMacro.ShowFormattingPopUp(LOWORD(pMSGFILTER->lParam), HIWORD(pMSGFILTER->lParam));
-
-	*plResult = 0L;
-}
 
 
 BOOL CAutomationPage::OnSetActive() 
@@ -233,26 +145,9 @@ BOOL CAutomationPage::OnSetActive()
 		m_rtfGreetingMesg.EnableWindow(m_iGreetingType);
 		m_rtfGreetingMesg.LimitText(MAX_INPUTLEN);
 
-		m_macroNameCtl.SetFont(&theApp.m_fontGui);
-
 		// Need to add the EN_SELCHANGE & ENM_MOUSEEVENTS notifications to the dwEventMask of the rich text control
 		DWORD dwEventMask = (DWORD) m_rtfGreetingMesg.GetEventMask();
 		m_rtfGreetingMesg.SetEventMask(dwEventMask | ENM_CHANGE | ENM_MOUSEEVENTS);
-
-		m_rtfMacro.UseDefaultCharFormat();
-		m_rtfMacro.bSetTextColor(m_rtfMacro.m_crTextColor);
-		m_rtfMacro.LimitText(MAX_INPUTLEN);
-	
-		// Need to add the ENM_MOUSEEVENTS notification to the dwEventMask of the rich text control
-		dwEventMask = (DWORD) m_rtfMacro.GetEventMask();
-		m_rtfMacro.SetEventMask(dwEventMask | ENM_MOUSEEVENTS);
-
-		CopyMacros(theApp.m_macros, m_macros);
-
-		m_keyCtl.SetCurSel(0);		// display first entry by default
-		OnSelchangeKey();
-
-		((CEdit*) GetDlgItem(IDC_MACRONAME))->SetLimitText(20);
 
 		m_mesgCntCtl.EnableWindow(m_bAutoIgnore);
 		m_intervalCtl.EnableWindow(m_bAutoIgnore);
@@ -302,11 +197,6 @@ void CAutomationPage::OnOK()
 
 	theApp.m_iGreetingType = m_iGreetingType;
 
-	CopyMacros(m_macros, theApp.m_macros);
-
-	if (GetChatDoc())
-		GetChatDoc()->UpdateMacroMenu();
-
 	theApp.m_uFloodCount = m_uMesgCnt;
 	theApp.m_uFloodInterval = m_uInterval;
 
@@ -352,99 +242,33 @@ void CAutomationPage::OnWhispergreeting()
 }
 
 
-void CAutomationPage::OnAddMacro() 
+void CAutomationPage::OnScripts()
 {
-	CString strName, strTrimedName, strControlFull;
-
-	int iMacroNum = m_keyCtl.GetCurSel();
-
-	m_macroNameCtl.GetWindowText(strName);
-
-	if (m_rtfMacro.m_prgdwFormatting)
-	{
-		m_rtfMacro.m_prgdwFormatting->RemoveAll();
-		delete m_rtfMacro.m_prgdwFormatting;
-	}
-	m_rtfMacro.m_prgdwFormatting = PRGDWGetFormatting(&m_rtfMacro, m_rtfMacro.m_pFont, m_rtfMacro.m_crTextColor);
-
-	m_rtfMacro.GetWindowText(m_rtfMacro.m_strText); 
-
-	strControlFull = m_rtfMacro.m_strText;
-	if (m_rtfMacro.m_prgdwFormatting)
-	{
-		char* szCtrlFull = SzControlFull((LPCTSTR) m_rtfMacro.m_strText, m_rtfMacro.m_prgdwFormatting);
-		if (szCtrlFull)
-		{
-			strControlFull = CString(szCtrlFull);
-			delete [] szCtrlFull;
-		}
-	}
-
-	strTrimedName = strName;
-	strTrimedName.TrimLeft();
-
-	LPCTSTR szTmp = (LPCTSTR) strControlFull;
-
-	while (*szTmp && my_isspace(*szTmp))
-		szTmp++;
-
-	if (iMacroNum < 0 || strTrimedName.IsEmpty() || !*szTmp)
-	{
-		AfxMessageBox(IDS_EMPTYMACRO);
-		return;
-	}
-
-	m_macros[iMacroNum].m_strName  = strName;
-	m_macros[iMacroNum].m_strValue = strControlFull;
-	m_macros[iMacroNum].m_bDefined = TRUE;
-	GetDlgItem(IDC_DELETE_MACRO)->EnableWindow(TRUE);
-
-	SetModified(TRUE);
+	ShowScriptsDialog(this);
 }
 
 
-void CAutomationPage::OnDeleteMacro() 
+void CAutomationPage::OnFlood()
 {
-	int iMacroNum = m_keyCtl.GetCurSel();
-	if (iMacroNum < 0)
-		return;
-
-	m_macros[iMacroNum].m_strName = "";
-	m_macros[iMacroNum].m_strValue = "";
-	m_macros[iMacroNum].m_bDefined = FALSE;
-	m_macroNameCtl.SetWindowText("");
-	m_rtfMacro.SetWindowText("");	// update the char format to use to default??
-
-	SetModified(TRUE);
-}
-
-
-void CAutomationPage::OnSelchangeKey() 
-{
-	int iMacroNum = m_keyCtl.GetCurSel();
-	if (iMacroNum < 0)
-		return;
-
-	m_macroNameCtl.SetWindowText(m_macros[iMacroNum].m_strName);
-	
-	if (m_rtfMacro.m_prgdwFormatting)
-		m_rtfMacro.m_prgdwFormatting->RemoveAll();
+	// The dialog shares on/off and the line limit with this page: what this
+	// page shows goes in first, and the dialog's choice comes back.
+	UpdateData(TRUE);
+	theApp.m_uFloodCount = (UCHAR) m_uMesgCnt;
+	theApp.m_uFloodInterval = (UCHAR) m_uInterval;
+	if (m_bAutoIgnore)
+		theApp.m_uFloodFlags |= FLOOD_IGNORE;
 	else
-		m_rtfMacro.m_prgdwFormatting = new CDWordArray;
-
-	char*	szControlFull = strdup((LPCTSTR) m_macros[iMacroNum].m_strValue);
-	char*	szControlLess = SzControlLess(szControlFull, m_rtfMacro.m_prgdwFormatting);
-
-	m_rtfMacro.SetWindowText("");
-	m_rtfMacro.bSetTextColor(m_rtfMacro.m_crTextColor);	// Reset to default color
-
-	m_rtfMacro.m_strText = CString(szControlLess);
-	free(szControlFull);
-
-	if (!m_rtfMacro.m_strText.IsEmpty())
-		m_rtfMacro.bSetWindowFormattedText(m_rtfMacro.m_strText, m_rtfMacro.m_prgdwFormatting);
-
-	GetDlgItem(IDC_DELETE_MACRO)->EnableWindow(m_macros[iMacroNum].m_bDefined);
+		theApp.m_uFloodFlags &= ~FLOOD_IGNORE;
+	FloodSettingsChanged();
+	ShowFloodDialog(this);
+	m_bAutoIgnore = ISTRUE(theApp.m_uFloodFlags & FLOOD_IGNORE);
+	m_uMesgCnt = theApp.m_uFloodCount;
+	m_uInterval = theApp.m_uFloodInterval;
+	UpdateData(FALSE);
+	m_mesgCntCtl.EnableWindow(m_bAutoIgnore);
+	m_intervalCtl.EnableWindow(m_bAutoIgnore);
+	m_spinMesgCnt.EnableWindow(m_bAutoIgnore);
+	m_spinInterval.EnableWindow(m_bAutoIgnore);
 }
 
 
@@ -516,11 +340,6 @@ const DWORD CAutomationPage::m_nHelpIDs[] =
 	IDC_WHISPERGREETING,	IDH_AUTO_WHISPER,
 	IDC_SAYGREETING,		IDH_AUTO_SAY,
 	IDC_GREETINGMESG,		IDH_AUTO_TEXT,
-	IDC_KEY,				IDH_MACRO_KEY,
-	IDC_MACRONAME,			IDH_MACRO_NAME,
-	IDC_MACRORICHEDIT,		IDH_MACRO_TEXT,
-	IDC_ADD_MACRO,			IDH_MACRO_ADD,
-	IDC_DELETE_MACRO,		IDH_MACRO_DELETE,
 	IDC_AUTOIGNORE,			IDH_OPTIONS_AUTOMATION_FLOODERS,
 	IDC_MESGCOUNT,			IDH_OPTIONS_AUTOMATION_MSGCOUNT,
 	IDC_INTERVAL,			IDH_OPTIONS_AUTOMATION_INTERVAL,

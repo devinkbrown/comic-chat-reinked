@@ -15,6 +15,8 @@ void ScriptsLineDone();
 BOOL ScriptsInput(const CString& text);
 void ScriptsTick();
 void ScriptsDisconnected();
+// A rule's "execute macro": runs the alias the macro became, with nick as $1.
+void ScriptsRunMacro(const CString& name, const char* nick);
 // The scripts dialog needs the manager itself.
 namespace comic_script { class Manager; }
 comic_script::Manager* Scripts();

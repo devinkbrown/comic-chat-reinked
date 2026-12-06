@@ -151,44 +151,6 @@ void CMemberList::RecalcLayout(BOOL bNotify)
 }
 
 
-void AddMacroMenu(CMenu &contextMenu)
-{
-	CString strLabel;
-	CMenu	*pMenuViewMacros, *pMenuView, *pMenuBody, *pMenuMacros;
-
-	if (!GetChatDoc())
-		return;
-
-	pMenuView = GetChatDoc()->GetMenu(VIEWMENUPOS);
-	if (!pMenuView)
-		return;
-
-	// get macros sub menu (- 3 because of Automation & Options)
-	pMenuViewMacros = pMenuView->GetSubMenu(pMenuView->GetMenuItemCount() - 3);
-	if (!pMenuViewMacros)
-		return;
-
-	pMenuBody = contextMenu.GetSubMenu(0);
-	if (!pMenuBody)
-		return;
-
-	pMenuMacros = pMenuBody->GetSubMenu((bCanViewUnrated() && GetChatDoc()->m_bComicView) ? MACROSUBMENUCOMIC : MACROSUBMENUTEXT); // NOTE: 7/6 is position of Macros submenu
-	if (!pMenuMacros)
-		return;
-
-	while (pMenuMacros->RemoveMenu(0, MF_BYPOSITION));
-
-	INT	nItems = pMenuViewMacros->GetMenuItemCount();
-	for (INT nTmp = 0; nTmp < nItems; nTmp++)
-	{
-		INT nID = pMenuViewMacros->GetMenuItemID(nTmp);
-		pMenuViewMacros->GetMenuString(nTmp, strLabel, MF_BYPOSITION);
-		INT nState = pMenuViewMacros->GetMenuState(nTmp, MF_GRAYED | MF_BYPOSITION);
-		INT nFlag = nID ? MF_STRING : MF_SEPARATOR;
-		pMenuMacros->AppendMenu(nFlag, nID, strLabel);
-		pMenuMacros->EnableMenuItem(nTmp, nState | MF_BYPOSITION);
-	}
-}
 
 
 void ShowMemberContext(int x, int y) {
@@ -211,7 +173,6 @@ void ShowMemberContext(int x, int y) {
 			menu.LoadMenu(IDR_IRC_MEMBER);
 	   #endif // CB32SUPPORT
 		GetChatDoc()->UpdateComicCharacterMenu (menu.GetSubMenu (0));
-		AddMacroMenu(menu);
 		menu.GetSubMenu(0)->TrackPopupMenu(TPM_LEFTALIGN | TPM_LEFTBUTTON | TPM_RIGHTBUTTON,
 										   x, y, AfxGetMainWnd()/*(CWnd *)cui.m_pvChatView*/);
 	}

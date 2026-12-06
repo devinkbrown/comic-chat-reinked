@@ -656,6 +656,8 @@
 #define IDC_SCRIPT_LANGUAGE             1750
 #define ID_VIEW_FLOOD                   42900
 #define ID_VIEW_SCRIPTS                 42901
+#define IDC_AUTO_SCRIPTS                1751
+#define IDC_AUTO_FLOOD                  1752
 #define IDC_SERVERLIST                  1356
 #define IDC_SERVER_ADD                  1357
 #define IDC_SERVER_EDIT                 1358

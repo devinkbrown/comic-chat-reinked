@@ -14,6 +14,7 @@
 #include "status.h"
 #include "notipage.h"
 #include "whisprbx.h"
+#include "mfcscript.h"
 #include "sounddlg.h"
 
 #ifdef _DEBUG
@@ -450,14 +451,11 @@ BOOL bInvite(const CString& strNickname, const CString& strChannel)
 }
 
 
+// A rule's "execute macro" runs the script alias of that name (saved macros
+// became aliases in macros.mrc), with the member the rule is about as $1.
 BOOL bExecuteMacro(const CString& strMacroName, const CString& strEncodedChannelName, CUserInfo* pUI)
 {
-	for (INT iMacroNum = 0; iMacroNum < NMACROS; iMacroNum++)
-		if (theApp.m_macros[iMacroNum].m_bDefined && 0 == strMacroName.Compare(theApp.m_macros[iMacroNum].m_strName))
-		{
-			theApp.m_macros[iMacroNum].Invoke(strEncodedChannelName.IsEmpty() ? NULL : (LPCTSTR) strEncodedChannelName, pUI, TRUE /*bInvokedByRule*/);
-			break;
-		}
+	ScriptsRunMacro(strMacroName, pUI ? pUI->GetScreenName() : NULL);
 	return TRUE;
 }
 

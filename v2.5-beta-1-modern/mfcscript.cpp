@@ -3,6 +3,8 @@
 #include "../portable-client/sysinfo.h"
 #include "../portable-client/floodguard.h"
 #include <algorithm>
+#include <cstdio>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -16,6 +18,8 @@
 #include "protsupp.h"
 #include "mfcscript.h"
 #include "../portable-client/version.h"
+
+extern char* SzControlLess(char* szInput, CDWordArray* prgdwFormatting);
 
 namespace {
 
@@ -116,15 +120,151 @@ std::string scriptsFolder() {
     return utf8(buffer) + "\\Comic Chat\\Scripts";
 }
 
+// ---------------------------------------------------------------- macros
+// Comic Chat 2.5 had ten macros (Alt+0 to Alt+9). They are gone: the first
+// time scripts start, the saved ones become aliases in macros.mrc.
+
+std::wstring wide(const std::string& text) {
+    const int size = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), int(text.size()), nullptr, 0);
+    std::wstring out(size_t(size > 0 ? size : 0), L'\0');
+    if (size > 0) MultiByteToWideChar(CP_UTF8, 0, text.c_str(), int(text.size()), &out[0], size);
+    return out;
+}
+
+// The alias each saved macro becomes: its name, lowercased, with anything
+// but letters, digits, _ and - dropped ("Say Hi!" -> say_hi).
+std::vector<std::string> macroAliases() {
+    std::vector<std::string> names(NMACROS);
+    for (int slot = 0; slot < NMACROS; ++slot) {
+        const CMacro& macro = theApp.m_macros[slot];
+        if (!macro.m_bDefined) continue;
+        std::string name;
+        for (const char c : std::string((LPCSTR)macro.m_strName)) {
+            const unsigned char u = static_cast<unsigned char>(c);
+            if (u < 0x80 && (isalnum(u) || c == '_' || c == '-')) name += char(tolower(u));
+            else if (!name.empty() && name.back() != '_') name += '_';
+        }
+        while (!name.empty() && name.back() == '_') name.pop_back();
+        if (name.empty() || isdigit(static_cast<unsigned char>(name[0]))) name = "macro" + std::to_string(slot) + (name.empty() ? "" : "_" + name);
+        for (int earlier = 0; earlier < slot; ++earlier)
+            if (names[size_t(earlier)] == name) name += "_" + std::to_string(slot);
+        names[size_t(slot)] = name;
+    }
+    return names;
+}
+
+// One macro line as a script command. Typed text is said; a line starting
+// with / is a command. %Nickname% (the member) becomes $1 and %Room% the
+// room; words that would mean something in a script are kept as text.
+std::string macroLine(std::string line) {
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+    size_t start = line.find_first_not_of(" \t");
+    if (start == std::string::npos) return {};
+    line.erase(0, start);
+    const bool command = line[0] == '/';
+    if (command) line.erase(0, line.find_first_not_of('/'));
+    std::string out;
+    size_t at = 0;
+    while (at < line.size()) {
+        const size_t space = line.find(' ', at);
+        std::string word = line.substr(at, space == std::string::npos ? std::string::npos : space - at);
+        at = space == std::string::npos ? line.size() : space + 1;
+        // A word becomes pieces joined with $+: plain text, and $1, $active
+        // or $chr(n) for the member, the room and characters scripts treat
+        // specially.
+        std::vector<std::string> pieces;
+        std::string plainText;
+        auto piece = [&](const std::string& p) {
+            if (!plainText.empty()) pieces.push_back(plainText);
+            plainText.clear();
+            pieces.push_back(p);
+        };
+        for (size_t pos = 0; pos < word.size();) {
+            if (word.compare(pos, 10, "%Nickname%") == 0) { piece("$1"); pos += 10; continue; }
+            if (word.compare(pos, 6, "%Room%") == 0) { piece("$active"); pos += 6; continue; }
+            const char c = word[pos++];
+            if (c == '$' || c == '%' || c == '#' || c == '{' || c == '}' || c == '|')
+                piece("$chr(" + std::to_string(int(static_cast<unsigned char>(c))) + ")");
+            else
+                plainText += c;
+        }
+        if (!plainText.empty()) pieces.push_back(plainText);
+        std::string converted;
+        for (const auto& p : pieces) converted += (converted.empty() ? "" : " $+ ") + p;
+        if (!out.empty()) out += ' ';
+        out += converted;
+    }
+    if (out.empty()) return {};
+    return command ? out : "say " + out;
+}
+
+void convertMacros(const std::string& folder) {
+    DWORD done = 0, size = sizeof(done);
+    if (RegGetValueA(HKEY_CURRENT_USER, szRootRegKeyName, "MacrosConverted", RRF_RT_REG_DWORD, nullptr, &done, &size) == ERROR_SUCCESS && done)
+        return;
+    const std::vector<std::string> names = macroAliases();
+    std::string script =
+        "; Your Comic Chat macros, now script aliases. Type /name in a room to run one;\n"
+        "; Automation rules that ran a macro run its alias. $1 is the member it is for.\n"
+        "; Edit freely: this file is yours, and Comic Chat will not write it again.\n";
+    bool any = false;
+    for (int slot = 0; slot < NMACROS; ++slot) {
+        const CMacro& macro = theApp.m_macros[slot];
+        if (!macro.m_bDefined || names[size_t(slot)].empty()) continue;
+        std::vector<char> text((LPCSTR)macro.m_strValue, (LPCSTR)macro.m_strValue + macro.m_strValue.GetLength() + 1);
+        const char* plain = SzControlLess(text.data(), nullptr);
+        const std::string body = plain ? plain : "";
+        script += "\n; Alt+" + std::to_string(slot) + ": " + std::string((LPCSTR)macro.m_strName) + "\nalias " + names[size_t(slot)] + " {\n";
+        size_t from = 0;
+        while (from <= body.size()) {
+            const size_t end = body.find('\n', from);
+            const std::string line = macroLine(body.substr(from, end == std::string::npos ? std::string::npos : end - from));
+            if (!line.empty()) script += "  " + line + "\n";
+            if (end == std::string::npos) break;
+            from = end + 1;
+        }
+        script += "}\n";
+        any = true;
+    }
+    if (!any) return;
+    std::error_code error;
+    const std::filesystem::path where(wide(folder));
+    std::filesystem::create_directories(where, error);
+    const std::filesystem::path file = where / L"macros.mrc";
+    if (!std::filesystem::exists(file, error)) {
+        FILE* out = _wfopen(file.c_str(), L"wb");
+        if (!out) return;
+        const bool written = fwrite(script.data(), 1, script.size(), out) == script.size();
+        fclose(out);
+        if (!written) return;
+    }
+    done = 1;
+    RegSetKeyValueA(HKEY_CURRENT_USER, szRootRegKeyName, "MacrosConverted", REG_DWORD, &done, sizeof(done));
+}
+
 } // namespace
 
 comic_script::Manager* Scripts() { return manager.get(); }
+
+void ScriptsRunMacro(const CString& name, const char* nick) {
+    if (!manager) return;
+    const std::vector<std::string> names = macroAliases();
+    std::string alias;
+    for (int slot = 0; slot < NMACROS && alias.empty(); ++slot)
+        if (theApp.m_macros[slot].m_bDefined && theApp.m_macros[slot].m_strName == name) alias = names[size_t(slot)];
+    if (alias.empty()) alias = std::string((LPCSTR)name);
+    if (alias.empty() || alias.find_first_of(" \r\n") != std::string::npos) return;
+    try {
+        manager->alias(nick && *nick ? alias + " " + nick : alias);
+    } catch (...) {}
+}
 
 void ScriptsStart(CWnd* timerOwner) {
     if (manager) return;
     const std::string folder = scriptsFolder();
     if (folder.empty()) return;
     try {
+        convertMacros(folder);
         manager = std::make_unique<comic_script::Manager>(host, folder);
         manager->start();
     } catch (...) {

@@ -326,6 +326,32 @@ static void processFlow(const fs::path& folder, const std::string& language, con
     std::printf("scripting: %s script answered\n", language.c_str());
 }
 
+// The Windows client turns old macros into aliases like these (see
+// v2.5-beta-1-modern/mfcscript.cpp); they must say exactly what the macro said.
+static void convertedMacros(const fs::path& folder) {
+    FakeHost host;
+    {
+        std::ofstream out(folder / "macros.mrc", std::ios::binary);
+        out << "alias say_hi {\n"
+               "  say Hello $1 $+ , welcome to $active $+ !\n"
+               "  me waves\n"
+               "}\n"
+               "alias price {\n"
+               "  say It costs $chr(36) $+ 5 $chr(124) 100 $+ $chr(37) $chr(123) $+ really $+ $chr(125)\n"
+               "}\n";
+    }
+    Manager scripts(host, utf8(folder));
+    scripts.start();
+    CHECK(scripts.alias("say_hi Bolo"));
+    CHECK(host.saw("#room Hello Bolo, welcome to #room!"));
+    CHECK(host.saw("#room * waves"));
+    CHECK(scripts.alias("price"));
+    CHECK_EQ(host.last(), "#room It costs $5 | 100% {really}");
+    CHECK(!scripts.alias("nosuchmacro"));
+    scripts.stop();
+    fs::remove(folder / "macros.mrc");
+}
+
 int main() {
     std::mt19937_64 random{std::random_device{}()};
     const fs::path folder = fs::temp_directory_path() / ("comic-scripts-" + std::to_string(random()));
@@ -333,6 +359,7 @@ int main() {
     wildcards();
     mircFlow(folder);
     fs::remove(folder / "test.mrc");
+    convertedMacros(folder);
 #ifdef _WIN32
     processFlow(folder, "Python", "python", 30);
 #else

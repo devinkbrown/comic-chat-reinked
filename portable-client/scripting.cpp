@@ -767,6 +767,13 @@ struct Manager::Impl {
     }
 
     // -------------------------------------------------------------- input
+    bool alias(const std::string& line) {
+        const std::string name = lowered(line.substr(0, line.find(' ')));
+        if (name.empty() || !(engine.hasAlias(name) || hasProcessAlias(name))) return false;
+        engine.run(line, false);
+        return true;
+    }
+
     bool input(const std::string& text) {
         if (text.empty()) return false;
         Event e;
@@ -1046,6 +1053,8 @@ void Manager::disconnected() {
 }
 
 bool Manager::input(const std::string& text) { return impl_->started && impl_->input(text); }
+
+bool Manager::alias(const std::string& line) { return impl_->started && impl_->alias(line); }
 
 void Manager::tick() {
     if (impl_->started) impl_->tick();

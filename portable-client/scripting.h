@@ -106,6 +106,10 @@ public:
     // What the user typed and pressed Enter on. True when scripts handled it
     // and the client should do nothing more.
     bool input(const std::string& text);
+    // Runs a script alias ("greet Bolo") without firing INPUT, for the
+    // client's own features (such as a rule that runs a macro). False when
+    // no script defines it.
+    bool alias(const std::string& line);
     // Call every 50-100 ms: timers, script output and process state.
     void tick();
     // /script [list|load|unload|reload|new|edit]: true when handled.

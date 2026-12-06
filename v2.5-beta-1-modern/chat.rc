@@ -530,11 +530,6 @@ BEGIN
 		MENUITEM "Add to Notifi&cations...",	ID_ADDTONOTIFICATIONS
         MENUITEM "&Ignore",                     ID_MEMBER_IGNORE
         MENUITEM SEPARATOR
-        POPUP "M&acros"
-        BEGIN
-            MENUITEM "X",                           IDD_BAN
-        END
-        MENUITEM SEPARATOR
         MENUITEM "Send &E-mail",                ID_SEND_EMAIL
         MENUITEM "Send &File...",               ID_SEND_FILE
         MENUITEM "Visit H&ome Page",            ID_VISIT_HOMEPAGE
@@ -644,11 +639,6 @@ BEGIN
 		MENUITEM "Add to Notifi&cations...",	ID_ADDTONOTIFICATIONS
         MENUITEM "&Ignore",                     ID_MEMBER_IGNORE
         MENUITEM SEPARATOR
-        POPUP "M&acros"
-        BEGIN
-            MENUITEM "X",                           IDD_BAN
-        END
-        MENUITEM SEPARATOR
         MENUITEM "Send &E-mail",                ID_SEND_EMAIL
         MENUITEM "Send &File...",               ID_SEND_FILE
         MENUITEM "Visit H&ome Page",            ID_VISIT_HOMEPAGE
@@ -696,22 +686,11 @@ BEGIN
     "F",            ID_TEXT_FIND,           VIRTKEY, SHIFT, CONTROL, NOINVERT
     VK_F3,          ID_TEXT_FINDNEXT,       VIRTKEY, NOINVERT
     VK_F3,          ID_TEXT_FINDPREV,       VIRTKEY, SHIFT, NOINVERT
-    "0",            ID_MACRO_A0,            VIRTKEY, ALT, NOINVERT
-    "1",            ID_MACRO_A1,            VIRTKEY, ALT, NOINVERT
-    "2",            ID_MACRO_A2,            VIRTKEY, ALT, NOINVERT
-    "3",            ID_MACRO_A3,            VIRTKEY, ALT, NOINVERT
-    "4",            ID_MACRO_A4,            VIRTKEY, ALT, NOINVERT
-    "5",            ID_MACRO_A5,            VIRTKEY, ALT, NOINVERT
-    "6",            ID_MACRO_A6,            VIRTKEY, ALT, NOINVERT
-    "7",            ID_MACRO_A7,            VIRTKEY, ALT, NOINVERT
-    "8",            ID_MACRO_A8,            VIRTKEY, ALT, NOINVERT
-    "9",            ID_MACRO_A9,            VIRTKEY, ALT, NOINVERT
     "A",            ID_EDIT_SELECTALL,      VIRTKEY, CONTROL, NOINVERT
     "C",            ID_EDIT_COPY,           VIRTKEY, CONTROL, NOINVERT
     "H",            ID_PLAY_SOUND,          VIRTKEY, CONTROL, NOINVERT
     "J",            ID_SEND_ACTION,         VIRTKEY, CONTROL, NOINVERT
     "L",            ID_VIEW_AUTOMATIONS,    VIRTKEY, CONTROL, NOINVERT
-    "M",            ID_VIEW_MACROS,         VIRTKEY, CONTROL, NOINVERT
     "N",            ID_SESSION_CONNECT,     VIRTKEY, CONTROL, NOINVERT
     "O",            ID_FILE_OPEN,           VIRTKEY, CONTROL, NOINVERT
     "P",            ID_FILE_PRINT,          VIRTKEY, CONTROL, NOINVERT
@@ -734,22 +713,11 @@ BEGIN
     "F",            ID_TEXT_FIND,           VIRTKEY, SHIFT, CONTROL, NOINVERT
     VK_F3,          ID_TEXT_FINDNEXT,       VIRTKEY, NOINVERT
     VK_F3,          ID_TEXT_FINDPREV,       VIRTKEY, SHIFT, NOINVERT
-    "0",            ID_MACRO_A0,            VIRTKEY, ALT, NOINVERT
-    "1",            ID_MACRO_A1,            VIRTKEY, ALT, NOINVERT
-    "2",            ID_MACRO_A2,            VIRTKEY, ALT, NOINVERT
-    "3",            ID_MACRO_A3,            VIRTKEY, ALT, NOINVERT
-    "4",            ID_MACRO_A4,            VIRTKEY, ALT, NOINVERT
-    "5",            ID_MACRO_A5,            VIRTKEY, ALT, NOINVERT
-    "6",            ID_MACRO_A6,            VIRTKEY, ALT, NOINVERT
-    "7",            ID_MACRO_A7,            VIRTKEY, ALT, NOINVERT
-    "8",            ID_MACRO_A8,            VIRTKEY, ALT, NOINVERT
-    "9",            ID_MACRO_A9,            VIRTKEY, ALT, NOINVERT
     "A",            ID_EDIT_SELECTALL,      VIRTKEY, CONTROL, NOINVERT
     "H",            ID_PLAY_SOUND,          VIRTKEY, CONTROL, NOINVERT
     "C",            ID_EDIT_COPY,           VIRTKEY, CONTROL, NOINVERT
     "J",            ID_SEND_ACTION,         VIRTKEY, CONTROL, NOINVERT
     "L",            ID_VIEW_AUTOMATIONS,    VIRTKEY, CONTROL, NOINVERT
-    "M",            ID_VIEW_MACROS,         VIRTKEY, CONTROL, NOINVERT
     "Q",            ID_VIEW_OPTIONS,        VIRTKEY, CONTROL, NOINVERT
     "T",            ID_ACTIONS_THINK,       VIRTKEY, CONTROL, NOINVERT
     "V",            ID_EDIT_PASTE,          VIRTKEY, CONTROL, NOINVERT
@@ -1207,19 +1175,11 @@ BEGIN
     CONTROL         "Spin2",IDC_INTERVALSPIN,"msctls_updown32",
                     UDS_SETBUDDYINT | UDS_ALIGNRIGHT | UDS_AUTOBUDDY | 
                     UDS_ARROWKEYS,215,104,11,11
-    GROUPBOX        "Macros",IDC_GROUP2,7,125,238,86
-    LTEXT           "You may choose to send a message whenever you press a key combination.",
-                    IDC_STATIC,24,138,205,16
-    LTEXT           "&Key combination:",IDC_STATIC,14,160,57,8
-    COMBOBOX        IDC_KEY,73,159,40,71,CBS_DROPDOWNLIST | CBS_SORT | 
-                    WS_VSCROLL | WS_TABSTOP
-    LTEXT           "Nam&e:",IDC_STATIC,121,160,22,8
-    EDITTEXT        IDC_MACRONAME,145,158,91,14,ES_AUTOHSCROLL
-    CONTROL         "",IDC_MACRORICHEDIT,"RICHEDIT",ES_MULTILINE | 
-                    ES_AUTOVSCROLL | WS_BORDER | WS_VSCROLL | WS_TABSTOP,15,
-                    177,163,28
-    PUSHBUTTON      "Add &Macro",IDC_ADD_MACRO,186,176,50,14
-    PUSHBUTTON      "&Delete Macro",IDC_DELETE_MACRO,186,192,50,14
+    GROUPBOX        "Scripts and flood protection",IDC_GROUP2,7,125,238,86
+    LTEXT           "Macros are now scripts. Saved macros became macros.mrc: type /name to run one, and rules that run a macro still work. Scripts can do much more, in mIRC script, Python, JavaScript, Java or Rust.",
+                    IDC_STATIC,15,138,222,42
+    PUSHBUTTON      "&Scripts...",IDC_AUTO_SCRIPTS,15,186,70,14
+    PUSHBUTTON      "&Flood Protection...",IDC_AUTO_FLOOD,91,186,80,14
 END
 
 IDD_RULESPAGE DIALOG DISCARDABLE  0, 0, 252, 218
@@ -2243,32 +2203,6 @@ IDR_PALETTE             DIB     DISCARDABLE     "res\\palette.dib"
 // Dialog Info
 //
 
-IDD_AUTOMATION_PAGE DLGINIT
-BEGIN
-    IDC_KEY, 0x403, 6, 0
-0x6c41, 0x2b74, 0x0030, 
-    IDC_KEY, 0x403, 6, 0
-0x6c41, 0x2b74, 0x0031, 
-    IDC_KEY, 0x403, 6, 0
-0x6c41, 0x2b74, 0x0032, 
-    IDC_KEY, 0x403, 6, 0
-0x6c41, 0x2b74, 0x0033, 
-    IDC_KEY, 0x403, 6, 0
-0x6c41, 0x2b74, 0x0034, 
-    IDC_KEY, 0x403, 6, 0
-0x6c41, 0x2b74, 0x0035, 
-    IDC_KEY, 0x403, 6, 0
-0x6c41, 0x2b74, 0x0036, 
-    IDC_KEY, 0x403, 6, 0
-0x6c41, 0x2b74, 0x0037, 
-    IDC_KEY, 0x403, 6, 0
-0x6c41, 0x2b74, 0x0038, 
-    IDC_KEY, 0x403, 6, 0
-0x6c41, 0x2b74, 0x0039, 
-    0
-END
-
-
 /////////////////////////////////////////////////////////////////////////////
 //
 // String Table
@@ -2400,7 +2334,6 @@ END
 
 STRINGTABLE DISCARDABLE 
 BEGIN
-    ID_DEFINE_MACRO         "Brings up the Automation dialog box to define or modify a macro.\nDefine Macro"
     ID_VIEW_LOGINNOTIFS     "Shows or hides the user logon notification dialog box.\nLogon Notifications"
     ID_WINDOW_TILE_AUTO     "Tiles windows automatically.\nAuto Tile"
     ID_TURN_OFF_SOUNDS      "Turns off any sounds currently playing.\nTurn off sounds"
@@ -2564,7 +2497,6 @@ BEGIN
     ID_USER_LIST            "Displays a list of users on your current server.\nUser List"
     ID_WHISPERBOX_MLIST     "Opens a whisper box for private messages.\nWhisper Box"
 	ID_ADDTONOTIFICATIONS	"Adds the selected member to your Logon Notifications list.\nAdd to Notifications"
-    ID_MACRO_A0             "Executes this macro.\nExecute Macro"
 END
 
 STRINGTABLE DISCARDABLE 
@@ -2689,7 +2621,10 @@ END
 
 STRINGTABLE DISCARDABLE 
 BEGIN
-    ID_VIEW_MACROS          "Shows a list of macros.\nMacros"
+    ID_VIEW_SCRIPTS         "Lists your scripts: mIRC scripts and Python, JavaScript, Java and Rust programs.
+Scripts"
+    ID_VIEW_FLOOD           "Sets what counts as a flood, pacing of what you send, and who is ignored.
+Flood Protection"
 END
 
 STRINGTABLE DISCARDABLE 
@@ -2774,7 +2709,6 @@ END
 
 STRINGTABLE DISCARDABLE 
 BEGIN
-    IDS_EMPTYMACRO          "You need to specify a key combination, a macro name, and a message before adding a macro."
     IDS_CCC_FILTER          "Microsoft Chat Conversation (*.ccc)|*.ccc||"
     IDS_CCR_FILTER          "Microsoft Chat Room (*.ccr)|*.ccr||"
     IDS_COMICS_BOLD_DFLT    "700"

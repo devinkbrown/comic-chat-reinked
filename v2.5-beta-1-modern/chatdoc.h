@@ -211,8 +211,6 @@ protected:
 	afx_msg void OnViewComics();
 	afx_msg void OnViewText();
 	afx_msg void OnViewIcon();
-	afx_msg void OnMacro(UINT);
-	afx_msg void OnUpdateMacro(CCmdUI* pCmdUI);
 	afx_msg void OnUpdateViewIcon(CCmdUI* pCmdUI);
 	afx_msg void OnViewList();
 	afx_msg void OnUpdateViewList(CCmdUI* pCmdUI);
@@ -224,7 +222,6 @@ protected:
 	void UpdateAdminMenu();
 	// void InsertMacroMenu();
 	// void EnableMacroMenus(BOOL bEnableMacros);
-	void UpdateMacroMenu();
 	void UpdateComicCharacterMenu(CMenu* pMenu = NULL);
 	void SetLegalPath(const char *base, BOOL bAddToMRU = TRUE);
 	virtual void SetTitle(LPCTSTR lpszTitle);
