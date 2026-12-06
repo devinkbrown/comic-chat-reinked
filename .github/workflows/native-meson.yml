@@ -68,7 +68,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: devinkbrown/onyx-server
-          ref: 9ce547ed1acb21ea820f71a07171020b3342fd81
+          ref: 6e84ce93d540d2d01c931d3cec6421bae9ad51fc
           path: native-onyx-fixture
           persist-credentials: false
       - name: Build the local Onyx test daemon
