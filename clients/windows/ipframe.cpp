@@ -3,6 +3,7 @@
 
 #include "stdafx.h"
 #include "chat.h"
+#include "helptopic.h"
 
 #include "userinfo.h"	// required by chatprot.h
 #include "chatprot.h"	// for tabbar (required by chatdoc)
@@ -150,11 +151,9 @@ void CInPlaceFrame::SetStatusString(CString& strStatus)
 		m_lpFrame->SetStatusText(T2COLE(LPCTSTR(strStatus)));
 }
 
-void OpenProjectPage(const char* path);
-
-void CInPlaceFrame::OnHelpTopics() 
+void CInPlaceFrame::OnHelpTopics()
 {
-	OpenProjectPage("#readme");
+	OpenHelpTopic("index");
 }
 
 BOOL CInPlaceFrame::OnQueryNewPalette() 

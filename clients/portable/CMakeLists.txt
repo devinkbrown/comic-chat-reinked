@@ -19,6 +19,21 @@ if(COMIC_CHAT_LTO)
     endif()
 endif()
 
+# Optimized builds put each function and global in its own section so the
+# linker drops and folds whatever nothing uses.
+set(comic_chat_optimized "$<NOT:$<CONFIG:Debug>>")
+if(MSVC)
+    add_compile_options("$<${comic_chat_optimized}:/Gy;/Gw;/Zc:inline>")
+    add_link_options("$<${comic_chat_optimized}:/OPT:REF;/OPT:ICF>")
+else()
+    add_compile_options("$<${comic_chat_optimized}:-ffunction-sections;-fdata-sections>")
+    if(APPLE)
+        add_link_options("$<${comic_chat_optimized}:LINKER:-dead_strip>")
+    else()
+        add_link_options("$<${comic_chat_optimized}:LINKER:--gc-sections>")
+    endif()
+endif()
+
 add_library(comic_chat_ircv3 ircv3.cpp)
 target_include_directories(comic_chat_ircv3 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 

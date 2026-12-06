@@ -12,7 +12,7 @@ interfaces.
 
 | Client | Platforms | What it is |
 |---|---|---|
-| `CChat.exe` | Windows x64, x86 | The original 2.5 MFC client, modernized. |
+| `CChat.exe` | Windows x64 | The original 2.5 MFC client, modernized. |
 | Comic Chat Qt | Windows, macOS, Linux, FreeBSD | Qt 6 client on the original engine. |
 | `Comic Chat.app` | macOS | Native AppKit app. **New.** |
 | `comic-chat-gtk` | Linux, FreeBSD | Native GTK 4 app. **New.** |
@@ -125,6 +125,13 @@ properties.
     colours and its buttons on a footer band, instead of the old Windows
     message box. Long messages scroll, and Ctrl+C copies the message, as it
     did before.
+  - **New help.** Help > Comic Chat Help (F1) opens a new guide to the
+    program, written for this version and kept beside `CChat.exe` in its
+    `Help` folder: getting connected, servers and sign-in, rooms, talking,
+    members, the comic and text views, characters, options, appearance,
+    automation, flood protection, scripts, Onyx, every command and keyboard
+    shortcut, and troubleshooting. It follows Windows' light or dark mode,
+    works offline, and F1 in a dialog opens the page about that dialog.
   - Tooltips with Windows 11's rounded corners.
   - When a whisper, or a message that names you, arrives while you are in
     another window, the taskbar button lights up and gets a dot in your
@@ -290,10 +297,13 @@ the two modernized companion files moved into `clients/windows/core`.
 - **Content Advisor**, entirely: the ratings option and its checks before
   listing rooms, entering one, receiving files or invitations, or fetching
   characters and backgrounds. MSRATING.DLL is gone from Windows.
-- **Microsoft on the Web** and the WinHelp help file: the Help menu opens
-  this project's guide, scripting guide, release notes and issue tracker on
-  GitHub instead, and F1 in a dialog opens the guide. The Windows client no
-  longer ships `cchat.hlp`.
+- **Microsoft on the Web** and the WinHelp help file: the Windows client no
+  longer ships `cchat.hlp`. Its new HTML help takes its place (see Look and
+  feel), and the Help menu's scripting guide, release notes and problem
+  reports go to this project on GitHub.
+- **The 32-bit (x86) build of `CChat.exe`.** The Windows client is 64-bit
+  only, so every copy has TLS, account sign-in and Onyx. The classic 1.0
+  client is still a 32-bit program.
 - The 1998 anti-piracy warning in the About boxes, which no longer applies to
   MIT-licensed code; the dedication takes its place.
 

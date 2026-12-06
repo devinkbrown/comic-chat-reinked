@@ -40,7 +40,7 @@ with ordinary text-only IRC clients.
 
 | Client | Platforms | Source | Notes |
 |---|---|---|---|
-| **Comic Chat: Reinked** (`CChat.exe`) | Windows x64 and x86 | [`clients/windows/`](clients/windows/) | The original 2.5 MFC client, modernized. The x64 build adds verified TLS 1.3, IRCv3, Onyx accounts, protected rooms and room calls. |
+| **Comic Chat: Reinked** (`CChat.exe`) | Windows x64 | [`clients/windows/`](clients/windows/) | The original 2.5 MFC client, modernized, with verified TLS 1.3, IRCv3, Onyx accounts, protected rooms, room calls and built-in help. |
 | **Comic Chat Qt** (`comic-chat-portable`) | Windows, macOS, Linux, FreeBSD | [`clients/portable/`](clients/portable/) | Qt 6 client with the original comic engine and art formats, Onyx accounts, protected rooms and voice and video calls. |
 | **Comic Chat.app** | macOS | [`clients/portable/native/macos/`](clients/portable/native/macos/) | Native AppKit app: sidebar, comic page, inspector with the people in the room, your character and the emotion wheel; Network.framework networking. |
 | **comic-chat-gtk** | Linux, FreeBSD | [`clients/portable/native/gtk/`](clients/portable/native/gtk/) | Native GTK 4 app with the original layout. |
@@ -55,7 +55,7 @@ pose code.
 
 The full list is in the [3.0 release notes](docs/RELEASE-NOTES.md). In short:
 
-- **Every platform.** Windows (x64 and x86), macOS (native AppKit and Qt), Linux and FreeBSD (GTK 4 and Qt).
+- **Every platform.** Windows (64-bit), macOS (native AppKit and Qt), Linux and FreeBSD (GTK 4 and Qt).
 - **Remastered art.** Colour remasters of the characters, backdrops, toolbar glyphs, emotion wheel and member-list heads, with the 1996 art still loadable.
 - **Secure by default.** TLS 1.3 through ArmorTLS, preferring the post-quantum hybrid X25519MLKEM768 key exchange and AES-256-GCM; certificate verification, pinning and client certificates; SCRAM sign-in with two-factor codes.
 - **Modern IRC.** IRCv3 capabilities, server-time, message tags, echo-message, replies, reactions, typing, edits and room history; one connection per server, titled *Network - Room*; current default servers.
@@ -156,8 +156,8 @@ can add your own. Mermaid Elizabeth keeps a list of
 ### Windows client (`clients/windows/`)
 
 Visual Studio 2022 with the Windows SDK and MFC (including its
-Spectre-mitigated libraries), Python 3, Meson 1.8+ and Ninja. The x64 build
-also needs a static x64 zlib and Zig 0.17.0 for ArmorTLS. From the repository
+Spectre-mitigated libraries), Python 3, Meson 1.8+, Ninja, a static x64 zlib
+and Zig 0.17.0 for ArmorTLS. `CChat.exe` is 64-bit only. From the repository
 root, in an x64 developer prompt:
 
 ```bat
@@ -166,11 +166,10 @@ meson compile -C build-mfc-x64
 meson test -C build-mfc-x64 --print-errorlogs
 ```
 
-For 32-bit Windows, use an x86 prompt and `meson setup build-mfc-x86 clients/windows --buildtype=release`.
-
-The original NMAKE makefile still works (`nmake /f chat.mak CFG="chat - Win32 Release"`
-from a `vcvars32` prompt). [`clients/windows/README.md`](clients/windows/README.md)
-covers both builds, the tests and the remaining limitations.
+The NMAKE makefile also builds it (`nmake /f chat.mak "CFG=chat - x64 Release" "ZLIB_LIB=..."`
+from a `vcvars64` prompt). Both builds generate the HTML help into a `Help`
+folder beside `CChat.exe`. [`clients/windows/README.md`](clients/windows/README.md)
+covers the builds, the tests and the remaining limitations.
 
 ### Qt, Mac and GTK clients (`clients/portable/`)
 
@@ -198,7 +197,7 @@ nmake /f chat.mak CFG="chat - Win32 Release"
 ### Continuous integration
 
 GitHub Actions build every client on every push: the Windows client with Meson
-for x86 and x64 (with and without the Onyx features), the Qt, GTK and Mac
+for x64 (with and without the Onyx features), the Qt, GTK and Mac
 clients on Linux, FreeBSD and macOS, and packaged Windows ZIPs that are
 smoke-tested from random folders. The Mac and GTK jobs run each app against a
 scripted IRC server and save screenshots. See

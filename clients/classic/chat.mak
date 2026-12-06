@@ -112,7 +112,7 @@ CLEAN :
 # ADD BASE CPP /nologo /MD /W3 /GX /O2 /D "WIN32" /D "NDEBUG" /D "_WINDOWS" /D "_AFXDLL" /D "_MBCS" /Yu"stdafx.h" /c
 # ADD CPP /nologo /MT /W3 /GX /O2 /D "WIN32" /D "NDEBUG" /D "_WINDOWS" /D "_MBCS" /Yu"stdafx.h" /c
 # SUBTRACT CPP /Fr
-CPP_PROJ=/nologo /MT /W3 /GX /O2 /D "WIN32" /D "NDEBUG" /D "_WINDOWS" /D\
+CPP_PROJ=/nologo /MT /W3 /EHsc /O2 /Gy /Gw /GL /Zc:inline /D "WIN32" /D "NDEBUG" /D "_WINDOWS" /D\
  "_MBCS" /Fp"$(INTDIR)/chat.pch" /Yu"stdafx.h" /Fo"$(INTDIR)/" /c 
 CPP_OBJS=.\Release/
 CPP_SBRS=.\.
@@ -131,7 +131,7 @@ BSC32_SBRS= \
 LINK32=link.exe
 # ADD BASE LINK32 /nologo /subsystem:windows /machine:I386
 # ADD LINK32 uuid.lib winmm.lib /nologo /subsystem:windows /machine:I386 /nodefaultlib:"libc"
-LINK32_FLAGS=uuid.lib winmm.lib /nologo /subsystem:windows /incremental:no /FORCE:MULTIPLE\
+LINK32_FLAGS=uuid.lib winmm.lib /nologo /subsystem:windows /incremental:no /FORCE:MULTIPLE /LTCG /OPT:REF /OPT:ICF\
  /LIBPATH:"$(VCTOOLSINSTALLDIR)ATLMFC\lib\spectre\x86"\
  /pdb:"$(OUTDIR)/chat.pdb" /machine:I386 /nodefaultlib:"libc"\
  /out:"$(OUTDIR)/chat.exe" 
@@ -271,7 +271,7 @@ CLEAN :
 
 # ADD BASE CPP /nologo /MDd /W3 /Gm /GX /Zi /Od /D "WIN32" /D "_DEBUG" /D "_WINDOWS" /D "_AFXDLL" /D "_MBCS" /Yu"stdafx.h" /c
 # ADD CPP /nologo /MTd /W3 /Gm /GX /Zi /Od /D "WIN32" /D "_DEBUG" /D "_WINDOWS" /D "_MBCS" /Yu"stdafx.h" /c
-CPP_PROJ=/nologo /MTd /W3 /Gm /GX /Zi /Od /D "WIN32" /D "_DEBUG" /D "_WINDOWS"\
+CPP_PROJ=/nologo /MTd /W3 /EHsc /Zi /Od /D "WIN32" /D "_DEBUG" /D "_WINDOWS"\
  /D "_MBCS" /Fp"$(INTDIR)/chat.pch" /Yu"stdafx.h" /Fo"$(INTDIR)/"\
  /Fd"$(INTDIR)/" /c 
 CPP_OBJS=.\Debug/
@@ -434,7 +434,7 @@ DEP_CPP_STDAF=\
 # ADD CPP /Yc"stdafx.h"
 
 BuildCmds= \
-	$(CPP) /nologo /MT /W3 /GX /O2 /D "WIN32" /D "NDEBUG" /D "_WINDOWS" /D "_MBCS"\
+	$(CPP) /nologo /MT /W3 /EHsc /O2 /Gy /Gw /GL /Zc:inline /D "WIN32" /D "NDEBUG" /D "_WINDOWS" /D "_MBCS"\
  /Fp"$(INTDIR)/chat.pch" /Yc"stdafx.h" /Fo"$(INTDIR)/" /c $(SOURCE) \
 	
 
@@ -449,7 +449,7 @@ BuildCmds= \
 # ADD CPP /Yc"stdafx.h"
 
 BuildCmds= \
-	$(CPP) /nologo /MTd /W3 /Gm /GX /Zi /Od /D "WIN32" /D "_DEBUG" /D "_WINDOWS"\
+	$(CPP) /nologo /MTd /W3 /EHsc /Zi /Od /D "WIN32" /D "_DEBUG" /D "_WINDOWS"\
  /D "_MBCS" /Fp"$(INTDIR)/chat.pch" /Yc"stdafx.h" /Fo"$(INTDIR)/"\
  /Fd"$(INTDIR)/" /c $(SOURCE) \
 	

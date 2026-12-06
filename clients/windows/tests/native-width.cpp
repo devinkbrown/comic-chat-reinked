@@ -84,9 +84,7 @@ bool optionalModule() {
     for (auto& caller : callers) caller.join();
     CloseHandle(start);
     for (int result : results) if (!result) return false;
-#ifdef _WIN64
     if (reinterpret_cast<UINT_PTR>(module) != 0x500000000ull) return false;
-#endif
     if (module != GetModuleHandle(path) || !FreeLibrary(module) || GetModuleHandle(path)) return false;
 
     // The production wrappers retain their reference and resolved entry for the life of the process.
@@ -115,7 +113,6 @@ public:
 };
 
 // Onyx member ranks from 005 PREFIX, and mode changes split to its MODES limit.
-#ifdef COMIC_CHAT_HAS_ARMORTLS
 extern "C" {
 void cc_vox_encode(const int16_t* pcm, uint8_t* out);
 void cc_vox_decode(const uint8_t* coded, int16_t* out);
@@ -181,9 +178,6 @@ bool onyxCall() {
     const size_t size = cc_vis_encode(picture.data(), video.data());
     return size && size % 3 == 0 && cc_vis_decode(video.data(), size, shown.data()) && shown == picture;
 }
-#else
-bool onyxCall() { return true; }     // calls are x64-only
-#endif
 
 bool serverSyntax() {
     CUserInfo classicOwner(".alice", nullptr), classicHost("@bob", nullptr);

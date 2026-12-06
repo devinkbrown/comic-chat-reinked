@@ -6,6 +6,20 @@ project(
   default_options: ['cpp_std=c++26'],
 )
 
+# Optimized builds put each function and global in its own section so the
+# linker drops and folds whatever nothing uses (pass -Db_lto=true for LTO).
+if get_option('optimization') not in ['0', 'g']
+  portable_cpp = meson.get_compiler('cpp')
+  if portable_cpp.get_argument_syntax() == 'msvc'
+    add_project_arguments('/Gy', '/Gw', '/Zc:inline', language: 'cpp')
+    add_project_link_arguments('/OPT:REF', '/OPT:ICF', language: 'cpp')
+  else
+    add_project_arguments(portable_cpp.get_supported_arguments('-ffunction-sections', '-fdata-sections'), language: 'cpp')
+    add_project_link_arguments(portable_cpp.get_supported_link_arguments(
+      host_machine.system() == 'darwin' ? '-Wl,-dead_strip' : '-Wl,--gc-sections'), language: 'cpp')
+  endif
+endif
+
 ircv3 = static_library(
   'comic_chat_ircv3',
   'ircv3.cpp',

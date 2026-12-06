@@ -125,15 +125,6 @@ void transportSettings() {
     unsigned char truncated[]{1};
     TestProfile damaged("example.test", truncated, sizeof(truncated));
     check(damaged.m_bUseTls, "truncated profile cannot enable plaintext login");
-    if (!CClassicIrcTransport::ArmorAvailable()) {
-        ScriptedSocket socket;
-        socket.connectForTest();
-        socket.ConfigureTransport("example.test", TRUE);
-        check(!socket.QueueLine("PASS fixture-only\r\n"), "secure profile rejects early credential");
-        socket.OnConnect(0);
-        socket.DispatchWriteError();
-        check(socket.closeError && socket.received.empty(), "unavailable TLS closes without sending any IRC");
-    }
 }
 
 void scriptedWrites() {

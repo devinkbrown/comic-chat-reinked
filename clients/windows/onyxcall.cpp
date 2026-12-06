@@ -42,10 +42,6 @@
 #pragma comment(lib, "mfuuid.lib")
 #pragma comment(lib, "ws2_32.lib")
 
-// Calls need the x64 build: Onyx is reached only over its verified TLS, and
-// the Cadence codecs come with it.
-#ifdef COMIC_CHAT_HAS_ARMORTLS
-
 // The Cadence codecs, from the ArmorTLS library (armortls/cadence.zig).
 extern "C" {
 void cc_vox_encode(const int16_t* pcm, uint8_t* out);
@@ -1344,15 +1340,3 @@ bool Unpack(const uint8_t* packet, size_t length, const Bytes& key, Frame& frame
 
 } // namespace onyx_frame
 
-#else
-
-bool OpenOnyxCall(CWnd*, const char*) { return false; }
-bool OnyxCallReceive(const void*, const ircv3::Message&) { return false; }
-
-namespace onyx_frame {
-Bytes Key(const Bytes&, uint32_t, bool) { return {}; }
-Bytes Pack(uint32_t, uint32_t, uint64_t, uint8_t, const uint8_t*, size_t, const Bytes&) { return {}; }
-bool Unpack(const uint8_t*, size_t, const Bytes&, Frame&) { return false; }
-} // namespace onyx_frame
-
-#endif

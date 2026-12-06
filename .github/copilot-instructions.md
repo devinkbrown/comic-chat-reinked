@@ -7,7 +7,7 @@ original comic engine and art:
 
 | Folder | Client | Toolchain |
 |---|---|---|
-| `clients/windows/` | Windows `CChat.exe` (x86, x64): the 2.5 MFC client, modernized | Visual Studio 2022, Meson/Ninja or NMAKE |
+| `clients/windows/` | Windows `CChat.exe` (x64 only): the 2.5 MFC client, modernized | Visual Studio 2022, Meson/Ninja or NMAKE |
 | `clients/portable/` | Qt 6 client for Windows, macOS, Linux, FreeBSD | C++26, CMake or Meson |
 | `clients/portable/native/macos/` | Native AppKit `Comic Chat.app` | Objective-C++ (C++23), CMake |
 | `clients/portable/native/gtk/` | Native GTK 4 `comic-chat-gtk` | C++26, CMake |

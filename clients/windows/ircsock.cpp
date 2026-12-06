@@ -2009,10 +2009,8 @@ void CIrcSocket::OnClose(int nErrorCode)
         if (!PinMismatch().IsEmpty())
             AfxMessageBox("The server presented a different certificate than the trusted fingerprint "
                           "in its server properties, so the connection was closed.\n\nPresented SHA-256: " + PinMismatch());
-        else if (ArmorAvailable())
-            AfxMessageBox("The secure IRC connection failed. Check the server address, TLS port, server certificate and client certificate.");
         else
-            AfxMessageBox("This server requires TLS. Use the 64-bit Comic Chat client for ArmorTLS.");
+            AfxMessageBox("The secure IRC connection failed. Check the server address, TLS port, server certificate and client certificate.");
         return;
     }
 

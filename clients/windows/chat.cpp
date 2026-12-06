@@ -6,6 +6,7 @@
 #include "uitheme.h"
 #include <afxpriv.h>
 #include "chat.h"
+#include "helptopic.h"
 #include "themedlg.h"
 #include "uiartids.h"
 #include <icchat.h>
@@ -939,10 +940,11 @@ void CChatApp::OnAppAbout()
 
 void OpenProjectPage(const char* path);
 
-// Windows no longer has WinHelp: help is on the project's pages.
+// F1 and Help > Comic Chat Help: the HTML help beside the program, at the
+// topic for the dialog in front (see helptopic.cpp).
 void CChatApp::OnHelpTopics()
 {
-	OpenProjectPage("#readme");
+	OpenHelpForActiveWindow();
 }
 
 /////////////////////////////////////////////////////////////////////////////

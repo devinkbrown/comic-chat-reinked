@@ -11,23 +11,22 @@ The release notes for the current version are in
 |---|---|---|
 | **Build unofficial modern clients** (`build-modern.yml`) | `comic-chat-unofficial-modern-builds-<commit>` | The Windows ZIPs below and `SHA256SUMS.txt` |
 | **Build portable client core** (`portable-client.yml`) | `comic-chat-macos` | `comic-chat-macos.dmg`, holding `Comic Chat.app` and `Comic Chat Qt.app` |
-| **Build original MFC client with Meson** (`native-meson.yml`) | none | Builds and tests the x86 and x64 Windows client with Meson |
+| **Build original MFC client with Meson** (`native-meson.yml`) | none | Builds and tests the x64 Windows client with Meson |
 
 The Windows artifact contains:
 
-- `ComicChat-2.5-beta-1-unofficial-modern-x64-preview.zip`: the main Windows
-  client, x64, with ArmorTLS (TLS 1.3, post-quantum key exchange), account
-  sign-in, Onyx protected rooms and calls.
-- `ComicChat-2.5-beta-1-unofficial-modern.zip`: the same client for x86. It
-  connects without TLS only, because ArmorTLS needs a 64-bit process.
+- `ComicChat-Reinked-x64.zip`: the Windows client, `CChat.exe`, 64-bit, with
+  ArmorTLS (TLS 1.3, post-quantum key exchange), account sign-in, Onyx
+  protected rooms and calls, and its HTML help. There is no 32-bit build.
 - `ComicChat-1.0-pre-unofficial-modern.zip`: the classic 1996 client, x86.
 - `SHA256SUMS.txt`.
 
-The ZIP names keep the source folder names they are built from. Each ZIP holds
-the bundled `ComicArt`, the original help file, documentation, the repository
-license and a provenance notice naming the source commit. The 2.5 packages also
-hold the alternate character editions in `ArtPack1`. The x64 package includes
-the ArmorTLS source and license and the Zig and zlib licenses.
+Each ZIP holds the bundled `ComicArt`, its help, documentation, the repository
+license and a provenance notice naming the source commit. The classic client
+keeps its original WinHelp file; `CChat.exe`'s `Help` folder is generated from
+`clients/windows/help/*.md` by `scripts/build-help.py`. The Reinked package also
+holds the alternate character editions in `ArtPack1`, the ArmorTLS source and
+license and the Zig and zlib licenses.
 
 Before uploading, the workflow extracts each ZIP into a random path containing
 spaces, starts it from an unrelated working directory and checks that it keeps

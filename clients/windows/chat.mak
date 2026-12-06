@@ -3,90 +3,50 @@
 # replacing the original NT DDK BUILD.EXE (sources/dirs) system.
 # C++ sources use MSVC's latest language mode (/std:c++latest).
 #
-#   call "<VS>\VC\Auxiliary\Build\vcvars32.bat"
-#   nmake /f chat.mak CFG="chat - Win32 Debug"      (asserts + TRACE for DebugView)
-#   nmake /f chat.mak CFG="chat - Win32 Release"    (optimized, no debug asserts)
+# CChat.exe is 64-bit only. From an x64 developer prompt:
+#
+#   call "<VS>\VC\Auxiliary\Build\vcvars64.bat"
+#   nmake /f chat.mak CFG="chat - x64 Debug" ZLIB_LIB=<x64 static zlib>     (asserts + TRACE)
+#   nmake /f chat.mak CFG="chat - x64 Release" ZLIB_LIB=<x64 static zlib>   (optimized)
 #
 # Notes:
 #  - Precompiled headers are intentionally disabled for robustness.
 #  - The optional DLL wrappers are compiled from dlylddll.c.
 #  - icchat_i.c / icchat.h are generated from base\icchat.idl via MIDL.
-#  - Debug -> .\Debug\CChat.exe ; Release -> .\Release\CChat.exe.
+#  - Debug -> .\x64\Debug\CChat.exe ; Release -> .\x64\Release\CChat.exe.
+#  - Python 3 and Zig 0.17.0 build the ArmorTLS adapter it links.
 
 !IF "$(CFG)" == ""
-CFG=chat - Win32 Debug
+CFG=chat - x64 Debug
 !ENDIF
 
-!IF "$(CFG)" == "chat - Win32 Release"
-PLATFORM=Win32
-OUTDIR=.\Release
-INTDIR=.\Release
-CPP_CFG=/MT /O2 /D "NDEBUG"
-RSC_CFG=/d "NDEBUG"
-LINK_MACHINE=I386
-ATLMFC_ARCH=x86
-ARTIFACT_ARCH=i386
-CPP_ARCH=
-ARMORTLS_DEP=
-ARMORTLS_INPUT=
-ARMORTLS_SYSTEM_LIBS=
-!ELSEIF "$(CFG)" == "chat - x64 Release"
-PLATFORM=x64
+# Release optimizes for speed across the whole program: /O2 with deeper
+# inlining (/Ob3), each function and global in its own section (/Gy /Gw) so
+# the linker drops and folds unused code and data (/OPT:REF /OPT:ICF), and
+# whole-program code generation (/GL with /LTCG). /Zc:inline drops unused
+# inline functions from the objects. Debug stays unoptimized for debugging.
+!IF "$(CFG)" == "chat - x64 Release"
 OUTDIR=.\x64\Release
 INTDIR=.\x64\Release
-CPP_CFG=/MT /O2 /D "NDEBUG"
+CPP_CFG=/MT /O2 /Ob3 /Gy /Gw /GL /Zc:inline /D "NDEBUG"
 RSC_CFG=/d "NDEBUG"
-LINK_MACHINE=AMD64
-ATLMFC_ARCH=x64
-ARTIFACT_ARCH=x64
-CPP_ARCH=/D "COMIC_CHAT_HAS_ARMORTLS"
-ARMORTLS_DEP=ARMORTLS
-ARMORTLS_INPUT="$(ARMORTLS_LIB)"
-ARMORTLS_SYSTEM_LIBS=crypt32.lib advapi32.lib ntdll.lib
-ARMOR_ZIG_TARGET=x86_64-windows-msvc
+LINK_CFG=/LTCG /OPT:REF /OPT:ICF
 !ELSEIF "$(CFG)" == "chat - x64 Debug"
-PLATFORM=x64
 OUTDIR=.\x64\Debug
 INTDIR=.\x64\Debug
-CPP_CFG=/MTd /Od /D "_DEBUG"
+CPP_CFG=/MTd /Od /Zc:inline /D "_DEBUG"
 RSC_CFG=/d "_DEBUG"
+LINK_CFG=
+!ELSE
+!ERROR CFG must be "chat - x64 Release" or "chat - x64 Debug". CChat.exe has no 32-bit build.
+!ENDIF
+PLATFORM=x64
 LINK_MACHINE=AMD64
 ATLMFC_ARCH=x64
-ARTIFACT_ARCH=x64
-CPP_ARCH=/D "COMIC_CHAT_HAS_ARMORTLS"
 ARMORTLS_DEP=ARMORTLS
 ARMORTLS_INPUT="$(ARMORTLS_LIB)"
 ARMORTLS_SYSTEM_LIBS=crypt32.lib advapi32.lib ntdll.lib
 ARMOR_ZIG_TARGET=x86_64-windows-msvc
-!ELSEIF "$(CFG)" == "chat - Win32 Debug"
-PLATFORM=Win32
-OUTDIR=.\Debug
-INTDIR=.\Debug
-CPP_CFG=/MTd /Od /D "_DEBUG"
-RSC_CFG=/d "_DEBUG"
-LINK_MACHINE=I386
-ATLMFC_ARCH=x86
-ARTIFACT_ARCH=i386
-CPP_ARCH=
-ARMORTLS_DEP=
-ARMORTLS_INPUT=
-ARMORTLS_SYSTEM_LIBS=
-ARMOR_ZIG_TARGET=
-!ELSE
-PLATFORM=Win32
-OUTDIR=.\Debug
-INTDIR=.\Debug
-CPP_CFG=/MTd /Od /D "_DEBUG"
-RSC_CFG=/d "_DEBUG"
-LINK_MACHINE=I386
-ATLMFC_ARCH=x86
-ARTIFACT_ARCH=i386
-CPP_ARCH=
-ARMORTLS_DEP=
-ARMORTLS_INPUT=
-ARMORTLS_SYSTEM_LIBS=
-ARMOR_ZIG_TARGET=
-!ENDIF
 
 CPP=cl.exe
 RSC=rc.exe
@@ -101,9 +61,6 @@ ARMORTLS_LIB=$(OUTDIR)\comic_chat_armor.lib
 NATIVE_VARIANT=base
 !IF "$(ONYX_REVIEW_LIB)" != ""
 NATIVE_VARIANT=device
-!IF "$(ATLMFC_ARCH)" != "x64"
-!ERROR Native Onyx device review requires the x64 ArmorTLS client.
-!ENDIF
 REVIEW_CPP=/D COMIC_CHAT_NATIVE_DEVICE_REVIEW
 REVIEW_RC=/d COMIC_CHAT_NATIVE_DEVICE_REVIEW
 REVIEW_LINK="$(ONYX_REVIEW_LIB)"
@@ -165,30 +122,30 @@ NATIVE_VARIANT=$(NATIVE_VARIANT)-pair
 !ENDIF
 
 ARTINC=..\..\original\inc
-ARTLIB=..\..\original\lib\$(ARTIFACT_ARCH)
 ZLIB_LIB=zlib.lib
 
 # /Zi is kept in both configs so Release is still debuggable (it emits a PDB but
 # does not disable optimization). The MFC/CRT static libraries are selected
-# automatically by the _DEBUG/NDEBUG define + /MT[d].
-CPP_PROJ=/std:c++latest /nologo $(CPP_CFG) $(REVIEW_CPP) $(GROUP_CPP) $(POSE_CPP) $(VIEW_CPP) $(NAV_CPP) $(LATIN_CPP) $(PAIR_CPP) /W3 /GX /Zi /Zc:forScope- /Zc:strictStrings- /D "WIN32" /D "_WINDOWS" /D "_MBCS" $(CPP_ARCH) \
+# automatically by the _DEBUG/NDEBUG define + /MT[d]. /MP compiles the batch of
+# out-of-date sources on every core (the inference rules below are batch rules).
+CPP_PROJ=/std:c++latest /nologo /MP $(CPP_CFG) $(REVIEW_CPP) $(GROUP_CPP) $(POSE_CPP) $(VIEW_CPP) $(NAV_CPP) $(LATIN_CPP) $(PAIR_CPP) /W3 /EHsc /Zi /Zc:forScope- /Zc:strictStrings- /D "WIN32" /D "_WINDOWS" /D "_MBCS" \
  /I "." /I "$(ARTINC)" /Fo"$(INTDIR)\\" /Fd"$(INTDIR)\\" /c
 
 # Scripting is shared with the portable clients and written for standard C++
 # (for-loop scope, conforming strings), so it does not take the legacy flags.
-SCRIPT_PROJ=/std:c++latest /nologo $(CPP_CFG) /W3 /EHsc /Zi /D "WIN32" /D "_WINDOWS" $(CPP_ARCH) \
+SCRIPT_PROJ=/std:c++latest /nologo /MP $(CPP_CFG) /W3 /EHsc /Zi /D "WIN32" /D "_WINDOWS" \
  /I "." /Fo"$(INTDIR)\\" /Fd"$(INTDIR)\\" /c
 
-C_PROJ=/nologo $(CPP_CFG) /W3 /GX /Zi /Zc:forScope- /Zc:strictStrings- /D "WIN32" /D "_WINDOWS" /D "_MBCS" \
+C_PROJ=/nologo /MP $(CPP_CFG) /W3 /EHsc /Zi /Zc:forScope- /Zc:strictStrings- /D "WIN32" /D "_WINDOWS" /D "_MBCS" \
  /I "." /I "$(ARTINC)" /Fo"$(INTDIR)\\" /Fd"$(INTDIR)\\" /c
 
 RSC_PROJ=/l 0x409 /fo"$(INTDIR)\chat.res" /i "." /i "$(ARTINC)" $(RSC_CFG) $(REVIEW_RC) $(GROUP_RC)
 
 APP_MANIFEST=/manifest:embed /manifestinput:chat-dpi.manifest
 
-LINK32_FLAGS=/nologo /subsystem:windows $(APP_MANIFEST) /FORCE:MULTIPLE /incremental:no /debug \
+LINK32_FLAGS=/nologo /subsystem:windows $(APP_MANIFEST) /FORCE:MULTIPLE /incremental:no /debug $(LINK_CFG) \
  /machine:$(LINK_MACHINE) /nodefaultlib:"libc" \
- /LIBPATH:"$(VCTOOLSINSTALLDIR)ATLMFC\lib\spectre\$(ATLMFC_ARCH)" /LIBPATH:"$(ARTLIB)" \
+ /LIBPATH:"$(VCTOOLSINSTALLDIR)ATLMFC\lib\spectre\$(ATLMFC_ARCH)" \
  uuid.lib secur32.lib comctl32.lib ole32.lib oleaut32.lib oldnames.lib wsock32.lib \
  shell32.lib winmm.lib imm32.lib winspool.lib comdlg32.lib oledlg.lib wininet.lib iphlpapi.lib "$(ZLIB_LIB)" \
  $(ARMORTLS_SYSTEM_LIBS) \
@@ -283,6 +240,7 @@ OBJS= $(VIEW_OBJ) $(NAV_OBJ) $(PAIR_OBJ) \
 	"$(INTDIR)\conn.obj" \
 	"$(INTDIR)\uiwindows.obj" \
 	"$(INTDIR)\msgwnd.obj" \
+	"$(INTDIR)\helptopic.obj" \
 	"$(INTDIR)\onyxcall.obj" \
 	"$(INTDIR)\themedlg.obj" \
 	"$(INTDIR)\uitheme.obj" \
@@ -302,7 +260,11 @@ OBJS= $(VIEW_OBJ) $(NAV_OBJ) $(PAIR_OBJ) \
 	"$(INTDIR)\icchat_i.obj" \
 	"$(INTDIR)\chat.res"
 
-ALL : "$(OUTDIR)\CChat.exe"
+ALL : "$(OUTDIR)\CChat.exe" "$(OUTDIR)\Help\index.html"
+
+# ---- Help: HTML generated from help\*.md into Help\ beside CChat.exe ----
+"$(OUTDIR)\Help\index.html" : help\*.md ..\..\scripts\build-help.py ..\..\scripts\help.css
+	$(PYTHON) ..\..\scripts\build-help.py --source help --output "$(OUTDIR)\Help"
 
 # These interfaces change class layouts and callback signatures used across the
 # original client. Rebuild dependants together instead of mixing object ABIs.
@@ -424,9 +386,9 @@ ARMORTLS : "$(OUTDIR)"
 	$(RSC) $(RSC_PROJ) chat.rc
 
 # ---- C++ sources (no PCH) ----
-{.}.cpp{$(INTDIR)}.obj:
+{.}.cpp{$(INTDIR)}.obj::
 	$(CPP) $(CPP_PROJ) $<
 
 # ---- C sources ----
-{.}.c{$(INTDIR)}.obj:
+{.}.c{$(INTDIR)}.obj::
 	$(CPP) $(C_PROJ) $<

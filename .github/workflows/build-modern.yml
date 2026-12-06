@@ -62,7 +62,7 @@ jobs:
         run: |
           python -m pip install Pillow
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m unittest scripts/test_extract_comic_art.py scripts/test_remaster_comic_art.py scripts/test_native_ui_art.py
+          python -m unittest scripts/test_extract_comic_art.py scripts/test_remaster_comic_art.py scripts/test_native_ui_art.py scripts/test_help.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Validate remastered art assets
@@ -93,7 +93,7 @@ jobs:
           }
 
           Write-Host "Validated $($pngFiles.Count) PNG and $($icoFiles.Count) ICO remastered assets."
-      - name: Build both modernized clients
+      - name: Build the classic 1.0 client
         shell: cmd
         run: |
           for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%I"
@@ -103,42 +103,11 @@ jobs:
           )
           call "%VSINSTALL%\VC\Auxiliary\Build\vcvars32.bat"
           if errorlevel 1 exit /b 1
-          if not exist "%VCToolsInstallDir%ATLMFC\lib\spectre\x86" (
-            echo The x86 Spectre-mitigated MFC libraries are missing.
-            exit /b 1
-          )
-
           if exist "clients\classic\Release" rmdir /s /q "clients\classic\Release"
           pushd "clients\classic"
           nmake /f chat.mak CFG="chat - Win32 Release"
           if errorlevel 1 exit /b 1
           popd
-
-          if exist "clients\windows\Release" rmdir /s /q "clients\windows\Release"
-          pushd "clients\windows"
-          nmake /f chat.mak CFG="chat - Win32 Release"
-          if errorlevel 1 exit /b 1
-          popd
-
-      - name: Run classic DCC loopback regression
-        shell: cmd
-        run: |
-          for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%I"
-          if not defined VSINSTALL exit /b 1
-          call "%VSINSTALL%\VC\Auxiliary\Build\vcvars32.bat"
-          if errorlevel 1 exit /b 1
-          pwsh -NoProfile -File "clients\windows\tests\test-dcc.ps1"
-          if errorlevel 1 exit /b 1
-
-      - name: Run classic IRC send queue regression
-        shell: cmd
-        run: |
-          for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%I"
-          if not defined VSINSTALL exit /b 1
-          call "%VSINSTALL%\VC\Auxiliary\Build\vcvars32.bat"
-          if errorlevel 1 exit /b 1
-          pwsh -NoProfile -File "clients\windows\tests\test-classic-network.ps1" -TestName irc-send-queue
-          if errorlevel 1 exit /b 1
 
       - name: Build static x64 zlib
         shell: pwsh
@@ -153,6 +122,22 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build "$env:RUNNER_TEMP/zlib-x64" --config Release --target zlibstatic
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build CChat.exe and run the DCC and IRC send queue regressions
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%I"
+          if not defined VSINSTALL exit /b 1
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          if not exist "%VCToolsInstallDir%ATLMFC\lib\spectre\x64" (
+            echo The x64 Spectre-mitigated MFC libraries are missing.
+            exit /b 1
+          )
+          pwsh -NoProfile -File "clients\windows\tests\test-classic-network.ps1" -TestName dcc-loopback -ZlibLibrary "%RUNNER_TEMP%\zlib-x64\Release\libzs.lib"
+          if errorlevel 1 exit /b 1
+          pwsh -NoProfile -File "clients\windows\tests\test-classic-network.ps1" -TestName irc-send-queue -ZlibLibrary "%RUNNER_TEMP%\zlib-x64\Release\libzs.lib"
+          if errorlevel 1 exit /b 1
 
       - name: Build and test the original x64 client with ArmorTLS and SASL
         shell: cmd
@@ -185,7 +170,7 @@ jobs:
         shell: pwsh
         run: ./scripts/smoke-test-modern-builds.ps1
 
-      - name: Upload unofficial builds and x64 preview
+      - name: Upload unofficial builds
         uses: actions/upload-artifact@v4
         with:
           name: comic-chat-unofficial-modern-builds-${{ github.sha }}

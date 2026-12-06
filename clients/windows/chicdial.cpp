@@ -12,6 +12,7 @@
 
 #include "stdafx.h"
 #include "chat.h"
+#include "helptopic.h"
 
 #ifdef _DEBUG
 #undef THIS_FILE
@@ -53,12 +54,10 @@ END_MESSAGE_MAP()
 /////////////////////////////////////////////////////////////////////////////
 // CCSDialog message handlers
 
-void OpenProjectPage(const char* path);
-
-// F1 opens the guide; Windows no longer has WinHelp or "What's This?".
+// F1 opens this dialog's help topic; Windows no longer has WinHelp or "What's This?".
 LRESULT CCSDialog::OnHelp(WPARAM, LPARAM)
 {
-	OpenProjectPage("#readme");
+	OpenHelpTopic(HelpTopicForTemplate(m_nIDHelp));
 	return TRUE;
 }
 
@@ -314,7 +313,7 @@ void CCSPropertyPage::RevealFocusedControl()
 
 LRESULT CCSPropertyPage::OnHelp(WPARAM, LPARAM)
 {
-	OpenProjectPage("#readme");
+	OpenHelpTopic(HelpTopicForTemplate(m_nIDHelp));
 	return TRUE;
 }
 

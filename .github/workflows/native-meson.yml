@@ -29,10 +29,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: x86, vcvars: vcvars32, ui: base }
-          - { arch: x64, vcvars: vcvars64, ui: base }
-          - { arch: x64, vcvars: vcvars64, ui: protected }
-    name: MFC ${{ matrix.arch }} ${{ matrix.ui }}
+          - { ui: base }
+          - { ui: protected }
+    name: MFC x64 ${{ matrix.ui }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -41,12 +40,10 @@ jobs:
       - name: Install Meson and Ninja
         run: python -m pip install meson==1.12.1 ninja==1.13.0
       - name: Set up Zig
-        if: matrix.arch == 'x64'
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.0
       - name: Build static x64 zlib
-        if: matrix.arch == 'x64'
         shell: pwsh
         run: |
           $archive = Join-Path $env:RUNNER_TEMP 'zlib-1.4.tar.gz'
@@ -83,13 +80,9 @@ jobs:
         run: |
           for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%I"
           if not defined VSINSTALL exit /b 1
-          call "%VSINSTALL%\VC\Auxiliary\Build\${{ matrix.vcvars }}.bat"
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat"
           if errorlevel 1 exit /b 1
-          if "${{ matrix.arch }}"=="x64" (
-            meson setup native-build clients\windows "--prefix=%RUNNER_TEMP%\native-stage" "-Dzlib_lib=%RUNNER_TEMP%\zlib-x64\Release\libzs.lib" -Donyx_ui=${{ matrix.ui }}
-          ) else (
-            meson setup native-build clients\windows "--prefix=%RUNNER_TEMP%\native-stage"
-          )
+          meson setup native-build clients\windows "--prefix=%RUNNER_TEMP%\native-stage" "-Dzlib_lib=%RUNNER_TEMP%\zlib-x64\Release\libzs.lib" -Donyx_ui=${{ matrix.ui }}
           if errorlevel 1 exit /b 1
           if "${{ matrix.ui }}"=="protected" (
             meson configure native-build "-Donyx_server=%RUNNER_TEMP%\onyx-fixture\bin\onyx-server.exe"
@@ -103,7 +96,7 @@ jobs:
           if errorlevel 1 exit /b 1
           if not exist "%RUNNER_TEMP%\native-stage\bin\CChat.exe" exit /b 1
           if not exist "%RUNNER_TEMP%\native-stage\bin\icchat.tlb" exit /b 1
-          if not exist "%RUNNER_TEMP%\native-stage\bin\cchat.hlp" exit /b 1
+          if not exist "%RUNNER_TEMP%\native-stage\bin\Help\index.html" exit /b 1
           if not exist "%RUNNER_TEMP%\native-stage\bin\ComicArt\tux.avb" exit /b 1
           if not exist "%RUNNER_TEMP%\native-stage\bin\ArtPack1\sage.avb" exit /b 1
           if "${{ matrix.ui }}"=="protected" if not exist "%RUNNER_TEMP%\native-stage\bin\classic_onyx_review.dll" exit /b 1

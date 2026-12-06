@@ -12,7 +12,7 @@ try {
         & python (Join-Path $source '..\..\armortls\build.py') --zig $Zig --static --target x86_64-windows-msvc --output $ArmorLibrary
         if ($LASTEXITCODE) { throw 'ArmorTLS x64 build failed' }
     }
-    & cl /nologo /std:c++latest /MT /O2 /EHsc /DWIN32 /D_WINDOWS /D_MBCS /DNDEBUG /DCOMIC_CHAT_HAS_ARMORTLS "/I$source" (Join-Path $source 'classic_irc_transport.cpp') (Join-Path $PSScriptRoot 'irc-armor.cpp') /Fe:irc-armor.exe /link /subsystem:console $ArmorLibrary crypt32.lib advapi32.lib ntdll.lib ws2_32.lib
+    & cl /nologo /std:c++latest /MT /O2 /EHsc /DWIN32 /D_WINDOWS /D_MBCS /DNDEBUG "/I$source" (Join-Path $source 'classic_irc_transport.cpp') (Join-Path $PSScriptRoot 'irc-armor.cpp') /Fe:irc-armor.exe /link /subsystem:console $ArmorLibrary crypt32.lib advapi32.lib ntdll.lib ws2_32.lib
     if ($LASTEXITCODE) { throw 'Native MFC ArmorTLS fixture build failed' }
     & python (Join-Path $PSScriptRoot 'irc-armor.py') (Join-Path $run.FullName 'irc-armor.exe')
     if ($LASTEXITCODE) { throw 'Native MFC ArmorTLS fixture failed' }

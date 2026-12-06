@@ -113,16 +113,15 @@ on the modern toolchain with its own clean `nmake` makefile, so it **builds and
 runs** today:
 
 ```bat
-call "<VS>\VC\Auxiliary\Build\vcvars32.bat"
+call "<VS>\VC\Auxiliary\Build\vcvars64.bat"
 cd clients/windows
-nmake /f chat.mak CFG="chat - Win32 Debug"
+nmake /f chat.mak "CFG=chat - x64 Debug" "ZLIB_LIB=C:\path\to\libzs.lib"
 ```
 
-For the x64 client, install Python 3 and Zig 0.17.0 in addition to Visual Studio's
-x64 C++/static MFC components and a static x64 zlib. The makefile builds the
-vendored ArmorTLS adapter for x64 and links it with the Windows system libraries.
-The Win32 build uses the x86 C++/static MFC components and bundled x86 zlib;
-ArmorTLS requires a 64-bit process, so that build refuses TLS-required profiles.
+`CChat.exe` is 64-bit only. Install Python 3 and Zig 0.17.0 in addition to
+Visual Studio's x64 C++/static MFC components and a static x64 zlib. The
+makefile builds the vendored ArmorTLS adapter and links it with the Windows
+system libraries, and generates the HTML help into `Help` beside the program.
 The C++ compile uses
 `/std:c++latest`: that selects the latest language mode implemented by the
 installed MSVC version, and does not guarantee full support for a finalized

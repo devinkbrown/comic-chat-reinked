@@ -40,7 +40,7 @@ if (-not $SourceRepositoryUrl) {
 $SourceRepositoryUrl = $SourceRepositoryUrl.TrimEnd('/')
 foreach ($thirdPartyLicense in @($ZlibLicense, $ZigLicense)) {
     if (-not (Test-Path -LiteralPath $thirdPartyLicense -PathType Leaf)) {
-        throw "Required x64 dependency license is missing: $thirdPartyLicense"
+        throw "Required dependency license is missing: $thirdPartyLicense"
     }
 }
 
@@ -69,20 +69,11 @@ $packages = @(
         )
     },
     [pscustomobject]@{
-        Name = 'ComicChat-2.5-beta-1-unofficial-modern'
-        Version = 'Comic Chat 2.5 beta 1, modernized'
-        Executable = 'clients\windows\Release\CChat.exe'
-        Art = 'clients\windows\comicart'
-        Help = $null
-        Readme = 'clients\windows\README.md'
-        RuntimeFiles = @()
-    },
-    [pscustomobject]@{
-        Name = 'ComicChat-2.5-beta-1-unofficial-modern-x64-preview'
-        Version = 'Comic Chat 2.5 beta 1, modernized x64 preview'
+        Name = 'ComicChat-Reinked-x64'
+        Version = 'Comic Chat: Reinked (Comic Chat 2.5 beta 1, modernized), 64-bit'
         Executable = 'clients\windows\x64\Release\CChat.exe'
         Art = 'clients\windows\comicart'
-        Help = $null
+        Help = 'clients\windows\help'
         Readme = 'clients\windows\README.md'
         RuntimeFiles = @()
     }
@@ -95,7 +86,7 @@ foreach ($package in $packages) {
 
     $executable = Join-Path $repoRoot $package.Executable
     $artSource = Join-Path $repoRoot $package.Art
-    # The Windows client's help is on the web; only the classic client has a help file.
+    # The classic client has a WinHelp file; CChat.exe's HTML help is generated from Markdown.
     $helpFile = if ($package.Help) { Join-Path $repoRoot $package.Help } else { $null }
     $readmeFile = Join-Path $repoRoot $package.Readme
     foreach ($requiredPath in @($executable, $artSource, $helpFile, $readmeFile) | Where-Object { $_ }) {
@@ -106,10 +97,15 @@ foreach ($package in $packages) {
 
     Copy-Item -LiteralPath $executable -Destination $packageDirectory
     Copy-Item -Path (Join-Path $artSource '*') -Destination $artDirectory -Recurse
-    if ($helpFile) { Copy-Item -LiteralPath $helpFile -Destination $packageDirectory }
+    if ($helpFile -and (Test-Path -LiteralPath $helpFile -PathType Container)) {
+        $helpDestination = Join-Path $packageDirectory 'Help'
+        & python (Join-Path $repoRoot 'scripts\build-help.py') --source $helpFile --output $helpDestination
+        if ($LASTEXITCODE -ne 0) { throw 'Could not generate the help' }
+    }
+    elseif ($helpFile) { Copy-Item -LiteralPath $helpFile -Destination $packageDirectory }
     Copy-Item -LiteralPath $readmeFile -Destination (Join-Path $packageDirectory 'README.md')
     Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination (Join-Path $packageDirectory 'LICENSE.txt')
-    if ($package.Name -like 'ComicChat-2.5-*') {
+    if ($package.Name -like 'ComicChat-Reinked-*') {
         # Alternate editions share filenames with the base editions, so keep
         # them in a separate directory rather than overwriting the originals.
         $packSource = Join-Path $repoRoot 'clients\windows\artpack1'
@@ -119,8 +115,8 @@ foreach ($package in $packages) {
         if (-not $packFiles) { throw "Alternate art is missing from $packSource" }
         $packFiles | Copy-Item -Destination $packDestination
     }
-    if ($package.Name -like '*-x64-preview') {
-        # The x64 binary statically links the vendored Onyx ArmorTLS code.
+    if ($package.Name -like 'ComicChat-Reinked-*') {
+        # CChat.exe statically links the vendored Onyx ArmorTLS code.
         Copy-Item -LiteralPath (Join-Path $repoRoot 'armortls') -Destination (Join-Path $packageDirectory 'ArmorTLS-source') -Recurse
         Copy-Item -LiteralPath (Join-Path $repoRoot 'armortls\onyx\LICENSE') -Destination (Join-Path $packageDirectory 'ArmorTLS-AGPL.txt')
         Copy-Item -LiteralPath $ZlibLicense -Destination (Join-Path $packageDirectory 'zlib-LICENSE.txt')

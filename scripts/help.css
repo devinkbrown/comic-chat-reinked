@@ -1,0 +1,181 @@
+/* Comic Chat: Reinked help. Light and dark follow Windows. */
+:root {
+  --bg: #f7f7f8;
+  --panel: #ffffff;
+  --text: #1b1b1f;
+  --muted: #5d5e66;
+  --line: #e3e3e8;
+  --accent: #0f6cbd;
+  --accent-soft: #e8f1fb;
+  --code: #f0f0f3;
+  --note: #fff8e5;
+  --note-line: #e9b949;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1c1c1f;
+    --panel: #262629;
+    --text: #ececf0;
+    --muted: #a4a5ad;
+    --line: #3a3a40;
+    --accent: #6cb4ff;
+    --accent-soft: #1f3247;
+    --code: #313136;
+    --note: #3a3220;
+    --note-line: #c9973a;
+  }
+}
+* { box-sizing: border-box; }
+html { font-size: 15px; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  line-height: 1.6;
+}
+a { color: var(--accent); text-underline-offset: 2px; }
+a.external::after { content: " \2197"; font-size: 0.8em; }
+
+.masthead {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  padding: 0.7rem 1.5rem;
+}
+.masthead a {
+  color: var(--text);
+  text-decoration: none;
+  font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  font-weight: 600;
+  font-size: 1.1rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+.mark {
+  width: 1.4rem;
+  height: 1.4rem;
+  border-radius: 50% 50% 50% 0.25rem;
+  background: var(--accent);
+  display: inline-block;
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: 16rem minmax(0, 1fr);
+  max-width: 76rem;
+  margin: 0 auto;
+}
+.contents {
+  position: sticky;
+  top: 3.2rem;
+  align-self: start;
+  max-height: calc(100vh - 3.2rem);
+  overflow-y: auto;
+  padding: 1.25rem 1rem 2rem 1.5rem;
+}
+.contents h2 {
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  margin: 1.2rem 0 0.3rem;
+}
+.contents h2:first-child { margin-top: 0; }
+.contents ul { list-style: none; margin: 0; padding: 0; }
+.contents a {
+  display: block;
+  padding: 0.22rem 0.6rem;
+  border-radius: 0.35rem;
+  color: var(--text);
+  text-decoration: none;
+}
+.contents a:hover { background: var(--accent-soft); }
+.contents a[aria-current="page"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+main { padding: 1.5rem 2rem 3rem; min-width: 0; }
+article {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  padding: 1.75rem 2.25rem 2rem;
+  max-width: 50rem;
+}
+h1, h2, h3 {
+  font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  line-height: 1.25;
+}
+h1 { font-size: 1.9rem; margin: 0 0 1rem; }
+article h2 { font-size: 1.3rem; margin: 2rem 0 0.6rem; padding-top: 0.2rem; }
+article h3 { font-size: 1.05rem; margin: 1.4rem 0 0.4rem; }
+article li { margin: 0.2rem 0; }
+code {
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 0.9em;
+  background: var(--code);
+  border-radius: 0.25rem;
+  padding: 0.05rem 0.3rem;
+}
+.note {
+  background: var(--note);
+  border-left: 4px solid var(--note-line);
+  border-radius: 0.35rem;
+  padding: 0.1rem 1rem;
+  margin: 1rem 0;
+}
+.table { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; }
+th, td {
+  text-align: left;
+  vertical-align: top;
+  padding: 0.45rem 0.7rem;
+  border-bottom: 1px solid var(--line);
+}
+th { font-weight: 600; background: var(--code); }
+.on-this-page {
+  border: 1px solid var(--line);
+  border-radius: 0.45rem;
+  padding: 0.5rem 1rem;
+  margin: 0 0 1.5rem;
+}
+.on-this-page h2 { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 0.3rem 0; }
+.on-this-page ul { margin: 0; padding-left: 1.2rem; columns: 2; }
+
+.pager {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  max-width: 50rem;
+  margin-top: 1.25rem;
+}
+.pager a {
+  flex: 0 1 48%;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 0.5rem;
+  padding: 0.6rem 1rem;
+  text-decoration: none;
+}
+.pager a span { display: block; font-size: 0.8rem; color: var(--muted); }
+.pager .next { margin-left: auto; text-align: right; }
+
+@media (max-width: 52rem) {
+  .layout { grid-template-columns: 1fr; }
+  .contents { position: static; max-height: none; padding-bottom: 0; }
+  main { padding: 1rem; }
+  article { padding: 1.25rem; }
+  .on-this-page ul { columns: 1; }
+}
+@media print {
+  .masthead, .contents, .pager { display: none; }
+  .layout { display: block; }
+  article { border: 0; }
+}

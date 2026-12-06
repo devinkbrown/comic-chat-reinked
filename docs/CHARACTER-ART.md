@@ -83,10 +83,10 @@ python scripts/remaster-comic-art.py pack clients/windows/assets/original/comica
 
 `--follow-shared-poses` lets an omitted record use the edited PNG of a record with identical original drawing, mask, nimbus, format and palette references. Explicit files take precedence. The packer stores identical replacement bitmaps once and points the corresponding pose records to those bytes.
 
-For an x86 build with the Visual Studio MFC component, run the classic avatar GDI regression from a Visual Studio developer PowerShell.
+With the Visual Studio MFC component, run the avatar GDI regression from an x64 Visual Studio developer PowerShell, passing an x64 static zlib.
 
 ```powershell
-./clients/windows/tests/test-avatar-art.ps1
+./clients/windows/tests/test-avatar-art.ps1 -ZlibLibrary C:\path\to\libzs.lib
 ```
 
 ## Remastering a backdrop

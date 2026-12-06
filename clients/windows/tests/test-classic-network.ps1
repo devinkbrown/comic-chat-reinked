@@ -1,4 +1,5 @@
-# Run in a Visual Studio x86 or x64 developer PowerShell with static MFC.
+# Run in a Visual Studio x64 developer PowerShell with static MFC. Pass -ZlibLibrary
+# (an x64 static zlib) unless zlib.lib is on the LIB path.
 param(
     [ValidateSet('dcc-loopback', 'irc-send-queue', 'irc-armor', 'native-review', 'native-group', 'native-width')][string]$TestName = 'dcc-loopback',
     [string]$BuildDirectory,
@@ -35,10 +36,9 @@ if ($TestNativeBalloons) {
     if ($TestName -ne 'native-group') {throw 'Private balloon checks use the native group fixture.'}
     $TestNativePoses = $true
 }
-$is64 = $env:VSCMD_ARG_TGT_ARCH -eq 'x64'
-if ($TestName -eq 'irc-armor' -and !$is64) { throw 'ArmorTLS requires an x64 build.' }
-if ($TestName -in @('native-review','native-group') -and (!$is64 -or !$ReviewLibrary -or !$ReviewWidgetTestLibrary -or !$BuildDirectory -or !$OnyxServer)) {
-    throw 'Native device review needs x64, its isolated MFC build directory, both review import libraries and the pinned Onyx daemon.'
+if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64') { throw 'CChat.exe is 64-bit only: use an x64 Visual Studio developer shell.' }
+if ($TestName -in @('native-review','native-group') -and (!$ReviewLibrary -or !$ReviewWidgetTestLibrary -or !$BuildDirectory -or !$OnyxServer)) {
+    throw 'Native device review needs its isolated MFC build directory, both review import libraries and the pinned Onyx daemon.'
 }
 if ($ReviewLibrary) { $ReviewLibrary = (Resolve-Path -LiteralPath $ReviewLibrary).Path }
 if ($ReviewWidgetTestLibrary) { $ReviewWidgetTestLibrary = (Resolve-Path -LiteralPath $ReviewWidgetTestLibrary).Path }
@@ -49,11 +49,8 @@ if ($ZlibLibrary) { $ZlibLibrary = (Resolve-Path -LiteralPath $ZlibLibrary).Path
 $run = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ("comic-chat-net-" + [guid]::NewGuid()))
 Push-Location $source
 try {
-    $arch = if ($is64) { 'x64' } else { 'x86' }
-    $platform = if ($is64) { 'x64' } else { 'Win32' }
-    $machine = if ($is64) { 'AMD64' } else { 'I386' }
-    if (!$BuildDirectory) { $BuildDirectory = if ($is64) { '.\x64\Release' } else { '.\Release' } }
-    $makeArgs = @('/nologo', '/f', 'chat.mak', "CFG=chat - $platform Release", "OUTDIR=$BuildDirectory", "INTDIR=$BuildDirectory")
+    if (!$BuildDirectory) { $BuildDirectory = '.\x64\Release' }
+    $makeArgs = @('/nologo', '/f', 'chat.mak', 'CFG=chat - x64 Release', "OUTDIR=$BuildDirectory", "INTDIR=$BuildDirectory")
     if ($TestName -eq 'native-group') { $makeArgs += 'NATIVE_GROUP_ACCEPTANCE=1' }
     if ($TestNativePoses) {
         if ($TestName -ne 'native-group') { throw 'Native pose tests require native-group.' }
@@ -69,19 +66,19 @@ try {
     if ($ReviewLibrary) { $makeArgs += "ONYX_REVIEW_LIB=$ReviewLibrary" }
     if ($ArmorLibrary) { $makeArgs += @("ARMORTLS_LIB=$ArmorLibrary", 'ARMORTLS_DEP=') }
     if ($ZlibLibrary) { $makeArgs += "ZLIB_LIB=$ZlibLibrary" }
-    if ($is64) { $makeArgs += "ARMOR_ZIG=$Zig" }
+    $makeArgs += "ARMOR_ZIG=$Zig"
     & nmake @makeArgs
     if ($LASTEXITCODE) { throw 'Release build failed' }
 
     if ($TestName -eq 'native-width') {
         # A real x64 module handle with zero low 32 bits exercises the old BOOL conversion.
-        $base = if ($is64) { '0x500000000' } else { '0x55000000' }
-        $entry = if ($is64) { 'InternetCanonicalizeUrlA' } else { 'InternetCanonicalizeUrlA=_InternetCanonicalizeUrlA@16' }
+        $base = '0x500000000'
+        $entry = 'InternetCanonicalizeUrlA'
         $moduleObject = Join-Path $run.FullName 'width-module.obj'
         $moduleBinary = Join-Path $run.FullName 'width-module.dll'
         & cl /nologo /O2 "/Fo$moduleObject" /c tests\native-width-module.c
         if ($LASTEXITCODE) { throw 'Width fixture module compilation failed' }
-        & link /nologo /dll /noentry /nodefaultlib /fixed /dynamicbase:no "/machine:$machine" "/base:$base" "/export:$entry" "/out:$moduleBinary" $moduleObject
+        & link /nologo /dll /noentry /nodefaultlib /fixed /dynamicbase:no /machine:AMD64 "/base:$base" "/export:$entry" "/out:$moduleBinary" $moduleObject
         if ($LASTEXITCODE) { throw 'Width fixture module link failed' }
     }
     $testObject = Join-Path $run.FullName "$TestName.obj"
@@ -94,14 +91,13 @@ try {
     if ($TestNativeContinuation) { $defines += '/DCOMIC_CHAT_NATIVE_CONTINUATION_TEST' }
     if ($TestNativeBalloons) { $defines += '/DCOMIC_CHAT_NATIVE_BALLOON_TEST' }
     if ($TestNativePoses) { $defines += '/DCOMIC_CHAT_NATIVE_POSE_ACCEPTANCE' }
-    if ($is64) { $defines += '/DCOMIC_CHAT_HAS_ARMORTLS' }
     if ($ReviewLibrary) { $defines += '/DCOMIC_CHAT_NATIVE_DEVICE_REVIEW' }
     if ($TestName -eq 'irc-armor') { $defines += '/DCOMIC_CHAT_FULL_CLIENT_TEST' }
     & cl /nologo /std:c++latest /MT /O2 /EHsc /Zc:strictStrings- /DWIN32 /D_WINDOWS /D_MBCS /DNDEBUG @defines /I. /I..\..\original\inc "/Fo$testObject" /c "tests\$TestName.cpp"
     if ($LASTEXITCODE) { throw 'Test compilation failed' }
 
-    $linkArgs = @('/nologo', '/subsystem:console', "/machine:$machine", '/FORCE:MULTIPLE', '/incremental:no',
-        '/nodefaultlib:libc', "/LIBPATH:$($env:VCToolsInstallDir)ATLMFC\lib\spectre\$arch", "/out:$binary", $testObject)
+    $linkArgs = @('/nologo', '/subsystem:console', '/machine:AMD64', '/FORCE:MULTIPLE', '/incremental:no',
+        '/nodefaultlib:libc', "/LIBPATH:$($env:VCToolsInstallDir)ATLMFC\lib\spectre\x64", "/out:$binary", $testObject)
     if ($TestNativeBalloons) {
         $units = @('tests/native-balloon-reference.cpp')
         if ($TestNativeContinuation -and !$TestNativeNavigation) { $units += 'onyx_native/private_continuation.cpp' }
@@ -117,10 +113,8 @@ try {
         Where-Object { ($TestNativeViewport -or $env:NATIVE_VIEWPORT_ACCEPTANCE -eq '1' -or $_.Name -ne 'private_balloon.obj') -and
                        ($TestNativeNavigation -or $env:NATIVE_NAVIGATION_ACCEPTANCE -eq '1' -or $_.Name -ne 'private_continuation.obj') } | ForEach-Object FullName)
     $linkArgs += 'uuid.lib secur32.lib comctl32.lib ole32.lib oleaut32.lib oldnames.lib wsock32.lib shell32.lib winmm.lib imm32.lib winspool.lib comdlg32.lib oledlg.lib wininet.lib'.Split(' ')
-    if ($is64) {
-        if (!$ArmorLibrary) { $ArmorLibrary = Join-Path $BuildDirectory 'comic_chat_armor.lib' }
-        $linkArgs += @($ArmorLibrary, 'crypt32.lib', 'advapi32.lib', 'ntdll.lib')
-    } else { $linkArgs += '/LIBPATH:..\..\original\lib\i386' }
+    if (!$ArmorLibrary) { $ArmorLibrary = Join-Path $BuildDirectory 'comic_chat_armor.lib' }
+    $linkArgs += @($ArmorLibrary, 'crypt32.lib', 'advapi32.lib', 'ntdll.lib')
     if (!$ZlibLibrary) { $ZlibLibrary = 'zlib.lib' }
     if ($ReviewLibrary) { $linkArgs += @($ReviewLibrary, $ReviewWidgetTestLibrary) }
     $linkArgs += $ZlibLibrary

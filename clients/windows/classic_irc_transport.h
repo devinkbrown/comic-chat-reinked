@@ -30,7 +30,6 @@ public:
     void Close() override;
     void OnSend(int error) override;
     void OnReceive(int error) override;
-    static bool ArmorAvailable();
 
 protected:
     virtual const char* CreateTlsClient(cc_armor_client** client, LPCSTR host);

@@ -7,8 +7,9 @@ staff, and especially to Koach and Stormy. The dedication is in this client's
 This folder is the Windows client of Comic Chat: Reinked: a **modernized port
 of Microsoft Chat 2.5 beta-1**, the June 1998 client and the most advanced
 version Microsoft released the source of. It builds with current Visual Studio
-for x86 and x64 and reports itself as *Comic Chat: Reinked 3.0* in its About
-box, file properties and CTCP VERSION reply (`chatver.h`).
+as a 64-bit (x64) program, the only build there is, and reports itself as
+*Comic Chat: Reinked 3.0* in its About box, file properties and CTCP VERSION
+reply (`chatver.h`).
 
 The untouched 2.5 beta-1 source is no longer kept beside it; it is in this
 repository's git history and in Microsoft's
@@ -26,18 +27,10 @@ C++/MFC toolchain in MSVC's `/std:c++latest` mode.
 
 ### Meson and Ninja
 
-Open a Visual Studio 2022 x86 or x64 developer prompt with the Windows SDK,
-MFC and its Spectre-mitigated libraries installed. Install Python, Meson 1.8+
-and Ninja. Run these commands from the repository root for Win32.
-
-```bat
-meson setup build-mfc-x86 clients/windows --buildtype=release
-meson compile -C build-mfc-x86
-meson test -C build-mfc-x86 --print-errorlogs
-```
-
-Use a separate build directory from an x64 developer prompt for ArmorTLS.
-Pass the x64 static zlib archive and Zig 0.17.0 executable.
+Open a Visual Studio 2022 x64 developer prompt with the Windows SDK, MFC and
+its Spectre-mitigated libraries installed. Install Python, Meson 1.8+ and
+Ninja, and have a static x64 zlib and Zig 0.17.0 for ArmorTLS. Run these
+commands from the repository root:
 
 ```bat
 meson setup build-mfc-x64 clients\windows --buildtype=release "-Dzlib_lib=C:\deps\zlib\libzs.lib" "-Darmor_zig=C:\deps\zig\zig.exe"
@@ -47,20 +40,20 @@ meson install -C build-mfc-x64 --destdir "%CD%\stage"
 ```
 
 The installed `bin` directory contains `CChat.exe`, its MIDL type library,
-the original Help file, `ComicArt` and `ArtPack1`. The executable uses static
+the HTML help in `Help`, `ComicArt` and `ArtPack1`. The executable uses static
 MFC and CRT libraries.
-The tests exercise the original IRC send queue and DCC on loopback. The x64
-suite also checks the TLS handshake, SASL credentials and room policy. Pass
+The tests exercise the original IRC send queue and DCC on loopback, the TLS
+handshake, SASL credentials and room policy. Pass
 `-Donyx_server=C:\path\to\onyx-server.exe` to run the live account fixture
 against the pinned daemon and, with `onyx_ui=protected`, the device trust,
 encrypted text and revocation scenarios. For Debug,
-select `--buildtype=debug` and supply a matching debug static zlib on x64.
+select `--buildtype=debug` and supply a matching debug static zlib.
 
 The base client uses MFC for its user interface. Onyx room calls (voice and
-video, **Room > Onyx Room Call**) are part of the base x64 client, in its own
+video, **Room > Onyx Room Call**) are part of the base client, in its own
 call window; the Qt bridge below is needed only for device review and
 protected rooms.
-To enable the x64 Onyx device dialog, put the MSVC Qt 6 SDK's `bin` directory
+To enable the Onyx device dialog, put the MSVC Qt 6 SDK's `bin` directory
 on `PATH` and add `-Donyx_ui=device` at setup. Use `-Donyx_ui=protected` for
 the protected-text workspace. Both modes compile the bridge DLL from source.
 
@@ -81,37 +74,27 @@ original client loads the packaged DLLs.
 
 ### NMake
 
-Install Visual Studio with C++ and static MFC support. For the original Win32
-target, use an x86 Visual Studio developer prompt:
+Install Visual Studio with C++ and static MFC support, Python 3 and Zig
+0.17.0, and build a static x64 zlib. From an x64 Visual Studio developer
+prompt:
 
 ```bat
-call "<VisualStudio>\VC\Auxiliary\Build\vcvars32.bat"
+call "<VisualStudio>\VC\Auxiliary\Build\vcvars64.bat"
 cd clients/windows
-nmake /f chat.mak CFG="chat - Win32 Release"    REM optimized, for everyday use
-nmake /f chat.mak CFG="chat - Win32 Debug"      REM asserts + TRACE for DebugView
+nmake /f chat.mak "CFG=chat - x64 Release" "ZLIB_LIB=C:\path\to\libzs.lib" "ARMOR_ZIG=C:\path\to\zig.exe"
 ```
 
 Two configurations are provided:
 
-- **Release** -> `Release\CChat.exe` (optimized `/MT`/`/O2`, `NDEBUG`). Use this
-  for normal use. It behaves like the original shipped product.
-- **Debug** -> `Debug\CChat.exe` (`/MTd`/`/Od`, `_DEBUG`). Use this for
+- **Release** -> `x64\Release\CChat.exe` (optimized `/MT`/`/O2`, `NDEBUG`). Use
+  this for normal use. It behaves like the original shipped product.
+- **Debug** -> `x64\Debug\CChat.exe` (`/MTd`/`/Od`, `_DEBUG`). Use this for
   development: it emits `TRACE` output (viewable in Sysinternals **DebugView**)
   and keeps assertions, which is handy when investigating behavior.
 
-Both link MFC statically. Character/backdrop art lives next to the source in
-[`comicart\`](comicart) as `.avb` / `.bgb` files.
-
-The x64 configurations require the x64 Visual Studio developer environment,
-Python 3, Zig 0.17.0 and an x64 static zlib. Pass the zlib archive with
-`ZLIB_LIB`. The makefile builds the vendored x64 ArmorTLS adapter and links it
-with the Windows certificate and system libraries. The Win32 targets use the
-historical x86 zlib and require no Zig installation.
-
-```bat
-call "<VisualStudio>\VC\Auxiliary\Build\vcvars64.bat"
-nmake /f chat.mak "CFG=chat - x64 Release" "ZLIB_LIB=C:\path\to\libzs.lib" "ARMOR_ZIG=C:\path\to\zig.exe"
-```
+Both link MFC statically and build the vendored ArmorTLS adapter, linked with
+the Windows certificate and system libraries. Character/backdrop art lives
+next to the source in [`comicart\`](comicart) as `.avb` / `.bgb` files.
 
 The C++ targets use `/std:c++latest`. Available C++26 language and library features
 depend on the installed Visual Studio toolset.
@@ -139,9 +122,9 @@ depend on the installed Visual Studio toolset.
   `/std:c++latest`, `/Zc:forScope-` (old for-loop scoping), `/Zc:strictStrings-`
   (string-literal → `char*`), plus `/FORCE:MULTIPLE /nodefaultlib:"libc"` and the
   spectre-mitigated ATLMFC lib path.
-- The x64 target builds a static ArmorTLS library with Python 3 and Zig 0.17.0
+- The build makes a static ArmorTLS library with Python 3 and Zig 0.17.0
   and links it with the Windows `crypt32`, `advapi32` and `ntdll` libraries.
-  Win32 builds use plaintext IRC and the original x86 zlib. See
+  There is no 32-bit build: ArmorTLS needs a 64-bit process. See
   [`../../armortls/README.md`](../../armortls/README.md) for source and licensing details.
 - `MIDL` generates `icchat.h` / `icchat_i.c` from `base\icchat.idl`.
 - The delay-load DLL wrapper (`dlylddll.c`) is compiled in; it provides the
@@ -183,7 +166,7 @@ depend on the installed Visual Studio toolset.
 
 ## Display scaling
 
-The Win32 and x64 executables embed a PerMonitorV2 manifest. On supported Windows
+The executable embeds a PerMonitorV2 manifest. On supported Windows
 versions the main window follows the monitor DPI and resizes its toolbars, tabs,
 member portraits, and expression wheel. Windows scales each dialog on its monitor.
 Member portraits use each character's neutral face from the remastered color art,
@@ -301,9 +284,19 @@ computer's name, your user name, addresses, serial numbers or file paths.
 - **Save Transcript.** Saves the transcript as plain text or rich text from the right-click menu. **File > Save As** with an `.rtf` name still works.
 - A right-click menu with Copy, Select All, Find, Find Next, Find Previous, Show Timestamps, Save Transcript, Clear History, the two views and Room Properties.
 
+## Help
+
+**Help > Comic Chat Help** (F1) opens the user guide in the default browser.
+Its topics are Markdown in [`help/`](help); `scripts/build-help.py` turns them
+into the HTML pages and `help.css` that both builds put in `Help` beside
+`CChat.exe`. F1 in a dialog or options page opens the topic for that dialog
+(the table in `helptopic.cpp`); without the `Help` folder, the topic's source
+opens on GitHub. `scripts/test_help.py` checks the pages build, their links
+resolve and every dialog in `chat.rc` has a topic.
+
 ## Signing in to an IRC or Onyx account
 
-In the x64 client, open **View > Options > Servers**, select the server, and choose
+Open **View > Options > Servers**, select the server, and choose
 **Account password (SASL)** or **Onyx session token (SASL)** under **Sign in using**.
 Enter your account name in **Username**. Connect to the server's TLS port, normally
 6697. After certificate verification, the client prompts for the password or issued
@@ -326,8 +319,7 @@ other sign-in methods.
 The client waits for the server to confirm the requested account, SASL success, and
 IRC registration before opening rooms. A refused login, account mismatch, logout,
 or registration timeout closes the connection. To change accounts, disconnect and
-reconnect using the other account. The Win32 build requires the x64 client for
-these sign-in methods.
+reconnect using the other account.
 
 To exercise the native registration path, run the following in an x64 Visual Studio
 developer PowerShell. The tests open the built executable's real credential dialogs
@@ -343,7 +335,7 @@ the server.
 
 ## Onyx room calls
 
-x64 builds with the Onyx bridge (`-Donyx_ui=device` or `protected`, or NMake with
+Builds with the Onyx bridge (`-Donyx_ui=device` or `protected`, or NMake with
 `ONYX_REVIEW_LIB`) add **Room call...** to the Room and Member menus when the bridge
 was built with Qt Multimedia 6.4 or newer. It opens the same call window as the
 portable client, on the client's verified connection. The window lists the
@@ -368,20 +360,20 @@ from the dialog so it never opens a microphone, speaker or camera. Device captur
 and playback are covered by the portable client's tests, which use the same
 dialog code.
 
-## Checking 32-bit and 64-bit Windows behavior
+## Checking 64-bit Windows behavior
 
-Run `tests\test-classic-network.ps1 -TestName native-width` from each architecture's
-Visual Studio developer shell, using the same library paths as its release build.
+Run `tests\test-classic-network.ps1 -TestName native-width` from an x64
+Visual Studio developer shell, using the same library paths as the release build.
 The test opens a font dialog on a private desktop, plays a silent WAV through the
 Windows MCI driver, and checks tooltip and member-list identity. It also checks
 notification ordering, round-trips an original 32-bit notification record, and
-loads a fixture DLL at a fixed address to verify the optional module wrappers.
+loads a fixture DLL at an address above 4 GB to verify the optional module wrappers.
 It checks CTCP PING timestamps beyond 2038 and compares generated IRC MODE and
 PING messages with their expected wire text.
 
 ## DCC file transfers
 
-The Windows x86 and x64 clients accept active IPv4 DCC SEND offers from 1 to
+The Windows client accepts active IPv4 DCC SEND offers from 1 to
 9,223,372,036,854,775,807 bytes. An omitted size is also accepted and the
 receiver reads until orderly socket close. The source and destination
 filesystems, available space and peer software can impose smaller limits.
@@ -394,8 +386,8 @@ at the 4 GiB rollover. Receives write to a sibling file and replace the chosen
 destination only after the transfer and disk flush succeed. DCC uses a separate
 direct TCP connection and transfers its contents in plaintext.
 
-Run the full boundary test from an x86 or x64 Visual Studio developer shell
-with the same library paths as the corresponding Release build.
+Run the full boundary test from an x64 Visual Studio developer shell with the
+same library paths as the Release build.
 
 ~~~powershell
 .\tests\test-classic-network.ps1 -TestName dcc-loopback -LargeDcc
@@ -415,10 +407,8 @@ rollover arithmetic and the progress dialog without writing a multi-gigabyte fil
   TLS on port 6697. Saved profiles from older releases keep their port and
   plaintext mode. A network containing TLS endpoints uses those endpoints for
   automatic connections. A failed handshake ends the secure connection.
-  Upstream ArmorTLS requires a 64-bit process. The Win32 executable can use
-  explicit plaintext profiles and refuses TLS-required profiles before IRC
-  registration. Run `tests/test-classic-armor.ps1` from an x64 Visual Studio
-  developer shell to exercise the native MFC transport independently.
+  Run `tests/test-classic-armor.ps1` from an x64 Visual Studio developer shell
+  to exercise the native MFC transport independently.
   **Accept invalid certificates** connects to a server whose certificate is
   self-signed, expired, for another name or from an unknown CA, after a warning.
   The connection is encrypted but not verified. The status bar shows the
@@ -437,13 +427,13 @@ rollover arithmetic and the progress dialog without writing a multi-gigabyte fil
   needed here.
 
 
-## Testing protected Onyx rooms in the original x64 client
+## Testing protected Onyx rooms in the original client
 
-The optional x64 acceptance build adds **Verify Onyx devices** and **Protected Onyx room**
+The optional acceptance build adds **Verify Onyx devices** and **Protected Onyx room**
 commands to the room menu. Its private text editor and transcript run in the
 original MFC process and use its authenticated ArmorTLS socket. The original
-comic document and print view receive a locked placeholder. The Win32 and
-standard x64 builds keep required-room composition locked.
+comic document and print view receive a locked placeholder. The standard
+build keeps required-room composition locked.
 
 Build the shared Qt 6 bridge and test driver with CMake targets
 `classic_onyx_review` and `classic_review_widget_test` in the portable client's

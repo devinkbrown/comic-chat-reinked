@@ -1,4 +1,4 @@
-option('zlib_lib', type: 'string', value: '', description: 'Absolute path to a static zlib library for the target architecture (required on x64)')
+option('zlib_lib', type: 'string', value: '', description: 'Absolute path to an x64 static zlib library (required)')
 option('armor_zig', type: 'string', value: 'zig', description: 'Zig 0.17.0 executable for the x64 ArmorTLS adapter')
-option('onyx_ui', type: 'combo', choices: ['base', 'device', 'protected'], value: 'base', description: 'Optional x64 Qt bridge and matching native menus')
-option('onyx_server', type: 'string', value: '', description: 'Path to the pinned Onyx daemon for live x64 account and protected-room integration tests')
+option('onyx_ui', type: 'combo', choices: ['base', 'device', 'protected'], value: 'base', description: 'Optional Qt bridge and matching native menus')
+option('onyx_server', type: 'string', value: '', description: 'Path to the pinned Onyx daemon for live account and protected-room integration tests')

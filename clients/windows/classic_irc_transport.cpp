@@ -4,20 +4,7 @@
 #include <ctime>
 #include <new>
 #include <vector>
-#ifdef COMIC_CHAT_HAS_ARMORTLS
 #include <wincrypt.h>
-#ifndef _WIN64
-#error Upstream ArmorTLS requires a 64-bit target.
-#endif
-#endif
-
-bool CClassicIrcTransport::ArmorAvailable() {
-#ifdef COMIC_CHAT_HAS_ARMORTLS
-    return true;
-#else
-    return false;
-#endif
-}
 
 CClassicIrcTransport::~CClassicIrcTransport() { ResetTransport(); }
 
@@ -37,13 +24,11 @@ void CClassicIrcTransport::ClearOutput() {
 void CClassicIrcTransport::Close() {
     // This entry point releases the handle synchronously. On an idle healthy
     // connection send close_notify before handing the handle back to Winsock.
-    #ifdef COMIC_CHAT_HAS_ARMORTLS
     if (m_tls && m_tlsReady && !m_outputSize && !m_writeBlocked && m_hSocket != INVALID_SOCKET) {
         cc_armor_output out{};
         if (!cc_armor_close(m_tls, &out) && out.wire.size)
             Send(out.wire.data, static_cast<int>(out.wire.size));
     }
-#endif
     ResetTls();
     ClearOutput();
     CAsyncSocket::Close();
@@ -71,16 +56,12 @@ BOOL CClassicIrcTransport::QueueLine(const char* line) {
     const size_t length = strlen(line);
     if (!m_tlsRequired) return QueueWire(line, length);
     if (!m_tlsReady || !m_tls) return FALSE;
-#ifdef COMIC_CHAT_HAS_ARMORTLS
     cc_armor_output out{};
     if (length > 16384 || cc_armor_send(m_tls, {reinterpret_cast<const uint8_t*>(line), length}, &out)) {
         FailTls();
         return FALSE;
     }
     return QueueWire(out.wire.data, out.wire.size);
-#else
-    return FALSE;
-#endif
 }
 
 bool CClassicIrcTransport::QueueWire(const void* buffer, size_t length) {
@@ -184,37 +165,28 @@ CString HexFingerprint(const uint8_t (&digest)[32]) {
 }
 
 CString CClassicIrcTransport::ServerFingerprint() const {
-#ifdef COMIC_CHAT_HAS_ARMORTLS
     uint8_t digest[32];
     if (m_tls && cc_armor_peer_fingerprint(m_tls, digest) == 1) return HexFingerprint(digest);
-#endif
     return {};
 }
 
 CString CClassicIrcTransport::TlsProtection() const {
-#ifdef COMIC_CHAT_HAS_ARMORTLS
     uint16_t group = 0, suite = 0;
     if (m_tls && cc_armor_session_info(m_tls, &group, &suite) == 1) {
         const char* text = cc_armor_describe(group, suite);
         return text ? CString(text) : CString("TLS 1.3");
     }
-#endif
     return {};
 }
 
 bool CClassicIrcTransport::PostQuantum() const {
-#ifdef COMIC_CHAT_HAS_ARMORTLS
     uint16_t group = 0, suite = 0;
     return m_tls && cc_armor_session_info(m_tls, &group, &suite) == 1 && group == 0x11EC;
-#else
-    return false;
-#endif
 }
 
 // Loads the client identity and the unverified mode into a new ArmorTLS client.
 bool CClassicIrcTransport::ApplyTlsIdentity() {
     m_clientFingerprint.Empty();
-#ifdef COMIC_CHAT_HAS_ARMORTLS
     if (m_pinInvalid) return false;
     // A pin replaces the CA check; ReceiveTransport compares the fingerprint.
     if ((m_tlsUnverified || m_hasPin) && cc_armor_allow_unverified(m_tls)) return false;
@@ -236,17 +208,12 @@ bool CClassicIrcTransport::ApplyTlsIdentity() {
     if (!pem.empty()) SecureZeroMemory(pem.data(), pem.size());
     if (ok) m_clientFingerprint = HexFingerprint(digest);
     return ok;
-#else
-    return false;
-#endif
 }
 
 void CClassicIrcTransport::ResetTls() {
     if (m_tls) {
         if (CWnd* wnd = TimerWindow()) wnd->KillTimer(ID_ARMOR_HANDSHAKE);
-#ifdef COMIC_CHAT_HAS_ARMORTLS
         cc_armor_destroy(m_tls);
-#endif
         m_tls = nullptr;
     }
     m_tlsReady = false;
@@ -254,7 +221,6 @@ void CClassicIrcTransport::ResetTls() {
 }
 
 const char* CClassicIrcTransport::CreateTlsClient(cc_armor_client** client, LPCSTR host) {
-#ifdef COMIC_CHAT_HAS_ARMORTLS
     HCERTSTORE store = CertOpenSystemStoreA(0, "ROOT");
     if (!store) return "WindowsRootStore";
     PCCERT_CONTEXT cert = nullptr;
@@ -273,11 +239,6 @@ const char* CClassicIrcTransport::CreateTlsClient(cc_armor_client** client, LPCS
     if (cert) CertFreeCertificateContext(cert);
     CertCloseStore(store, 0);
     return result;
-#else
-    (void)client;
-    (void)host;
-    return "ArmorTLSRequires64Bit";
-#endif
 }
 
 void CClassicIrcTransport::FailTls() {
@@ -300,7 +261,6 @@ void CClassicIrcTransport::ReceiveTransport() {
     if (!count) { FailWrite(WSAECONNRESET); return; }
     if (!m_tlsRequired) { ReceivePlain(buffer, count); return; }
     cc_armor_output out{};
-#ifdef COMIC_CHAT_HAS_ARMORTLS
     if (!m_tls || cc_armor_receive(m_tls, {buffer, size_t(count)}, &out)) { FailTls(); return; }
     if (!QueueWire(out.wire.data, out.wire.size)) return;
     // Protocol callbacks may send a reply and invalidate Armor's borrowed output.
@@ -325,9 +285,6 @@ void CClassicIrcTransport::ReceiveTransport() {
         ReceivePlain(plain.data(), plain.size());
     }
     if (generation == m_transportGeneration && out.peer_closed) FailWrite(WSAECONNRESET);
-#else
-    FailTls();
-#endif
 }
 
 void CClassicIrcTransport::OnReceive(int error) {
@@ -344,7 +301,6 @@ void CClassicIrcTransport::OnReceive(int error) {
 
 void CClassicIrcTransport::BeginTransport() {
     if (m_tlsRequired) {
-#ifdef COMIC_CHAT_HAS_ARMORTLS
         if (CreateTlsClient(&m_tls, m_tlsHostname) || !ApplyTlsIdentity()) { FailTls(); return; }
         cc_armor_output out{};
         if (cc_armor_start(m_tls, &out)) { FailTls(); return; }
@@ -352,9 +308,6 @@ void CClassicIrcTransport::BeginTransport() {
         if (CWnd* wnd = TimerWindow()) {
             if (!wnd->SetTimer(ID_ARMOR_HANDSHAKE, 30000, nullptr)) FailTls();
         }
-#else
-        FailTls();
-#endif
         return;
     }
     OnTransportReady();
