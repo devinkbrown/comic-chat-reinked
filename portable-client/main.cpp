@@ -2,6 +2,7 @@
 #include "sysinfo.h"
 #include "floodguard.h"
 #include "scripting.h"
+#include "qt_dialogs.h"
 #include <deque>
 #include "version.h"
 #include <QPointer>
@@ -1135,6 +1136,10 @@ private:
         member->addSeparator();
         member->addAction(a.reviewDevices);
 
+        auto* tools = bar->addMenu(tr("&Tools"));
+        add(tools, tr("&Flood Protection..."), [this] { showFloodDialog(); });
+        add(tools, tr("&Scripts..."), [this] { showScriptsDialog(); });
+
         auto* favorites = bar->addMenu(tr("F&avorites"));
         connect(favorites, &QMenu::aboutToShow, this, [this, favorites] {
             favorites->clear();
@@ -1983,6 +1988,15 @@ private:
             flood.settings() = {};
             flood.settings().enabled = stored.value("chat/floodProtection", true).toBool();
         }
+    }
+    void showFloodDialog() {
+        FloodDialog dialog(this, flood);
+        if (dialog.exec() == QDialog::Accepted) saveFloodSettings();
+    }
+    void showScriptsDialog() {
+        if (!scripts) return;
+        ScriptsDialog dialog(this, *scripts);
+        dialog.exec();
     }
     void saveFloodSettings() {
         QSettings stored;

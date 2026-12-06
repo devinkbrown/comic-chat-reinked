@@ -429,6 +429,78 @@ static bool scriptFlow(QApplication& app, const QString& folder) {
     return true;
 }
 
+// Tools > Flood Protection and Tools > Scripts, without a server.
+static bool dialogFlow(QApplication& app, const QString& folder) {
+    auto step = [](const char* what) { std::cerr << "Dialogs: " << what << std::endl; return false; };
+    QFile script(folder + "/quiet.mrc");
+    if (!script.open(QIODevice::WriteOnly)) return step("cannot write script");
+    script.write("alias quiet { echo -a shh }\n");
+    script.close();
+    ChatWindow window;
+    window.show();
+    auto trigger = [&](const QString& text) {
+        for (auto* action : window.findChildren<QAction*>())
+            if (action->text() == text) { action->trigger(); return true; }
+        return false;
+    };
+    auto* composer = window.findChild<QTextEdit*>("ircComposer");
+    if (!composer) return step("no composer");
+    composer->setPlainText("/ignore pest!*@* 5");
+    for (auto* button : window.findChildren<QPushButton*>())
+        if (button->text() == "Send") { button->click(); break; }
+    bool floodSeen = false, ignoreShown = false, ignoreRemoved = false;
+    QTimer::singleShot(0, &window, [&] {
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!dialog || dialog->objectName() != "floodDialog") return;
+        floodSeen = true;
+        auto* ignores = dialog->findChild<QListWidget*>("floodIgnores");
+        if (ignores && ignores->count() == 1 && ignores->item(0)->text().contains("pest!*@*")) {
+            ignoreShown = true;
+            ignores->item(0)->setSelected(true);
+            dialog->findChild<QPushButton*>("floodRemove")->click();
+            ignoreRemoved = ignores->count() == 1 && !(ignores->item(0)->flags() & Qt::ItemIsSelectable);
+        }
+        dialog->findChild<QCheckBox*>("floodEnabled")->setChecked(true);
+        dialog->findChild<QCheckBox*>("floodPace")->setChecked(false);
+        dialog->findChild<QSpinBox*>("floodLines")->setValue(9);
+        dialog->findChild<QSpinBox*>("floodIgnoreMinutes")->setValue(12);
+        dialog->accept();
+    });
+    if (!trigger("&Flood Protection...")) return step("no Flood Protection menu item");
+    if (!floodSeen) return step("flood dialog not shown");
+    if (!ignoreShown) return step("ignore not listed");
+    if (!ignoreRemoved) return step("ignore not removed");
+    const QString saved = QSettings().value("chat/flood").toString();
+    if (!saved.contains("enabled=1") || !saved.contains("pace=0") || !saved.contains("lines=9") ||
+        !saved.contains("ignoreMinutes=12"))
+        return step("flood settings not saved");
+    QSettings().setValue("chat/flood", "enabled=0 pace=0");
+
+    QString status;
+    bool scriptsSeen = false;
+    QTimer::singleShot(0, &window, [&] {
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!dialog || dialog->objectName() != "scriptsDialog") return;
+        scriptsSeen = true;
+        auto* list = dialog->findChild<QTreeWidget*>("scriptList");
+        for (int i = 0; list && i < list->topLevelItemCount(); ++i) {
+            auto* item = list->topLevelItem(i);
+            if (item->text(0) != "quiet.mrc") continue;
+            item->setCheckState(0, Qt::Unchecked);
+            for (int j = 0; j < list->topLevelItemCount(); ++j)
+                if (list->topLevelItem(j)->text(0) == "quiet.mrc") status = list->topLevelItem(j)->text(2);
+            list->topLevelItem(i)->setCheckState(0, Qt::Checked);
+        }
+        dialog->reject();
+    });
+    if (!trigger("&Scripts...")) return step("no Scripts menu item");
+    if (!scriptsSeen) return step("scripts dialog not shown");
+    if (status != "Disabled") { std::cerr << "Dialogs: status was " << status.toStdString() << std::endl; return false; }
+    (void)app;
+    QFile::remove(folder + "/quiet.mrc");
+    return true;
+}
+
 // Flood protection on: a flooding host is ignored and the user told once;
 // typed lines go out in a burst and then at the server's pace.
 static bool floodFlow(QApplication& app) {
@@ -1390,6 +1462,7 @@ int main(int argc, char **argv) {
     if (!accountFlow(app, "PLAIN", true, false)) { std::cerr << "Rejected SASL login test failed\n"; return 25; }
     if (!scramFlow(app, false)) { std::cerr << "SCRAM-SHA-256 login test failed" << std::endl; return 35; }
     if (!scramFlow(app, true)) { std::cerr << "Onyx two-factor login test failed" << std::endl; return 36; }
+    if (!dialogFlow(app, scriptFolder.path())) { std::cerr << "Flood and script dialog test failed" << std::endl; return 94; }
     if (!floodFlow(app)) { std::cerr << "Flood protection test failed" << std::endl; return 93; }
     if (!scriptFlow(app, scriptFolder.path())) { std::cerr << "Script test failed" << std::endl; return 91; }
     if (!messagingFlow(app)) { std::cerr << "Typing, reply, reaction and edit test failed" << std::endl; return 81; }
