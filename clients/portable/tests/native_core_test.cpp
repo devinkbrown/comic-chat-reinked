@@ -129,6 +129,68 @@ static void sessionFlow() {
     CHECK(defaultServers().size() == 2 && defaultServers()[1].host == "irc.koach.com" && defaultServers()[1].insecure);
 }
 
+// Several rooms on one connection, as the GTK window has them: each event
+// names its room, focus picks where you speak, and a quit reaches them all.
+static void multipleRoomsFlow() {
+    std::string sent;
+    std::vector<std::string> joined, left, said, quits;
+    std::string topicRoom, namesRoom;
+    IrcSession* live = nullptr;
+    IrcSession::Events events;
+    events.send = [&](std::string_view bytes) { sent.append(bytes); };
+    events.joined = [&](const std::string& room) { joined.push_back(room); };
+    events.left = [&](const std::string& room) { left.push_back(room); };
+    events.names = [&](const std::vector<std::string>&) { namesRoom = live->eventRoom(); };
+    events.topic = [&](const std::string&, const std::string&) { topicRoom = live->eventRoom(); };
+    events.message = [&](const std::string& nick, const std::string& text, bool, bool) {
+        said.push_back(live->eventRoom() + " " + nick + ": " + text);
+    };
+    events.userLeft = [&](const std::string& nick, const std::string&) { quits.push_back(live->eventRoom() + " " + nick); };
+    IrcSession::Options options{"irc.example", "Tester", "#room", false, false, {}};
+    options.multipleRooms = true;
+    IrcSession session(options, events);
+    live = &session;
+    session.connected();
+    session.receive(":srv 001 Tester :Welcome\r\n:srv 005 Tester CHANTYPES=# :are supported\r\n");
+    session.receive(":Tester!u@h JOIN #room\r\n:srv 353 Tester = #room :Tester Bolo\r\n:srv 366 Tester #room :End\r\n");
+    CHECK(namesRoom == "#room");
+    sent.clear();
+    session.join("#second");
+    CHECK(sent == "JOIN #second\r\n");  // the first room is kept
+    session.receive(":Tester!u@h JOIN #second\r\n:srv 353 Tester = #second :Tester @Bolo Lynnea\r\n"
+                    ":srv 366 Tester #second :End\r\n:srv 332 Tester #second :Second topic\r\n");
+    CHECK((joined == std::vector<std::string>{"#room", "#second"}) && left.empty());
+    CHECK(namesRoom == "#second" && topicRoom == "#second");
+    CHECK(session.channel() == "#second" && session.rooms().size() == 2);
+    CHECK(session.members("#room").size() == 2 && session.members("#second").size() == 3);
+    session.receive(":Bolo!u@h PRIVMSG #room :Behind\r\n:Lynnea!u@h PRIVMSG #second :In front\r\n");
+    CHECK(said.size() == 2 && said[0] == "#room Bolo: Behind" && said[1] == "#second Lynnea: In front");
+    // Speaking goes to the room in focus.
+    sent.clear();
+    session.say("Hi", SpeechMode::say);
+    CHECK(sent.find("PRIVMSG #second :") != std::string::npos);
+    CHECK(session.focus("#ROOM") && session.channel() == "#room");
+    sent.clear();
+    session.say("Back", SpeechMode::say);
+    CHECK(sent.find("PRIVMSG #room :") != std::string::npos && sent.find("#second") == std::string::npos);
+    // Joining a room you are in only focuses it.
+    sent.clear();
+    session.join("#second");
+    CHECK(sent.empty() && session.channel() == "#second");
+    // A quit leaves every room the person was in.
+    session.receive(":Bolo!u@h QUIT :bye\r\n");
+    CHECK(quits.size() == 2 && session.members("#room").size() == 1 && session.members("#second").size() == 2);
+    // Leaving one room keeps the other.
+    session.part("#room");
+    CHECK(sent.find("PART #room\r\n") != std::string::npos);
+    session.receive(":Tester!u@h PART #room\r\n");
+    CHECK((left == std::vector<std::string>{"#room"}) && session.rooms().size() == 1);
+    CHECK(session.stats().rooms == 1);
+    session.disconnected("gone");
+    CHECK((left == std::vector<std::string>{"#room", "#second"}));
+    live = nullptr;
+}
+
 // What UnrealIRCd, Solanum and InspIRCd send that the classic flow above
 // does not: a held nickname, 005 syntax, STATUSMSG, invitations and modes.
 static void serverFamilyFlow() {
@@ -454,6 +516,7 @@ static void roomToolsFlow() {
 
 int main(int argc, char** argv) {
     sessionFlow();
+    multipleRoomsFlow();
     roomToolsFlow();
     comicDataFlow();
     backdropProfileFlow();

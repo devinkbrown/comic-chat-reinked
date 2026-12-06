@@ -746,6 +746,94 @@ bool roomToolsFlow(QApplication& app) {
     return true;
 }
 
+// Several rooms on one connection: a tab each, news in a room behind the
+// one in front, switching, and leaving.
+bool multipleRoomsFlow(QApplication& app) {
+    QTcpServer server;
+    if (!server.listen(QHostAddress::LocalHost, 0)) return false;
+    QByteArray received;
+    QPointer<QTcpSocket> peer;
+    QObject::connect(&server, &QTcpServer::newConnection, &app, [&] {
+        peer = server.nextPendingConnection();
+        QObject::connect(peer, &QTcpSocket::readyRead, &app, [&] { received += peer->readAll(); });
+    });
+    ChatWindow window;
+    window.show();
+    QTimer::singleShot(0, &window, [&] {
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        dialog->findChild<QLineEdit*>("ircServer")->setText("127.0.0.1");
+        dialog->findChild<QSpinBox*>("ircPort")->setValue(server.serverPort());
+        dialog->findChild<QLineEdit*>("ircNickname")->setText("Guest");
+        dialog->findChild<QLineEdit*>("ircChannel")->setText("#room");
+        dialog->findChild<QCheckBox*>("ircTls")->setChecked(false);
+        dialog->accept();
+    });
+    for (auto* action : window.findChildren<QAction*>())
+        if (action->text() == "Connect") { action->trigger(); break; }
+    auto step = [](const char* what) { std::cerr << "Multiple rooms: " << what << std::endl; return false; };
+    if (!waitFor(app, [&] { return peer && received.contains("CAP LS 302" "\r\n"); })) return step("no CAP LS");
+    peer->write(":s CAP * LS :server-time" "\r\n");
+    if (!waitFor(app, [&] { return received.contains("CAP REQ"); })) return step("caps not requested");
+    peer->write(":s CAP * ACK :server-time" "\r\n" ":s 001 Guest :welcome" "\r\n" ":s 005 Guest CHANTYPES=#& :are supported" "\r\n");
+    if (!waitFor(app, [&] { return received.contains("JOIN #room" "\r\n"); })) return step("no JOIN");
+    peer->write(":Guest!u@h JOIN #room" "\r\n" ":s 353 Guest = #room :Guest Friend" "\r\n" ":s 366 Guest #room :End" "\r\n");
+    if (!waitFor(app, [&] { return window.pages.size() == 1 && window.joined; })) return step("first room not open");
+
+    // A second room opens its own tab in front; the first stays joined.
+    if (!window.joinRoom("#second")) return step("could not ask to join");
+    if (!waitFor(app, [&] { return received.contains("JOIN #second" "\r\n"); })) return step("no second JOIN");
+    if (received.contains("PART #room")) return step("joining left the first room");
+    peer->write(":Guest!u@h JOIN #second" "\r\n" ":s 353 Guest = #second :@Guest Friend Other" "\r\n"
+                ":s 366 Guest #second :End" "\r\n" ":s 332 Guest #second :Second topic" "\r\n");
+    if (!waitFor(app, [&] { return window.pages.size() == 2 && window.activePage == 1; })) return step("second tab not in front");
+    if (window.currentChannel != "#second" || window.session.channel() != "#second" || window.roomTabs->count() != 3 ||
+        window.roomTabs->tabText(2) != "#second" || window.roomTopic != "Second topic")
+        return step("second room not shown");
+    if (window.pages[0].canvas == window.pages[1].canvas) return step("rooms share a page");
+    if (!window.operatorNow()) return step("operator status not the second room's");
+    if (window.session.members("#room").size() != 2 || window.session.members("#second").size() != 3)
+        return step("members not kept per room");
+
+    // News in the room behind: its own page, and its tab marked.
+    const int before = window.pages[0].canvas->panelCount(), frontBefore = window.pages[1].canvas->panelCount();
+    peer->write(":Friend!f@h PRIVMSG #room :Hello from behind" "\r\n");
+    if (!waitFor(app, [&] { return window.pages[0].unread; })) return step("background room not marked");
+    if (window.pages[0].canvas->panelCount() <= before || window.pages[1].canvas->panelCount() != frontBefore)
+        return step("message drawn in the wrong room");
+
+    // What you type goes to the room in front.
+    window.input->setPlainText("Hi second");
+    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QApplication::sendEvent(window.input, &enter);
+    if (!waitFor(app, [&] { return received.contains("PRIVMSG #second :"); })) return step("text not sent to the second room");
+
+    // Switching tabs brings the first room back and clears its mark.
+    window.roomTabs->setCurrentIndex(1);
+    if (!waitFor(app, [&] { return window.activePage == 0; })) return step("tab did not switch");
+    if (window.currentChannel != "#room" || window.session.channel() != "#room" || window.pages[0].unread || window.operatorNow())
+        return step("first room not in front");
+    // Joining a room you are in only brings it forward.
+    received.clear();
+    if (!window.joinRoom("#SECOND") || window.activePage != 1 || received.contains("JOIN")) return step("rejoin sent");
+
+    // A quit reaches every room; leaving one closes its tab only.
+    peer->write(":Friend!f@h QUIT :bye" "\r\n");
+    if (!waitFor(app, [&] { return !window.session.member("#room", "Friend") && !window.session.member("#second", "Friend"); }))
+        return step("quit not applied to both rooms");
+    peer->write(":Guest!u@h PART #room" "\r\n");
+    if (!waitFor(app, [&] { return window.pages.size() == 1; })) return step("left room kept its tab");
+    if (window.activePage != 0 || window.currentChannel != "#second" || !window.joined || window.roomTabs->count() != 2)
+        return step("remaining room not in front");
+    // The tab's close button leaves the room.
+    emit window.roomTabs->tabCloseRequested(1);
+    if (!waitFor(app, [&] { return received.contains("PART #second" "\r\n"); })) return step("close did not leave");
+    peer->write(":Guest!u@h PART #second" "\r\n");
+    if (!waitFor(app, [&] { return window.pages.isEmpty() && !window.joined && window.roomTabs->count() == 1; }))
+        return step("last room not closed");
+    return true;
+}
+
 // Typing status, replies, reactions and edits in an ordinary room.
 static bool messagingFlow(QApplication& app) {
     QTcpServer server;
@@ -1663,6 +1751,7 @@ int main(int argc, char **argv) {
     if (!dialogFlow(app, scriptFolder.path())) { std::cerr << "Flood and script dialog test failed" << std::endl; return 94; }
     if (!floodFlow(app)) { std::cerr << "Flood protection test failed" << std::endl; return 93; }
     if (!roomToolsFlow(app)) { std::cerr << "Room tools test failed" << std::endl; return 89; }
+    if (!multipleRoomsFlow(app)) { std::cerr << "Multiple rooms test failed" << std::endl; return 74; }
     if (!backdropProfileFlow(app)) { std::cerr << "Backdrop and profile test failed" << std::endl; return 95; }
     if (!scriptFlow(app, scriptFolder.path())) { std::cerr << "Script test failed" << std::endl; return 91; }
     if (!messagingFlow(app)) { std::cerr << "Typing, reply, reaction and edit test failed" << std::endl; return 81; }

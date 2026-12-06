@@ -38,6 +38,8 @@ The window follows the original client's layout. The menu bar has File, Edit, Vi
 
 These match the original Windows client's Room, Member and Tools menus, in the Qt and GTK 4 clients alike.
 
+- **Several rooms per connection.** Joining another room (`/join` or the Room List) opens it in its own tab beside the ones you are already in, instead of leaving them. Each room has its own comic page, plain-text transcript, topic, members and backdrop. When something happens in a room behind the one in front, its tab is highlighted. What you type, the member list, Room Properties and the member tools all follow the tab in front. Close a room's tab, choose **Leave**, or type `/part`, to leave the room in front; `/part #room` leaves another one. `/join` for a room you are already in switches to its tab. The Mac app still keeps one room at a time.
+
 - **Room > Room List** (Ctrl+L) lists the server's rooms with their member counts and topics, busiest first. Type to narrow the list; double-click a room, or choose **Join**, to enter it. **Refresh** asks the server again.
 - **Room > Room Properties** shows the room's topic and settings: topic locked to operators (+t), no outside messages (+n), moderated (+m), invitation only (+i), secret (+s), a room password (+k) and a member limit (+l). A room operator's **OK** sends the new topic and one MODE line with what changed; other members see the settings read-only.
 - **Member** (and right-clicking a member) offers **Whisper**, **Get Profile**, **Identity (Whois)**, **Ignore** (again to stop ignoring), **Invite to Room** and, for room operators, **Make/Take Operator**, **Give/Take Voice**, **Kick** and **Ban** (a `nick!*@*` ban, then a kick, each with an optional reason).

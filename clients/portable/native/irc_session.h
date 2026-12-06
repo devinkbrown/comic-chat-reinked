@@ -13,6 +13,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "../comic_data.h"
@@ -59,7 +60,13 @@ public:
         // People to be told about when they come online or leave (MONITOR),
         // sent once the server says it supports MONITOR.
         std::vector<std::string> watch;
+        // Stay in every room joined. Unset, joining a room leaves the one
+        // you were in, as the original does.
+        bool multipleRooms = false;
     };
+    // Room events (joined, left, names, userJoined, userLeft, message,
+    // topic, backdrop) concern the room eventRoom() names while they run.
+    // A message about a member in several rooms (a quit) comes once for each.
     struct Events {
         std::function<void(std::string_view bytes)> send;          // to the socket
         std::function<void(const std::string& text)> status;       // status tab
@@ -85,7 +92,7 @@ public:
         std::function<std::string()> profile;
         // A profile you asked for with requestProfile() arrived.
         std::function<void(const std::string& nick, const std::string& profile)> profileArrived;
-        // You became, or stopped being, a room operator.
+        // You became, or stopped being, an operator of the room in focus.
         std::function<void(bool isOperator)> operatorChanged;
         // Optional; unset, these go to the status tab as before.
         // A private message (or /me) to you; a notice stays in the status tab.
@@ -117,11 +124,20 @@ public:
     // The socket closed or failed.
     void disconnected(const std::string& reason);
 
-    // Sends a line to the current room. annotation is the comic engine's pose
+    // Sends a line to the room in focus. annotation is the comic engine's pose
     // prefix (empty for plain speech); announcement, when set, goes first.
     void say(const std::string& text, SpeechMode mode, const std::string& annotation = {},
              const std::string& announcement = {});
     void join(const std::string& channel);
+    // Puts a joined room in focus: what you say, the room tools and
+    // isOperator() then mean that room. False for a room not joined.
+    bool focus(const std::string& room);
+    // The rooms joined, in the order they were joined.
+    std::vector<std::string> rooms() const { return roster_.rooms(); }
+    // The room the room event being delivered concerns.
+    const std::string& eventRoom() const { return eventRoom_; }
+    // Members of a joined room.
+    std::vector<std::string> members(const std::string& room) const { return roster_.members(room); }
     // Tells the room which character you are, as the original does on
     // joining and when you change character.
     void announceCharacter();
@@ -135,7 +151,8 @@ public:
     // Whether you, or a member, are a room operator.
     bool isOperator() const { return roster_.is_operator(nick_); }
     bool isOperator(const std::string& nick) const { return roster_.is_operator(nick); }
-    void part();
+    // Leaves a room: the one in focus when room is empty.
+    void part(const std::string& room = {});
     void quit();
     // Room > Room List: asks for the server's rooms (Events::list*).
     void listRooms();
@@ -164,7 +181,8 @@ public:
     std::size_t queued() const { return outbox_.size(); }
 
     const std::string& nick() const { return nick_; }
-    const std::string& channel() const { return channel_; }
+    // The room in focus, or empty.
+    const std::string& channel() const { return roster_.channel(); }
     const std::string& networkName() const { return network_; }
     bool registered() const { return registered_; }
     // Traffic and connection numbers for /sysinfo client (client name,
@@ -176,10 +194,10 @@ private:
     Events events_;
     cc_armor_client* tls_ = nullptr;
     bool secure_ = false, registered_ = false, closing_ = false;
-    std::string nick_, channel_, network_;
+    std::string nick_, network_, eventRoom_;
     ircv3::LineBuffer lines_;
     ircv3::Capabilities caps_;
-    std::vector<std::string> pendingNames_;
+    std::map<std::string, std::vector<std::string>> pendingNames_;  // folded room -> NAMES so far
     std::string protection_;
     std::uint64_t bytesIn_ = 0, bytesOut_ = 0, linesIn_ = 0, linesOut_ = 0;
     std::chrono::steady_clock::time_point registeredAt_{};
@@ -191,9 +209,16 @@ private:
     unsigned nickAttempts_ = 0;     // nicknames refused before registration
     std::set<std::string> comicPeers_;  // folded nicks whose announcement we answered
     std::map<std::string, int> profileRequests_;  // folded nick -> answers still expected
-    ircv3::Session roster_;         // the room's members and their status, for operators
-    comic_data::BackdropPairs backdropPairs_;  // one event per backdrop, not per copy
+    ircv3::Session roster_;         // the rooms' members and their status, for operators
+    std::map<std::string, comic_data::BackdropPairs> backdropPairs_;  // folded room: one event per backdrop, not per copy
     bool operator_ = false;         // last reported to Events::operatorChanged
+    // Runs a room event for room.
+    template <class Event, class... Args> void roomEvent(const std::string& room, const Event& event, Args&&... args) {
+        if (!event) return;
+        std::string outer = std::exchange(eventRoom_, room);  // events may nest (a reply echoed)
+        event(std::forward<Args>(args)...);
+        eventRoom_ = std::move(outer);
+    }
     bool monitorSupported_ = false, watchSent_ = false;
     void noteOperator();
     // A private comic data message ("# GetCharInfo" and the like): answered

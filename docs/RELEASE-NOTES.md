@@ -82,6 +82,13 @@ properties.
   Previous Tab (Ctrl+Shift+Tab), Move to New Window, Move All Back to Main
   Window, and every room, including those in windows of their own. Closing the
   status tab shows the next tab instead of minimizing it.
+- **Several rooms at once** in the Qt and GTK clients: joining another room
+  opens it in a tab of its own and keeps you in the rooms you were already in.
+  Each room keeps its own comic page, transcript, topic and members. A room
+  behind the one in front marks its tab when something happens there. What
+  you type, the member list and the Room menu follow the tab in front. The
+  tab's close button, **Leave** and `/part` leave the room in front; `/part
+  #room` leaves another one. Joining a room you are in just switches to it.
 - **Tab menus** in `CChat.exe`: right-click a tab for
   Move to New Window, and Room Properties, Leave Room and Leave Other Rooms
   for a room, or Room List for a server's status tab.

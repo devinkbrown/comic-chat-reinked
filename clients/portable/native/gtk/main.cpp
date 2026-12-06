@@ -153,8 +153,12 @@ std::vector<ChatWindow*> g_windows;
 // ---------------------------------------------------------------- window
 class ChatWindow {
 public:
-    explicit ChatWindow(GtkApplication* app) : app(app), engine(g_argv0) {
+    explicit ChatWindow(GtkApplication* app) : app(app) {
         g_windows.push_back(this);
+        // The room tab before you join anywhere; later rooms get their own.
+        rooms.push_back(std::make_unique<Room>());
+        rooms[0]->engine = std::make_unique<ComicEngine>(g_argv0);
+        engine = rooms[0]->engine.get();
         window = gtk_application_window_new(app);
         gtk_application_window_set_show_menubar(GTK_APPLICATION_WINDOW(window), TRUE);
         gtk_window_set_title(GTK_WINDOW(window), "Comic Chat");
@@ -164,11 +168,14 @@ public:
             delete static_cast<ChatWindow*>(self);
         }), this);
         addActions();
-        engine.setBubbleStyle(std::atoi(configString("view", "bubbles", "0").c_str()));
+        engine->setBubbleStyle(std::atoi(configString("view", "bubbles", "0").c_str()));
         loadFlood();
-        engine.setPanelSize(std::atoi(configString("view", "panel-size", "1").c_str()));
-        engine.setPanelColumns(std::atoi(configString("view", "panel-columns", "0").c_str()));
-        engine.setDark(darkTheme());
+        panelSize = std::atoi(configString("view", "panel-size", "1").c_str());
+        panelColumns = std::atoi(configString("view", "panel-columns", "0").c_str());
+        darkPage = darkTheme();
+        engine->setPanelSize(panelSize);
+        engine->setPanelColumns(panelColumns);
+        engine->setDark(darkPage);
 
         GtkWidget* outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
         gtk_window_set_child(GTK_WINDOW(window), outer);
@@ -208,6 +215,9 @@ public:
     }
     ~ChatWindow() {
         g_source_remove(tick);
+        // The widgets outlive this object while the window is torn down.
+        g_signal_handlers_disconnect_by_data(tabs, this);
+        for (auto& room : rooms) forgetRoomWidgets(*room);
         if (scripts) scripts->stop();
         tlsLabel = nullptr;
         closeConnection();
@@ -222,8 +232,8 @@ public:
     // Room > Send Backdrop to Room: the original's operator backdrop sync.
     void syncBackdrop() {
         if (!session || session->channel().empty()) { appendStatus("Join a room first"); return; }
-        const std::string title = comic_data::backdrop_title(engine.backdrop());
-        if (session->syncBackdrop(engine.backdrop())) appendRoom("You gave " + session->channel() + " the backdrop " + title);
+        const std::string title = comic_data::backdrop_title(engine->backdrop());
+        if (session->syncBackdrop(engine->backdrop())) appendRoom("You gave " + session->channel() + " the backdrop " + title);
         else appendRoom("Only room operators can set the room's backdrop");
     }
     // Member > Get Profile.
@@ -470,7 +480,7 @@ public:
     void joinListedRoom(GtkListBoxRow* row) {
         const char* room = row ? static_cast<const char*>(g_object_get_data(G_OBJECT(row), "room")) : nullptr;
         if (!room || !online()) return;
-        session->join(room);
+        joinRoom(room);
         if (roomListWindow) gtk_window_destroy(GTK_WINDOW(roomListWindow));
     }
     void roomListBegin() {
@@ -532,7 +542,6 @@ public:
         int limitWas = 0;
     };
     std::unique_ptr<Properties> properties;
-    std::string roomTopic;
     void showRoomProperties() {
         if (!inRoom()) { appendStatus("Join a room first"); return; }
         if (properties) gtk_window_destroy(GTK_WINDOW(properties->window));
@@ -558,8 +567,8 @@ public:
         gtk_widget_add_css_class(topicLabel, "heading");
         p.topic = gtk_entry_new();
         gtk_widget_set_name(p.topic, "room-topic");
-        gtk_editable_set_text(GTK_EDITABLE(p.topic), roomTopic.c_str());
-        p.topicWas = roomTopic;
+        gtk_editable_set_text(GTK_EDITABLE(p.topic), current().topic.c_str());
+        p.topicWas = current().topic;
         gtk_editable_set_editable(GTK_EDITABLE(p.topic), op);
         gtk_box_append(GTK_BOX(box), topicLabel);
         gtk_box_append(GTK_BOX(box), p.topic);
@@ -980,13 +989,27 @@ public:
 
 private:
     GtkApplication* app;
-    ComicEngine engine;
+    // A room on this connection: its own comic page and transcript in a tab.
+    // There is always one; before you join anywhere it is the empty "Room" tab.
+    struct Room {
+        std::string name, topic;
+        std::unique_ptr<ComicEngine> engine;
+        GtkWidget *stack = nullptr, *picture = nullptr, *scroll = nullptr, *text = nullptr, *label = nullptr, *close = nullptr;
+        bool stick = true, unread = false;
+    };
+    std::vector<std::unique_ptr<Room>> rooms;
+    size_t active = 0;
+    bool switchingTabs = false;
+    int panelColumns = 0, panelSize = 1;
+    bool darkPage = false;
+    // The room in front, and its engine and widgets.
+    ComicEngine* engine = nullptr;
     GtkWidget *tabs = nullptr, *roomStack = nullptr, *page = nullptr, *pageScroll = nullptr;
     GtkWidget *statusView = nullptr, *roomView = nullptr, *input = nullptr;
     GtkWidget *memberList = nullptr, *preview = nullptr, *wheel = nullptr, *previewBox = nullptr;
     GtkWidget *statusLabel = nullptr, *tlsLabel = nullptr, *membersLabel = nullptr;
     guint tick = 0;
-    bool pageDirty = true, stickToBottom = true, textMode = false;
+    bool pageDirty = true, textMode = false;
     int pageWidth = 0, pageHeightSeen = 0;
     int emotion = -1;
     SpeechMode mode = SpeechMode::say;
@@ -1002,7 +1025,7 @@ private:
         scriptHost.toolkit = "GTK " + std::to_string(gtk_get_major_version()) + "." + std::to_string(gtk_get_minor_version());
         scriptHost.show = [this](const std::string& line) { appendStatus(line); };
         scriptHost.run = [this](const std::string& line) { return ownCommand(line); };
-        scriptHost.roomMembers = [this] { return engine.members(); };
+        scriptHost.roomMembers = [this] { return engine->members(); };
         const char* folder = g_getenv("COMIC_CHAT_SCRIPTS_DIR");
         scripts = std::make_unique<comic_script::Manager>(
             scriptHost, folder && *folder ? std::string(folder) : std::string(g_get_user_data_dir()) + "/comic-chat/scripts");
@@ -1037,8 +1060,8 @@ private:
             return true;
         }
         if (!session || !session->registered()) return false;
-        if (verb == "join" && !rest.empty()) { session->join(rest); return true; }
-        if (verb == "part" || verb == "leave") { session->part(); return true; }
+        if (verb == "join" && !rest.empty()) { joinRoom(rest); return true; }
+        if (verb == "part" || verb == "leave") { session->part(rest.substr(0, rest.find(' '))); return true; }
         return false;
     }
     GSocketClient* client = nullptr;
@@ -1051,7 +1074,7 @@ private:
     // --- layout
     GtkWidget* toolButton(const char* glyph, const char* tip, const char* action) {
         GtkWidget* button = gtk_button_new();
-        gtk_button_set_child(GTK_BUTTON(button), glyphImage(engine, glyph, 24));
+        gtk_button_set_child(GTK_BUTTON(button), glyphImage(*engine, glyph, 24));
         gtk_button_set_has_frame(GTK_BUTTON(button), FALSE);
         gtk_widget_set_tooltip_text(button, tip);
         gtk_actionable_set_action_name(GTK_ACTIONABLE(button), action);
@@ -1091,27 +1114,10 @@ private:
         gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(statusScroll), statusView);
         gtk_notebook_append_page(GTK_NOTEBOOK(tabs), statusScroll, tabLabel("icons/chatdoc", "Status"));
 
-        roomStack = gtk_stack_new();
-        page = gtk_picture_new();
-        gtk_picture_set_can_shrink(GTK_PICTURE(page), TRUE);
-        gtk_widget_set_halign(page, GTK_ALIGN_START);
-        gtk_widget_set_valign(page, GTK_ALIGN_START);
-        pageScroll = gtk_scrolled_window_new();
-        gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(pageScroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-        gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(pageScroll), page);
-        gtk_stack_add_named(GTK_STACK(roomStack), pageScroll, "comic");
-        roomView = gtk_text_view_new();
-        gtk_text_view_set_editable(GTK_TEXT_VIEW(roomView), FALSE);
-        gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(roomView), GTK_WRAP_WORD_CHAR);
-        gtk_text_view_set_left_margin(GTK_TEXT_VIEW(roomView), 6);
-        GtkWidget* textScroll = gtk_scrolled_window_new();
-        gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(textScroll), roomView);
-        gtk_stack_add_named(GTK_STACK(roomStack), textScroll, "text");
-        gtk_notebook_append_page(GTK_NOTEBOOK(tabs), roomStack, tabLabel("icons/chatdoc", "Room"));
-        GtkAdjustment* adjustment = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(pageScroll));
-        g_signal_connect(adjustment, "value-changed", G_CALLBACK(+[](GtkAdjustment* a, gpointer self) {
-            auto* w = static_cast<ChatWindow*>(self);
-            w->stickToBottom = gtk_adjustment_get_value(a) + gtk_adjustment_get_page_size(a) >= gtk_adjustment_get_upper(a) - 8;
+        buildRoom(*rooms[0]);
+        showRoom(0);
+        g_signal_connect(tabs, "switch-page", G_CALLBACK(+[](GtkNotebook*, GtkWidget* child, guint, gpointer self) {
+            static_cast<ChatWindow*>(self)->tabSwitched(child);
         }), this);
 
         GtkWidget* compose = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
@@ -1128,7 +1134,7 @@ private:
         auto sendButton = [&](const char* glyph, const char* label, const char* tip, SpeechMode m) {
             GtkWidget* button = gtk_button_new();
             GtkWidget* inner = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-            gtk_box_append(GTK_BOX(inner), glyphImage(engine, glyph, 20));
+            gtk_box_append(GTK_BOX(inner), glyphImage(*engine, glyph, 20));
             if (label) gtk_box_append(GTK_BOX(inner), gtk_label_new(label));
             gtk_button_set_child(GTK_BUTTON(button), inner);
             gtk_widget_set_tooltip_text(button, tip);
@@ -1147,7 +1153,7 @@ private:
     }
     GtkWidget* tabLabel(const char* glyph, const char* text) {
         GtkWidget* box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-        gtk_box_append(GTK_BOX(box), glyphImage(engine, glyph, 16));
+        gtk_box_append(GTK_BOX(box), glyphImage(*engine, glyph, 16));
         GtkWidget* label = gtk_label_new(text);
         g_object_set_data(G_OBJECT(box), "label", label);
         gtk_box_append(GTK_BOX(box), label);
@@ -1216,7 +1222,7 @@ private:
                 cairo_arc(cr, x, y, size * 0.75, 0, 2 * M_PI);
                 cairo_fill(cr);
             }
-            const Image icon = engine.icon(glyph, size, 2);
+            const Image icon = engine->icon(glyph, size, 2);
             if (icon.empty()) return;
             cairo_surface_t* surface = cairo_image_surface_create_for_data(
                 reinterpret_cast<unsigned char*>(const_cast<std::uint32_t*>(icon.pixels.data())), CAIRO_FORMAT_ARGB32,
@@ -1322,15 +1328,190 @@ private:
         gtk_popover_popup(GTK_POPOVER(popover));
     }
 
+
+    // --- rooms
+    Room& current() { return *rooms[active]; }
+    const Room& current() const { return *rooms[active]; }
+    int roomAt(const std::string& name) const {
+        if (name.empty()) return -1;
+        for (size_t i = 0; i < rooms.size(); ++i)
+            if (g_ascii_strcasecmp(rooms[i]->name.c_str(), name.c_str()) == 0) return int(i);
+        return -1;
+    }
+    // The room the session's event concerns: the one in front when it names none.
+    Room& eventRoom() {
+        const int at = session ? roomAt(session->eventRoom()) : -1;
+        return at < 0 ? current() : *rooms[size_t(at)];
+    }
+    void buildRoom(Room& room) {
+        room.stack = gtk_stack_new();
+        room.picture = gtk_picture_new();
+        gtk_picture_set_can_shrink(GTK_PICTURE(room.picture), TRUE);
+        gtk_widget_set_halign(room.picture, GTK_ALIGN_START);
+        gtk_widget_set_valign(room.picture, GTK_ALIGN_START);
+        room.scroll = gtk_scrolled_window_new();
+        gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(room.scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+        gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(room.scroll), room.picture);
+        gtk_stack_add_named(GTK_STACK(room.stack), room.scroll, "comic");
+        room.text = gtk_text_view_new();
+        gtk_text_view_set_editable(GTK_TEXT_VIEW(room.text), FALSE);
+        gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(room.text), GTK_WRAP_WORD_CHAR);
+        gtk_text_view_set_left_margin(GTK_TEXT_VIEW(room.text), 6);
+        GtkWidget* textScroll = gtk_scrolled_window_new();
+        gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(textScroll), room.text);
+        gtk_stack_add_named(GTK_STACK(room.stack), textScroll, "text");
+        gtk_stack_set_visible_child_name(GTK_STACK(room.stack), textMode ? "text" : "comic");
+        GtkWidget* tab = tabLabel("icons/chatdoc", "Room");
+        room.label = static_cast<GtkWidget*>(g_object_get_data(G_OBJECT(tab), "label"));
+        // The tab's close button leaves the room.
+        room.close = gtk_button_new_from_icon_name("window-close-symbolic");
+        gtk_button_set_has_frame(GTK_BUTTON(room.close), FALSE);
+        gtk_widget_set_tooltip_text(room.close, "Leave this room");
+        gtk_widget_set_visible(room.close, FALSE);
+        g_object_set_data(G_OBJECT(room.close), "room", &room);
+        g_signal_connect(room.close, "clicked", G_CALLBACK(+[](GtkButton* button, gpointer self) {
+            auto* w = static_cast<ChatWindow*>(self);
+            auto* room = static_cast<Room*>(g_object_get_data(G_OBJECT(button), "room"));
+            if (w->session && room && !room->name.empty()) w->session->part(room->name);
+        }), this);
+        gtk_box_append(GTK_BOX(tab), room.close);
+        gtk_notebook_append_page(GTK_NOTEBOOK(tabs), room.stack, tab);
+        GtkAdjustment* adjustment = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(room.scroll));
+        g_signal_connect(adjustment, "value-changed", G_CALLBACK(+[](GtkAdjustment* a, gpointer data) {
+            static_cast<Room*>(data)->stick =
+                gtk_adjustment_get_value(a) + gtk_adjustment_get_page_size(a) >= gtk_adjustment_get_upper(a) - 8;
+        }), &room);
+    }
+    void forgetRoomWidgets(Room& room) {
+        g_signal_handlers_disconnect_by_data(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(room.scroll)), &room);
+        g_object_set_data(G_OBJECT(room.close), "room", nullptr);
+    }
+    // A new room's tab, drawn the way the room in front is.
+    Room& addRoom() {
+        auto room = std::make_unique<Room>();
+        room->engine = std::make_unique<ComicEngine>(g_argv0);
+        ComicEngine& art = *room->engine;
+        art.setBubbleStyle(engine->bubbleStyle());
+        art.setPanelSize(panelSize);
+        art.setPanelColumns(panelColumns);
+        art.setDark(darkPage);
+        art.selectLocalAvatar(engine->localAvatar());
+        art.setBackdrop(engine->backdrop());
+        Room& made = *room;
+        rooms.push_back(std::move(room));
+        buildRoom(made);
+        return made;
+    }
+    void forEachEngine(const std::function<void(ComicEngine&)>& apply) {
+        for (auto& room : rooms) apply(*room->engine);
+        pageDirty = true;
+    }
+    void updateTab(const Room& room) {
+        const std::string name = room.name.empty() ? "Room" : room.name;
+        gchar* escaped = g_markup_escape_text(name.c_str(), -1);
+        const std::string markup = room.unread ? std::string("<b>") + escaped + "</b>" : std::string(escaped);
+        g_free(escaped);
+        gtk_label_set_markup(GTK_LABEL(room.label), markup.c_str());
+        gtk_widget_set_visible(room.close, !room.name.empty());
+    }
+    // Points the window's page, transcript and engine at one room.
+    void showRoom(size_t at) {
+        active = at;
+        Room& room = *rooms[at];
+        engine = room.engine.get();
+        roomStack = room.stack;
+        page = room.picture;
+        pageScroll = room.scroll;
+        roomView = room.text;
+        pageWidth = 0;
+        pageDirty = true;
+        room.unread = false;
+        updateTab(room);
+    }
+    // Brings a room to the front: what you type and the room tools go there.
+    void activateRoom(size_t at, bool showTab) {
+        showRoom(at);
+        if (session && !current().name.empty()) session->focus(current().name);
+        if (showTab) {
+            switchingTabs = true;
+            gtk_notebook_set_current_page(GTK_NOTEBOOK(tabs), gtk_notebook_page_num(GTK_NOTEBOOK(tabs), roomStack));
+            switchingTabs = false;
+        }
+        if (session) setActionEnabled("sync-backdrop", session->isOperator());
+        updateTitle();
+        refreshMembers();
+    }
+    void tabSwitched(GtkWidget* child) {
+        if (switchingTabs) return;
+        for (size_t i = 0; i < rooms.size(); ++i)
+            if (rooms[i]->stack == child) { if (i != active || rooms[i]->unread) activateRoom(i, false); return; }
+    }
+    // Join a room, or bring forward one you are in already.
+    void joinRoom(const std::string& name) {
+        if (!session || name.empty()) return;
+        const int at = roomAt(name);
+        if (at >= 0) activateRoom(size_t(at), true);
+        else session->join(name);
+    }
+    void roomJoined(const std::string& name) {
+        int at = roomAt(name);
+        if (at < 0) {
+            if (rooms.size() == 1 && rooms[0]->name.empty()) at = 0;
+            else { addRoom(); at = int(rooms.size() - 1); }
+        }
+        Room& room = *rooms[size_t(at)];
+        room.name = name;
+        room.topic.clear();
+        room.stick = true;
+        room.engine->beginChannel(session->nick());
+        gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(room.text)), "", 0);
+        activateRoom(size_t(at), true);
+    }
+    void roomLeft(const std::string& name) {
+        const int at = roomAt(name);
+        if (at < 0) return;
+        if (properties && g_ascii_strcasecmp(properties->room.c_str(), name.c_str()) == 0)
+            gtk_window_destroy(GTK_WINDOW(properties->window));
+        if (rooms.size() == 1) {
+            // The last room: its tab stays, empty, for the next one.
+            Room& room = *rooms[0];
+            room.name.clear();
+            room.topic.clear();
+            room.unread = false;
+            room.engine->beginChannel({});
+            showRoom(0);
+            updateTitle();
+            refreshMembers();
+            return;
+        }
+        const size_t gone = size_t(at);
+        forgetRoomWidgets(*rooms[gone]);
+        switchingTabs = true;
+        gtk_notebook_remove_page(GTK_NOTEBOOK(tabs), gtk_notebook_page_num(GTK_NOTEBOOK(tabs), rooms[gone]->stack));
+        switchingTabs = false;
+        rooms.erase(rooms.begin() + std::ptrdiff_t(gone));
+        size_t next = active == gone ? std::min(gone, rooms.size() - 1) : active > gone ? active - 1 : active;
+        // The tab now showing wins, if it is a room.
+        GtkWidget* shown = gtk_notebook_get_nth_page(GTK_NOTEBOOK(tabs), gtk_notebook_get_current_page(GTK_NOTEBOOK(tabs)));
+        for (size_t i = 0; i < rooms.size(); ++i)
+            if (rooms[i]->stack == shown) next = i;
+        activateRoom(next, false);
+    }
+    // News in a room behind the one in front marks its tab.
+    void touched(Room& room) {
+        if (&room == &current()) pageDirty = true;
+        else if (!room.unread) { room.unread = true; updateTab(room); }
+    }
+
     // --- members and preview
     void refreshMembers() {
         while (GtkWidget* child = gtk_widget_get_first_child(memberList))
             gtk_flow_box_remove(GTK_FLOW_BOX(memberList), child);
-        const auto members = session && !session->channel().empty() ? engine.members() : std::vector<std::string>{};
+        const auto members = session && !session->channel().empty() ? engine->members() : std::vector<std::string>{};
         for (const auto& nick : members) {
             GtkWidget* cell = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
             GtkWidget* picture = gtk_image_new();
-            if (GdkTexture* texture = textureOf(engine.memberIcon(nick, 40, 2))) {
+            if (GdkTexture* texture = textureOf(engine->memberIcon(nick, 40, 2))) {
                 gtk_image_set_from_paintable(GTK_IMAGE(picture), GDK_PAINTABLE(texture));
                 g_object_unref(texture);
             }
@@ -1351,7 +1532,7 @@ private:
         const int width = std::max(120, gtk_widget_get_width(previewBox) ? gtk_widget_get_width(previewBox) : 220);
         // Adwaita's window colours; the art needs an opaque backdrop.
         const std::uint32_t background = darkTheme() ? 0xff242424u : 0xfff6f5f4u;
-        if (GdkTexture* texture = textureOf(engine.character({}, emotion, width, 210, 2, background))) {
+        if (GdkTexture* texture = textureOf(engine->character({}, emotion, width, 210, 2, background))) {
             gtk_picture_set_paintable(GTK_PICTURE(preview), GDK_PAINTABLE(texture));
             g_object_unref(texture);
         }
@@ -1359,7 +1540,7 @@ private:
 
     // --- page
     void idle() {
-        engine.pump();
+        engine->pump();
         if (session) session->tick();
         if (scripts) scripts->tick();
         const int width = gtk_widget_get_width(pageScroll);
@@ -1372,14 +1553,14 @@ private:
         if (!pageDirty || width <= 0 || textMode) return;
         pageDirty = false;
         const double scale = gtk_widget_get_scale_factor(window);
-        engine.setViewport(width, height, scale);
-        const Image image = engine.renderPage();
+        engine->setViewport(width, height, scale);
+        const Image image = engine->renderPage();
         if (GdkTexture* texture = textureOf(image)) {
             gtk_picture_set_paintable(GTK_PICTURE(page), GDK_PAINTABLE(texture));
             g_object_unref(texture);
             gtk_widget_set_size_request(page, int(image.width / image.scale), int(image.height / image.scale));
         }
-        if (stickToBottom) {
+        if (current().stick) {
             g_idle_add_once(+[](gpointer self) {
                 auto* w = static_cast<ChatWindow*>(self);
                 GtkAdjustment* a = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(w->pageScroll));
@@ -1413,9 +1594,6 @@ private:
         const std::string room = session ? session->channel() : std::string{};
         std::string title = network.empty() ? "Comic Chat" : network + " - " + (room.empty() ? "Status" : room);
         gtk_window_set_title(GTK_WINDOW(window), title.c_str());
-        GtkWidget* label = static_cast<GtkWidget*>(g_object_get_data(
-            G_OBJECT(gtk_notebook_get_tab_label(GTK_NOTEBOOK(tabs), roomStack)), "label"));
-        if (label) gtk_label_set_text(GTK_LABEL(label), room.empty() ? "Room" : room.c_str());
     }
 
     // --- sending
@@ -1466,7 +1644,7 @@ private:
         } else {
             std::string announcement;
             const std::string annotation =
-                engine.annotate(emotion, how == SpeechMode::think ? 1 : how == SpeechMode::whisper ? 2 : 0, announcement, !textMode);
+                engine->annotate(emotion, how == SpeechMode::think ? 1 : how == SpeechMode::whisper ? 2 : 0, announcement, !textMode);
             session->say(text, how, annotation, announcement);
         }
         gtk_editable_set_text(GTK_EDITABLE(input), "");
@@ -1499,7 +1677,7 @@ private:
         client.client = COMIC_CHAT_PRODUCT_VERSION " (GTK " + std::to_string(gtk_get_major_version()) + "." +
                         std::to_string(gtk_get_minor_version()) + ")";
         const bool inRoom = online && !session->channel().empty();
-        if (inRoom) client.people = int(engine.members().size());
+        if (inRoom) client.people = int(engine->members().size());
         if (request.local || !inRoom) {
             for (const auto& line : comic_sysinfo::format(system, &client, request.section, false)) appendStatus(line);
             if (!request.local) appendStatus("Not in a room: system information shown here only");
@@ -1524,12 +1702,12 @@ private:
         else if (verb == "whois" && !first.empty()) session->whois(first);
         else if (verb == "invite" && !first.empty()) session->invite(first, tail.substr(0, tail.find(' ')));
         else if (verb == "topic" && !session->channel().empty() && !rest.empty()) session->setTopic(rest);
-        else if (verb == "topic") appendStatus(roomTopic.empty() ? "No topic" : "Topic: " + roomTopic);
+        else if (verb == "topic") appendStatus(current().topic.empty() ? "No topic" : "Topic: " + current().topic);
         else if (verb == "kick" && !first.empty()) { if (!session->kick(first, tail)) appendStatus("Only a room operator can do that"); }
         else if (verb == "list") showRoomList();
         else if (verb == "help") appendStatus(comic_help::kCommands);
-        else if (verb == "join") session->join(rest);
-        else if (verb == "part" || verb == "leave") session->part();
+        else if (verb == "join") joinRoom(rest);
+        else if (verb == "part" || verb == "leave") session->part(first);
         else if (verb == "nick") session->raw("NICK " + rest);
         else if (verb == "quote" || verb == "raw") session->raw(rest);
         else session->raw(g_ascii_strup(verb.c_str(), -1) + (rest.empty() ? "" : " " + rest));
@@ -1623,63 +1801,61 @@ private:
             gtk_widget_set_tooltip_text(tlsLabel, protection.c_str());
         };
         e.network = [this](const std::string&) { updateTitle(); };
-        e.joined = [this](const std::string&) {
-            engine.beginChannel(session->nick());
-            gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(roomView)), "", 0);
-            gtk_notebook_set_current_page(GTK_NOTEBOOK(tabs), 1);
-            pageDirty = true;
-            updateTitle();
-            refreshMembers();
-        };
-        e.left = [this](const std::string&) {
-            engine.beginChannel({});
-            roomTopic.clear();
-            if (properties) gtk_window_destroy(GTK_WINDOW(properties->window));
-            pageDirty = true;
-            updateTitle();
-            refreshMembers();
-        };
+        e.joined = [this](const std::string& room) { roomJoined(room); };
+        e.left = [this](const std::string& room) { roomLeft(room); };
         e.names = [this](const std::vector<std::string>& nicks) {
-            for (const auto& nick : nicks) engine.join(nick);
-            pageDirty = true;
-            refreshMembers();
+            Room& room = eventRoom();
+            for (const auto& nick : nicks) room.engine->join(nick);
+            if (&room == &current()) { pageDirty = true; refreshMembers(); }
         };
         e.userJoined = [this](const std::string& nick) {
-            engine.join(nick);
-            append(roomView, nick + " has joined");
-            pageDirty = true;
-            refreshMembers();
+            Room& room = eventRoom();
+            room.engine->join(nick);
+            append(room.text, nick + " has joined");
+            touched(room);
+            if (&room == &current()) refreshMembers();
         };
         e.userLeft = [this](const std::string& nick, const std::string& reason) {
-            engine.leave(nick);
-            append(roomView, nick + " has left" + (reason.empty() ? "" : " (" + reason + ")"));
-            pageDirty = true;
-            refreshMembers();
+            Room& room = eventRoom();
+            room.engine->leave(nick);
+            append(room.text, nick + " has left" + (reason.empty() ? "" : " (" + reason + ")"));
+            touched(room);
+            if (&room == &current()) refreshMembers();
         };
         e.renamed = [this](const std::string& from, const std::string& to) {
-            engine.rename(from, to);
-            append(roomView, from + " is now known as " + to);
+            // A new name shows in every room that person is in.
+            for (auto& room : rooms) {
+                const auto members = room->engine->members();
+                const bool there = std::any_of(members.begin(), members.end(), [&](const std::string& nick) {
+                    return g_ascii_strcasecmp(nick.c_str(), from.c_str()) == 0;
+                });
+                if (!there) continue;
+                room->engine->rename(from, to);
+                append(room->text, from + " is now known as " + to);
+            }
+            pageDirty = true;
             refreshMembers();
             updateTitle();
         };
         e.message = [this](const std::string& nick, const std::string& text, bool action, bool self) {
+            Room& room = eventRoom();
             if (action) {
-                engine.addAction(nick, text);
-                append(roomView, "* " + nick + " " + text);
+                room.engine->addAction(nick, text);
+                append(room.text, "* " + nick + " " + text);
             } else {
-                engine.addMessage(nick, text);
+                room.engine->addMessage(nick, text);
                 if (text.rfind("# Appears as ", 0) != 0) {
-                    const std::string plain = engine.plainText(text);
-                    append(roomView, nick + ": " + plain);
-                    if (!self && notifyOn("mentions") && mentionsMe(plain) && session)
-                        alertUser(nick + " in " + session->channel(), plain);
+                    const std::string plain = room.engine->plainText(text);
+                    append(room.text, nick + ": " + plain);
+                    if (!self && notifyOn("mentions") && mentionsMe(plain))
+                        alertUser(nick + " in " + room.name, plain);
                 }
             }
-            pageDirty = true;
+            touched(room);
         };
         e.closed = [this](const std::string&) { closeConnection(); };
-        e.announce = [this] { return engine.announcement(); };
-        e.character = [this] { return engine.characterName(); };
+        e.announce = [this] { return eventRoom().engine->announcement(); };
+        e.character = [this] { return eventRoom().engine->characterName(); };
         e.profile = [] { return configString("profile", "text"); };
         e.profileArrived = [this](const std::string& nick, const std::string& profile) {
             appendRoom(nick + "'s profile:  " + profile);
@@ -1690,10 +1866,12 @@ private:
             if (notifyOn("private")) alertUser("Private message from " + from, text);
         };
         e.topic = [this](const std::string& setter, const std::string& text) {
-            roomTopic = text;
-            append(roomView, setter.empty() ? "Topic: " + text : setter + " changed the topic to: " + text);
-            if (properties && properties->topic && session &&
-                g_ascii_strcasecmp(properties->room.c_str(), session->channel().c_str()) == 0) {
+            Room& room = eventRoom();
+            room.topic = text;
+            append(room.text, setter.empty() ? "Topic: " + text : setter + " changed the topic to: " + text);
+            if (!setter.empty()) touched(room);
+            if (properties && properties->topic &&
+                g_ascii_strcasecmp(properties->room.c_str(), room.name.c_str()) == 0) {
                 gtk_editable_set_text(GTK_EDITABLE(properties->topic), text.c_str());
                 properties->topicWas = text;
             }
@@ -1708,13 +1886,14 @@ private:
         e.watched = [this](const std::string& nick, bool isOnline) { watchChanged(nick, isOnline); };
         e.backdrop = [this](const std::string& who, const std::string& backdrop) {
             const std::string title = comic_data::backdrop_title(backdrop);
-            if (!engine.setRoomBackdrop(backdrop)) {
-                appendStatus((who.empty() ? std::string("This room") : who) + " uses the backdrop " + title +
+            Room& room = eventRoom();
+            if (!room.engine->setRoomBackdrop(backdrop)) {
+                appendStatus((who.empty() ? room.name : who) + " uses the backdrop " + title +
                              ", which your art doesn't have");
                 return;
             }
-            if (!who.empty()) append(roomView, who + " changed the room's backdrop to " + title);
-            pageDirty = true;
+            if (!who.empty()) append(room.text, who + " changed the room's backdrop to " + title);
+            touched(room);
         };
         return e;
     }
@@ -1732,16 +1911,16 @@ private:
     }
     void setTextMode(bool on) {
         textMode = on;
-        gtk_stack_set_visible_child_name(GTK_STACK(roomStack), on ? "text" : "comic");
-        gtk_notebook_set_current_page(GTK_NOTEBOOK(tabs), 1);
+        for (auto& room : rooms) gtk_stack_set_visible_child_name(GTK_STACK(room->stack), on ? "text" : "comic");
+        gtk_notebook_set_current_page(GTK_NOTEBOOK(tabs), gtk_notebook_page_num(GTK_NOTEBOOK(tabs), roomStack));
         pageDirty = true;
     }
     void chooseFromList(const char* title, const std::vector<std::string>& choices, void (*apply)(ChatWindow*, const std::string&));
 public:
-    void setBubbles(int style) { engine.setBubbleStyle(style); pageDirty = true; }
-    void setPanelColumns(int columns) { engine.setPanelColumns(columns); pageDirty = true; }
-    void setPanelSize(int size) { engine.setPanelSize(size); pageDirty = true; }
-    void setDark(bool dark) { engine.setDark(dark); pageDirty = true; refreshPreview(); }
+    void setBubbles(int style) { forEachEngine([&](ComicEngine& art) { art.setBubbleStyle(style); }); }
+    void setPanelColumns(int columns) { panelColumns = columns; forEachEngine([&](ComicEngine& art) { art.setPanelColumns(columns); }); }
+    void setPanelSize(int size) { panelSize = size; forEachEngine([&](ComicEngine& art) { art.setPanelSize(size); }); }
+    void setDark(bool dark) { darkPage = dark; forEachEngine([&](ComicEngine& art) { art.setDark(dark); }); refreshPreview(); }
     void selfTestShots();
 };
 
@@ -1805,13 +1984,14 @@ void ChatWindow::addActions() {
             gtk_notebook_set_current_page(GTK_NOTEBOOK(static_cast<ChatWindow*>(self)->tabs), 0);
         }, nullptr, nullptr, nullptr, {}},
         {"room-tab", +[](GSimpleAction*, GVariant*, gpointer self) {
-            gtk_notebook_set_current_page(GTK_NOTEBOOK(static_cast<ChatWindow*>(self)->tabs), 1);
+            auto* w = static_cast<ChatWindow*>(self);
+            w->activateRoom(w->active, true);
         }, nullptr, nullptr, nullptr, {}},
         {"add-favorite", +[](GSimpleAction*, GVariant*, gpointer self) { static_cast<ChatWindow*>(self)->addFavorite(); }, nullptr, nullptr, nullptr, {}},
         {"character", +[](GSimpleAction*, GVariant*, gpointer self) {
             auto* w = static_cast<ChatWindow*>(self);
-            w->chooseFromList("Choose Character", w->engine.avatars(), +[](ChatWindow* win, const std::string& name) {
-                win->engine.selectLocalAvatar(name);
+            w->chooseFromList("Choose Character", w->engine->avatars(), +[](ChatWindow* win, const std::string& name) {
+                win->forEachEngine([&](ComicEngine& art) { art.selectLocalAvatar(name); });
                 if (win->session) win->session->announceCharacter();
                 setConfigString("view", "character", name);
                 win->refreshPreview();
@@ -1821,8 +2001,8 @@ void ChatWindow::addActions() {
         }, nullptr, nullptr, nullptr, {}},
         {"backdrop", +[](GSimpleAction*, GVariant*, gpointer self) {
             auto* w = static_cast<ChatWindow*>(self);
-            w->chooseFromList("Choose Backdrop", w->engine.backdrops(), +[](ChatWindow* win, const std::string& name) {
-                win->engine.setBackdrop(name);
+            w->chooseFromList("Choose Backdrop", w->engine->backdrops(), +[](ChatWindow* win, const std::string& name) {
+                win->forEachEngine([&](ComicEngine& art) { art.setBackdrop(name); });
                 win->pageDirty = true;
             });
         }, nullptr, nullptr, nullptr, {}},
@@ -1830,7 +2010,7 @@ void ChatWindow::addActions() {
     g_action_map_add_action_entries(G_ACTION_MAP(window), entries, G_N_ELEMENTS(entries), this);
     setActionEnabled("sync-backdrop", false);  // until you are a room operator
     const std::string character = configString("view", "character");
-    if (!character.empty()) engine.selectLocalAvatar(character);
+    if (!character.empty()) engine->selectLocalAvatar(character);
 }
 
 void ChatWindow::chooseFromList(const char* title, const std::vector<std::string>& choices,
@@ -2410,6 +2590,7 @@ void ChatWindow::connectTo(const SavedServer& target, const std::string& nick) {
     options.flood = &flood;
     options.scripts = scripts.get();
     options.watch = watchedPeople();
+    options.multipleRooms = true;  // a tab for each room you join
     watchOnline.clear();
     awayNow = false;
     if (GAction* away = g_action_map_lookup_action(G_ACTION_MAP(window), "away"))

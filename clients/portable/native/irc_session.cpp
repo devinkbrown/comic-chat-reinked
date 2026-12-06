@@ -79,7 +79,7 @@ comic_sysinfo::ClientStats IrcSession::stats() const {
     s.bytesOut = bytesOut_;
     s.linesIn = linesIn_;
     s.linesOut = linesOut_;
-    s.rooms = channel_.empty() ? 0 : 1;
+    s.rooms = int(roster_.rooms().size());
     return s;
 }
 
@@ -193,11 +193,11 @@ void IrcSession::disconnected(const std::string& reason) {
     registered_ = false;
     outbox_.clear();
     if (options_.flood) options_.flood->reset();
-    if (!channel_.empty() && events_.left) events_.left(channel_);
-    channel_.clear();
+    for (const auto& room : roster_.rooms()) roomEvent(room, events_.left, room);
     roster_.reset(nick_);
+    pendingNames_.clear();
     profileRequests_.clear();
-    backdropPairs_.reset();
+    backdropPairs_.clear();
     noteOperator();
     if (!was && events_.status) events_.status(reason.empty() ? "Disconnected" : reason);
 }
@@ -230,7 +230,14 @@ void IrcSession::handle(const ircv3::Message& m) {
     const std::string& cmd = m.command;
     const std::string who = nickOf(m.prefix);
     auto param = [&](size_t i) { return i < p.size() ? p[i] : std::string{}; };
-    roster_.receive(m);
+    const auto change = roster_.receive(m);
+    using Kind = ircv3::Session::Change::Kind;
+    // The joined room a parameter names, as first joined, or empty.
+    auto joinedRoom = [&](const std::string& name) {
+        for (const auto& room : roster_.rooms())
+            if (fold(room) == fold(name)) return room;
+        return std::string{};
+    };
     for (const auto& reply : caps_.receive(m)) writeLine(reply);
     if (cmd == "CAP") return;
     if (cmd == "PING") { writeLine("PONG :" + param(0)); return; }
@@ -271,56 +278,59 @@ void IrcSession::handle(const ircv3::Message& m) {
         return;
     }
     if (cmd == "353") {
+        if (change.kind != Kind::members) return;
+        auto& pending = pendingNames_[fold(change.room)];
         std::istringstream names(param(p.size() ? p.size() - 1 : 0));
         std::string nick;
-        while (names >> nick) {
+        while (names >> nick && pending.size() < ircv3::Session::max_members) {
             std::string_view name = nick;
             syntax_.strip_prefixes(name);
             // userhost-in-names: nick!user@host
             name = name.substr(0, name.find('!'));
-            if (!name.empty()) pendingNames_.emplace_back(name);
+            if (!name.empty()) pending.emplace_back(name);
         }
         return;
     }
     if (cmd == "366") {
-        if (events_.names) events_.names(pendingNames_);
-        pendingNames_.clear();
+        const std::string room = joinedRoom(param(1));
+        const auto pending = pendingNames_.find(fold(param(1)));
+        if (!room.empty() && pending != pendingNames_.end()) roomEvent(room, events_.names, pending->second);
+        if (pending != pendingNames_.end()) pendingNames_.erase(pending);
         return;
     }
     if (cmd == "JOIN") {
-        const std::string room = param(0);
-        if (fold(who) == fold(nick_)) {
-            channel_ = room;
-            pendingNames_.clear();
-            if (options_.flood) options_.flood->reset();
-            if (events_.joined) events_.joined(room);
-            if (events_.status) events_.status("Joined " + room);
-            comicPeers_.clear();
-            backdropPairs_.reset();
+        if (change.kind == Kind::joined) {
+            const std::string& room = change.room;
+            pendingNames_.erase(fold(room));
+            if (change.changed) {
+                if (options_.flood) options_.flood->reset();
+                backdropPairs_[fold(room)].reset();
+                roomEvent(room, events_.joined, room);
+                if (events_.status) events_.status("Joined " + room);
+                comicPeers_.clear();
+            }
             announceCharacter();
-        } else if (fold(room) == fold(channel_)) {
+        } else if (change.kind == Kind::member_joined) {
             flooded(comic_flood::Event::join, m.prefix);
-            if (events_.userJoined) events_.userJoined(who);
+            roomEvent(change.room, events_.userJoined, who);
         }
         return;
     }
     if (cmd == "PART" || cmd == "KICK") {
-        const std::string room = param(0);
-        const std::string gone = cmd == "KICK" ? param(1) : who;
-        if (fold(room) != fold(channel_)) return;
-        if (fold(gone) == fold(nick_)) {
-            if (events_.left) events_.left(channel_);
-            if (events_.status) events_.status("Left " + channel_);
-            channel_.clear();
-        } else {
+        if (change.kind == Kind::left) {
+            pendingNames_.erase(fold(change.room));
+            backdropPairs_.erase(fold(change.room));
+            roomEvent(change.room, events_.left, change.room);
+            if (events_.status) events_.status("Left " + change.room);
+        } else if (change.kind == Kind::member_left) {
             if (cmd == "PART") flooded(comic_flood::Event::part, m.prefix);
-            if (events_.userLeft) events_.userLeft(gone, cmd == "KICK" ? param(2) : param(1));
+            roomEvent(change.room, events_.userLeft, change.who, cmd == "KICK" ? param(2) : param(1));
         }
         return;
     }
     if (cmd == "QUIT") {
         flooded(comic_flood::Event::part, m.prefix);
-        if (events_.userLeft) events_.userLeft(who, param(0));
+        for (const auto& room : change.rooms) roomEvent(room, events_.userLeft, who, param(0));
         return;
     }
     if (cmd == "NICK") {
@@ -329,12 +339,12 @@ void IrcSession::handle(const ircv3::Message& m) {
         if (events_.renamed) events_.renamed(who, param(0));
         return;
     }
-    if (!channel_.empty() && ((cmd == "PROP" && p.size() >= 3 && fold(param(0)) == fold(channel_)) ||
-                              (cmd == "818" && p.size() >= 4 && fold(param(1)) == fold(channel_)))) {
+    if ((cmd == "PROP" && p.size() >= 3) || (cmd == "818" && p.size() >= 4)) {
+        const std::string room = joinedRoom(cmd == "PROP" ? param(0) : param(1));
         const std::string& key = cmd == "PROP" ? p[1] : p[2];
-        if (key.size() == 2 && (key[0] == 'b' || key[0] == 'B') && (key[1] == 'k' || key[1] == 'K')) {
+        if (!room.empty() && key.size() == 2 && (key[0] == 'b' || key[0] == 'B') && (key[1] == 'k' || key[1] == 'K')) {
             const auto backdrop = comic_data::backdrop_of_property(p.back());
-            if (!backdrop.empty() && events_.backdrop) events_.backdrop({}, backdrop);
+            if (!backdrop.empty()) roomEvent(room, events_.backdrop, std::string{}, backdrop);
             return;
         }
     }
@@ -342,13 +352,13 @@ void IrcSession::handle(const ircv3::Message& m) {
         if (events_.status) events_.status(who + " invites you to " + param(1));
         return;
     }
-    if (cmd == "TOPIC" && p.size() >= 2 && !channel_.empty() && fold(param(0)) == fold(channel_)) {
-        if (events_.topic) events_.topic(who, param(1));
-        else if (events_.status) events_.status(who + " changed the topic to: " + param(1));
+    if (cmd == "TOPIC" && p.size() >= 2 && !joinedRoom(param(0)).empty()) {
+        if (events_.topic) roomEvent(joinedRoom(param(0)), events_.topic, who, param(1));
+        else if (events_.status) events_.status(who + " changed the topic of " + param(0) + " to: " + param(1));
         return;
     }
-    if (cmd == "332" && p.size() >= 3 && !channel_.empty() && fold(param(1)) == fold(channel_) && events_.topic) {
-        events_.topic({}, param(2));
+    if (cmd == "332" && p.size() >= 3 && !joinedRoom(param(1)).empty() && events_.topic) {
+        roomEvent(joinedRoom(param(1)), events_.topic, std::string{}, param(2));
         return;
     }
     if (cmd == "321" && events_.listBegin) { events_.listBegin(); return; }
@@ -402,22 +412,22 @@ void IrcSession::handle(const ircv3::Message& m) {
             return;
         }
         if (scripted()) return;
+        const std::string room = joinedRoom(target);
         if (cmd == "PRIVMSG" && !action && m.prefix.find('!') != std::string::npos && fold(who) != fold(nick_)) {
             if (fold(target) == fold(nick_) && privateComicData(who, text)) return;
-            if (!channel_.empty() && fold(target) == fold(channel_) && text.rfind("# Appears as ", 0) == 0)
-                answerComicUser(who);
+            if (!room.empty() && text.rfind("# Appears as ", 0) == 0) answerComicUser(who);
             // A backdrop for the room counts only from an operator; it is never
             // shown. Your own comes back with echo-message: you have it already.
-            if (!channel_.empty() && fold(target) == fold(channel_) && comic_data::is_backdrop(text)) {
+            if (!room.empty() && comic_data::is_backdrop(text)) {
                 const auto backdrop = comic_data::backdrop_of(text);
-                if (backdrop && !backdrop->empty() && fold(who) != fold(nick_) && roster_.is_operator(who) &&
-                    backdropPairs_.fresh(fold(who), text, *backdrop) && events_.backdrop)
-                    events_.backdrop(who, *backdrop);
+                if (backdrop && !backdrop->empty() && fold(who) != fold(nick_) && roster_.is_operator(room, who) &&
+                    backdropPairs_[fold(room)].fresh(fold(who), text, *backdrop))
+                    roomEvent(room, events_.backdrop, who, *backdrop);
                 return;
             }
         }
-        if (cmd == "PRIVMSG" && !channel_.empty() && fold(target) == fold(channel_)) {
-            if (events_.message) events_.message(who, text, action, false);
+        if (cmd == "PRIVMSG" && !room.empty()) {
+            roomEvent(room, events_.message, who, text, action, false);
         } else if (cmd == "PRIVMSG" && events_.privateMessage && fold(target) == fold(nick_) &&
                    m.prefix.find('!') != std::string::npos) {
             events_.privateMessage(who, text, action);
@@ -440,18 +450,18 @@ void IrcSession::listRooms() {
 }
 
 void IrcSession::requestModes() {
-    if (!channel_.empty()) queue("MODE " + channel_);
+    if (!channel().empty()) queue("MODE " + channel());
 }
 
 bool IrcSession::setTopic(const std::string& topic) {
-    if (channel_.empty() || topic.find_first_of("\r\n") != std::string::npos) return false;
-    queue("TOPIC " + channel_ + " :" + topic);
+    if (channel().empty() || topic.find_first_of("\r\n") != std::string::npos) return false;
+    queue("TOPIC " + channel() + " :" + topic);
     return true;
 }
 
 bool IrcSession::setModes(const std::string& change) {
-    if (channel_.empty() || !isOperator() || change.empty() || change.find_first_of("\r\n") != std::string::npos) return false;
-    queue("MODE " + channel_ + " " + change);
+    if (channel().empty() || !isOperator() || change.empty() || change.find_first_of("\r\n") != std::string::npos) return false;
+    queue("MODE " + channel() + " " + change);
     return true;
 }
 
@@ -466,26 +476,26 @@ void IrcSession::whois(const std::string& nick) {
 }
 
 void IrcSession::invite(const std::string& nick, const std::string& room) {
-    const std::string where = room.empty() ? channel_ : room;
+    const std::string where = room.empty() ? channel() : room;
     if (registered_ && plainWord(nick) && plainWord(where)) queue("INVITE " + nick + " " + where);
 }
 
 bool IrcSession::memberMode(const std::string& nick, const std::string& mode) {
     if (mode != "+o" && mode != "-o" && mode != "+v" && mode != "-v") return false;
-    if (channel_.empty() || !isOperator() || !plainWord(nick)) return false;
-    queue("MODE " + channel_ + " " + mode + " " + nick);
+    if (channel().empty() || !isOperator() || !plainWord(nick)) return false;
+    queue("MODE " + channel() + " " + mode + " " + nick);
     return true;
 }
 
 bool IrcSession::kick(const std::string& nick, const std::string& reason) {
-    if (channel_.empty() || !isOperator() || !plainWord(nick) || reason.find_first_of("\r\n") != std::string::npos) return false;
-    queue("KICK " + channel_ + " " + nick + (reason.empty() ? std::string() : " :" + reason));
+    if (channel().empty() || !isOperator() || !plainWord(nick) || reason.find_first_of("\r\n") != std::string::npos) return false;
+    queue("KICK " + channel() + " " + nick + (reason.empty() ? std::string() : " :" + reason));
     return true;
 }
 
 bool IrcSession::ban(const std::string& nick, const std::string& reason) {
-    if (channel_.empty() || !isOperator() || !plainWord(nick)) return false;
-    queue("MODE " + channel_ + " +b " + nick + "!*@*");
+    if (channel().empty() || !isOperator() || !plainWord(nick)) return false;
+    queue("MODE " + channel() + " +b " + nick + "!*@*");
     return kick(nick, reason);
 }
 
@@ -516,26 +526,31 @@ void IrcSession::watch(const std::vector<std::string>& nicks, bool add) {
 
 void IrcSession::say(const std::string& text, SpeechMode mode, const std::string& annotation,
                      const std::string& announcement) {
-    if (channel_.empty() || text.empty()) return;
+    const std::string room = channel();
+    if (room.empty() || text.empty()) return;
     if (mode == SpeechMode::action) {
-        queue("PRIVMSG " + channel_ + " :\001ACTION " + text + "\001");
-        if (events_.message) events_.message(nick_, text, true, true);
+        queue("PRIVMSG " + room + " :\001ACTION " + text + "\001");
+        roomEvent(room, events_.message, nick_, text, true, true);
         return;
     }
     if (!announcement.empty()) {
-        queue("PRIVMSG " + channel_ + " :" + announcement);
-        if (events_.message) events_.message(nick_, announcement, false, true);
+        queue("PRIVMSG " + room + " :" + announcement);
+        roomEvent(room, events_.message, nick_, announcement, false, true);
     }
-    queue("PRIVMSG " + channel_ + " :" + annotation + text);
-    if (events_.message) events_.message(nick_, annotation + text, false, true);
+    queue("PRIVMSG " + room + " :" + annotation + text);
+    roomEvent(room, events_.message, nick_, annotation + text, false, true);
 }
 
 void IrcSession::announceCharacter() {
-    if (channel_.empty() || !events_.announce) return;
+    const std::string room = channel();
+    if (room.empty() || !events_.announce) return;
+    // The announcement is the room's: the interface may keep one per room.
+    std::string outer = std::exchange(eventRoom_, room);
     const std::string announcement = events_.announce();
+    eventRoom_ = std::move(outer);
     if (announcement.empty()) return;
-    queue("PRIVMSG " + channel_ + " :" + announcement);
-    if (events_.message) events_.message(nick_, announcement, false, true);
+    queue("PRIVMSG " + room + " :" + announcement);
+    roomEvent(room, events_.message, nick_, announcement, false, true);
 }
 
 // The original answers a new Comic Chat user's announcement in the room with
@@ -549,7 +564,15 @@ void IrcSession::answerComicUser(const std::string& who) {
 bool IrcSession::privateComicData(const std::string& who, const std::string& text) {
     if (text.rfind("# Appears as ", 0) == 0) {
         comicPeers_.insert(fold(who));
-        if (!channel_.empty() && events_.message) events_.message(who, text, false, false);
+        // Their character, for every room you share (the room in focus when
+        // no room lists them yet).
+        bool placed = false;
+        for (const auto& room : roster_.rooms())
+            if (roster_.member(room, who)) {
+                roomEvent(room, events_.message, who, text, false, false);
+                placed = true;
+            }
+        if (!placed && !channel().empty()) roomEvent(channel(), events_.message, who, text, false, false);
         return true;
     }
     if (text.rfind("# GetCharInfo", 0) == 0) {
@@ -591,7 +614,7 @@ bool IrcSession::requestProfile(const std::string& nick) {
 }
 
 void IrcSession::noteOperator() {
-    const bool now = registered_ && !channel_.empty() && roster_.is_operator(nick_);
+    const bool now = registered_ && !channel().empty() && roster_.is_operator(nick_);
     if (now == operator_) return;
     operator_ = now;
     if (events_.operatorChanged) events_.operatorChanged(now);
@@ -599,20 +622,29 @@ void IrcSession::noteOperator() {
 
 bool IrcSession::syncBackdrop(const std::string& backdrop) {
     const auto key = comic_data::backdrop_key(backdrop);
-    if (channel_.empty() || key.empty() || !roster_.is_operator(nick_)) return false;
-    for (const auto& line : comic_data::backdrop_messages(key)) queue("PRIVMSG " + channel_ + " :" + line);
+    if (channel().empty() || key.empty() || !roster_.is_operator(nick_)) return false;
+    for (const auto& line : comic_data::backdrop_messages(key)) queue("PRIVMSG " + channel() + " :" + line);
     return true;
 }
 
 void IrcSession::join(const std::string& channel) {
-    if (channel.empty()) return;
-    if (!channel_.empty() && fold(channel_) != fold(channel)) part();
+    if (channel.empty() || channel.find_first_of(" ,\r\n") != std::string::npos) return;
+    if (!options_.multipleRooms && !this->channel().empty() && fold(this->channel()) != fold(channel)) part();
+    // Already there: just bring it into focus.
+    if (focus(channel)) return;
     writeLine("JOIN " + channel);
 }
 
-void IrcSession::part() {
-    if (channel_.empty()) return;
-    writeLine("PART " + channel_);
+bool IrcSession::focus(const std::string& room) {
+    if (!roster_.focus(room)) return false;
+    noteOperator();
+    return true;
+}
+
+void IrcSession::part(const std::string& room) {
+    const std::string target = room.empty() ? channel() : room;
+    if (target.empty() || !roster_.in_room(target)) return;
+    writeLine("PART " + target);
 }
 
 void IrcSession::quit() {

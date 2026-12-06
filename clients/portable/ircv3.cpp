@@ -1038,8 +1038,8 @@ void Session::reset(std::string nick) {
     casemapping_ = "rfc1459";
     syntax_ = {};
     registered_ = false;
-    members_.clear();
-    status_.clear();
+    joins_ = 0;
+    rooms_.clear();
 }
 
 std::string fold_name(std::string_view name, std::string_view casemapping) {
@@ -1089,25 +1089,61 @@ bool Session::same(std::string_view a, std::string_view b) const {
     return a.size() == b.size() && fold(a) == fold(b);
 }
 
-bool Session::add(std::string_view nick) {
-    if (!valid_nick(nick) || (members_.size() >= max_members && !member(nick))) return false;
-    members_.insert_or_assign(fold(nick), std::string(nick));
+const Session::Room* Session::find(std::string_view room) const {
+    if (room.empty()) return nullptr;
+    const auto found = rooms_.find(fold(room));
+    return found == rooms_.end() ? nullptr : &found->second;
+}
+
+Session::Room* Session::find(std::string_view room) {
+    return const_cast<Room*>(std::as_const(*this).find(room));
+}
+
+bool Session::add(Room& room, std::string_view nick) {
+    const auto key = fold(nick);
+    if (!valid_nick(nick) || (room.members.size() >= max_members && !room.members.contains(key))) return false;
+    room.members.insert_or_assign(key, std::string(nick));
     return true;
 }
 
-bool Session::is_operator(std::string_view nick) const {
-    const auto found = status_.find(fold(nick));
-    if (found == status_.end()) return false;
-    for (const char mode : found->second)
+bool Session::member(std::string_view room, std::string_view nick) const {
+    const Room* found = find(room);
+    return found && found->members.contains(fold(nick));
+}
+
+bool Session::is_operator(std::string_view room, std::string_view nick) const {
+    const Room* found = find(room);
+    if (!found) return false;
+    const auto status = found->status.find(fold(nick));
+    if (status == found->status.end()) return false;
+    for (const char mode : status->second)
         if (mode != 'h' && syntax_.rank(mode) >= 2) return true;
     return false;
 }
 
-std::vector<std::string> Session::members() const {
+std::vector<std::string> Session::members(std::string_view room) const {
     std::vector<std::string> result;
-    result.reserve(members_.size());
-    for (const auto& [key, shown] : members_) result.push_back(shown);
+    const Room* found = find(room);
+    if (!found) return result;
+    result.reserve(found->members.size());
+    for (const auto& [key, shown] : found->members) result.push_back(shown);
     return result;
+}
+
+std::vector<std::string> Session::rooms() const {
+    std::vector<const Room*> joined;
+    for (const auto& [key, room] : rooms_) joined.push_back(&room);
+    std::sort(joined.begin(), joined.end(), [](const Room* a, const Room* b) { return a->order < b->order; });
+    std::vector<std::string> result;
+    for (const Room* room : joined) result.push_back(room->name);
+    return result;
+}
+
+bool Session::focus(std::string_view room) {
+    const Room* found = find(room);
+    if (!found) return false;
+    channel_ = found->name;
+    return true;
 }
 
 Session::Change Session::receive(const Message& message) {
@@ -1138,32 +1174,56 @@ Session::Change Session::receive(const Message& message) {
             const auto value = option.substr(12);
             if (value != "ascii" && value != "rfc1459" && value != "strict-rfc1459") continue;
             casemapping_ = std::string(value);
-            std::map<std::string, std::string, std::less<>> refolded;
-            for (auto& [key, shown] : members_) refolded.insert_or_assign(fold(shown), std::move(shown));
-            members_ = std::move(refolded);
+            std::map<std::string, Room, std::less<>> rooms;
+            for (auto& [key, room] : rooms_) {
+                std::map<std::string, std::string, std::less<>> members, status;
+                // Status is keyed like the members: refold both from the shown name.
+                for (auto& [nick, shown] : room.members) {
+                    const auto key = fold(shown);
+                    if (const auto modes = room.status.find(nick); modes != room.status.end())
+                        status.insert_or_assign(key, std::move(modes->second));
+                    members.insert_or_assign(key, std::move(shown));
+                }
+                room.members = std::move(members);
+                room.status = std::move(status);
+                const auto folded = fold(room.name);
+                rooms.insert_or_assign(folded, std::move(room));
+            }
+            rooms_ = std::move(rooms);
         }
         return change;
     }
     const std::string who(nick_of(message.prefix));
     if (command == "JOIN" && !p.empty()) {
-        const auto& room = p[0];
-        if (!syntax_.is_channel(room)) return change;
+        const auto& name = p[0];
+        if (!syntax_.is_channel(name)) return change;
         change.who = who;
         if (same(who, nick_)) {
+            Room* room = find(name);
+            change.changed = room == nullptr;
+            if (!room) {
+                if (rooms_.size() >= max_rooms) return change;
+                room = &rooms_[fold(name)];
+                room->name = name;
+                room->order = joins_++;
+            }
             change.kind = Kind::joined;
             change.self = true;
-            change.changed = !joined() || !same(room, channel_);
-            channel_ = room;
-            if (change.changed) members_.clear(), status_.clear();
-            add(nick_);
-        } else if (joined() && same(room, channel_) && add(who)) {
+            change.room = room->name;
+            channel_ = room->name;
+            add(*room, nick_);
+        } else if (Room* room = find(name); room && add(*room, who)) {
             change.kind = Kind::member_joined;
+            change.room = room->name;
             change.changed = true;
         }
         return change;
     }
-    if (command == "353" && joined() && p.size() >= 4 && same(p[2], channel_)) {
+    if (command == "353" && p.size() >= 4) {
+        Room* room = find(p[2]);
+        if (!room) return change;
         change.kind = Kind::members;
+        change.room = room->name;
         std::string_view list = p[3];
         while (!list.empty()) {
             const auto space = list.find(' ');
@@ -1177,60 +1237,71 @@ Session::Change Session::receive(const Message& message) {
                 entry.remove_prefix(1);
             }
             entry = nick_of(entry);
-            if (add(entry)) {
+            if (add(*room, entry)) {
                 change.members.emplace_back(entry);
-                if (modes.empty()) status_.erase(fold(entry));
-                else status_.insert_or_assign(fold(entry), std::move(modes));
+                if (modes.empty()) room->status.erase(fold(entry));
+                else room->status.insert_or_assign(fold(entry), std::move(modes));
             }
         }
         return change;
     }
-    if ((command == "PART" || command == "KICK") && joined() && !p.empty() && same(p[0], channel_)) {
-        if (command == "KICK" && p.size() < 2) return change;
+    if ((command == "PART" || command == "KICK") && !p.empty()) {
+        Room* room = find(p[0]);
+        if (!room || (command == "KICK" && p.size() < 2)) return change;
         change.who = command == "KICK" ? p[1] : who;
         change.self = same(change.who, nick_);
+        change.room = room->name;
         if (change.self) {
             change.kind = Kind::left;
             change.changed = true;
-            channel_.clear();
-            members_.clear();
-            status_.clear();
+            if (same(room->name, channel_)) channel_.clear();
+            rooms_.erase(fold(room->name));
         } else {
             change.kind = Kind::member_left;
-            change.changed = members_.erase(fold(change.who)) != 0;
-            status_.erase(fold(change.who));
+            change.changed = room->members.erase(fold(change.who)) != 0;
+            room->status.erase(fold(change.who));
         }
         return change;
     }
     // Member status changes: +o, -o and the rest of the server's PREFIX modes.
-    if (command == "MODE" && joined() && p.size() >= 2 && same(p[0], channel_)) {
+    if (command == "MODE" && p.size() >= 2) {
+        Room* room = find(p[0]);
+        if (!room) return change;
         const std::vector<std::string> arguments(p.begin() + 2, p.end());
         for (const auto& item : syntax_.parse(p[1], arguments)) {
-            if (!syntax_.is_prefix_mode(item.mode) || !member(item.argument)) continue;
-            auto& modes = status_[fold(item.argument)];
+            if (!syntax_.is_prefix_mode(item.mode) || !room->members.contains(fold(item.argument))) continue;
+            auto& modes = room->status[fold(item.argument)];
             const auto at = modes.find(item.mode);
             if (item.add && at == std::string::npos) modes += item.mode;
             else if (!item.add && at != std::string::npos) modes.erase(at, 1);
-            if (modes.empty()) status_.erase(fold(item.argument));
+            if (modes.empty()) room->status.erase(fold(item.argument));
         }
         return change;
     }
+    // A rename or quit reaches every room the member was in.
+    auto listedIn = [&](std::string_view nick) {
+        std::vector<Room*> found;
+        for (auto& [key, room] : rooms_)
+            if (room.members.contains(fold(nick))) found.push_back(&room);
+        std::sort(found.begin(), found.end(), [](const Room* a, const Room* b) { return a->order < b->order; });
+        return found;
+    };
     if (command == "NICK" && !p.empty() && valid_nick(p[0])) {
         change.kind = Kind::renamed;
         change.who = who;
         change.name = p[0];
         change.self = same(who, nick_);
         if (change.self) nick_ = p[0];
-        const auto existing = members_.find(fold(who));
-        if (existing != members_.end()) {
-            members_.erase(existing);
-            members_.insert_or_assign(fold(p[0]), p[0]);
-            change.changed = true;
-        }
-        if (const auto status = status_.find(fold(who)); status != status_.end()) {
-            auto modes = std::move(status->second);
-            status_.erase(status);
-            status_.insert_or_assign(fold(p[0]), std::move(modes));
+        for (Room* room : listedIn(who)) {
+            room->members.erase(fold(who));
+            room->members.insert_or_assign(fold(p[0]), p[0]);
+            if (const auto status = room->status.find(fold(who)); status != room->status.end()) {
+                auto modes = std::move(status->second);
+                room->status.erase(status);
+                room->status.insert_or_assign(fold(p[0]), std::move(modes));
+            }
+            change.rooms.push_back(room->name);
+            if (same(room->name, channel_)) change.changed = true;
         }
         return change;
     }
@@ -1238,8 +1309,12 @@ Session::Change Session::receive(const Message& message) {
         change.kind = Kind::quit;
         change.who = who;
         change.self = same(who, nick_);
-        change.changed = members_.erase(fold(who)) != 0;
-        status_.erase(fold(who));
+        for (Room* room : listedIn(who)) {
+            room->members.erase(fold(who));
+            room->status.erase(fold(who));
+            change.rooms.push_back(room->name);
+            if (same(room->name, channel_)) change.changed = true;
+        }
         return change;
     }
     return change;

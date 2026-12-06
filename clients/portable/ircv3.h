@@ -297,8 +297,11 @@ private:
     std::string channel_key(std::string_view name) const;
 };
 
-// Connection state for the selected room, independent of any widget:
-// registration, the client's own nickname, the joined channel and its members.
+// Connection state, independent of any widget: registration, the client's own
+// nickname, the rooms it has joined and their members. One joined room is in
+// focus (the one on screen); channel(), member(), members() and is_operator()
+// without a room mean that one. Joining a room focuses it; leaving the focused
+// room leaves none in focus until focus() picks another.
 // Names compare with the casemapping the registration server advertised.
 // Only live traffic belongs here; history replay must not be applied.
 class Session {
@@ -308,9 +311,13 @@ public:
         Kind kind = Kind::none;
         std::string who;        // the acting nickname, as the server sent it
         std::string name;       // the new nickname for renamed
+        std::string room;       // joined, members, member_joined, member_left, left: the room, as first joined
         bool self = false;      // the change concerns this client
-        bool changed = false;   // joined: a different room; member_left/renamed/quit: a listed member
+        // joined: a room not joined before; member_left: a listed member;
+        // renamed/quit: a member of the focused room.
+        bool changed = false;
         std::vector<std::string> members;
+        std::vector<std::string> rooms;  // renamed/quit: every joined room that listed them
     };
     // Starts a new connection (or ends one) with the requested nickname.
     void reset(std::string nick);
@@ -323,22 +330,40 @@ public:
     const std::string& casemapping() const { return casemapping_; }
     const ServerSyntax& syntax() const { return syntax_; }
     bool same(std::string_view a, std::string_view b) const;
-    bool member(std::string_view nick) const { return members_.contains(fold(nick)); }
-    std::vector<std::string> members() const;
+    bool member(std::string_view nick) const { return member(channel_, nick); }
+    std::vector<std::string> members() const { return members(channel_); }
     // A room operator (or higher: admin, owner), from NAMES and MODE. Half-
     // operators and voiced members are not. The original Comic Chat accepts a
     // room's backdrop only from one of these.
-    bool is_operator(std::string_view nick) const;
+    bool is_operator(std::string_view nick) const { return is_operator(channel_, nick); }
+    // The same for any joined room.
+    bool in_room(std::string_view room) const { return find(room) != nullptr; }
+    bool member(std::string_view room, std::string_view nick) const;
+    std::vector<std::string> members(std::string_view room) const;
+    bool is_operator(std::string_view room, std::string_view nick) const;
+    // The joined rooms, in the order they were joined.
+    std::vector<std::string> rooms() const;
+    // Puts a joined room in focus; false (and no change) for one not joined.
+    bool focus(std::string_view room);
     static constexpr std::size_t max_members = 4096;
+    static constexpr std::size_t max_rooms = 64;
 
 private:
+    struct Room {
+        std::string name;    // as the server first sent it
+        std::size_t order = 0;
+        std::map<std::string, std::string, std::less<>> members;  // folded -> displayed
+        std::map<std::string, std::string, std::less<>> status;   // folded -> member mode letters
+    };
     std::string fold(std::string_view name) const;
-    bool add(std::string_view nick);
+    const Room* find(std::string_view room) const;
+    Room* find(std::string_view room);
+    bool add(Room& room, std::string_view nick);
     std::string nick_, channel_, server_, casemapping_ = "rfc1459";
     ServerSyntax syntax_;
     bool registered_ = false;
-    std::map<std::string, std::string, std::less<>> members_;  // folded -> displayed
-    std::map<std::string, std::string, std::less<>> status_;   // folded -> member mode letters
+    std::size_t joins_ = 0;
+    std::map<std::string, Room, std::less<>> rooms_;  // folded room name -> room
 };
 
 } // namespace ircv3
