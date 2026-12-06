@@ -454,6 +454,7 @@ public:
     bool MaySendTo(const char* channel);
     void ConfigureRoomPolicies(bool onyx);
     void AccountTimeout();
+    void ServicesTimeout();
     void PromptSecondFactor();
     // Member prefixes, mode arguments and MODES from the server's 005.
     const ircv3::ServerSyntax& Syntax() const;
@@ -562,6 +563,13 @@ protected:
     bool m_secondFactorPending = false, m_identifyPending = false, m_replayingWelcome = false;
     std::string m_lastWelcome, m_heldWelcome;
     bool HandleSecondFactor(const ircv3::Message& message);
+    // Services sign-in (NickServ, Q, AuthServ, X) after the welcome: rooms
+    // are joined once the services answer, or after a few seconds.
+    bool m_servicesPending = false;
+    std::string m_servicesNick;
+    bool StartServicesLogin();
+    void NoteServicesReply(const ircv3::Message& message);
+    void FinishServicesLogin();
     bool QueueAuthenticate(std::vector<BYTE>& raw, bool valid);
     void BeginAccountLogin(const char* nick, const char* realName);
     bool HandleAccountMessage(const ircv3::Message& message);

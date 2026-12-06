@@ -1021,6 +1021,11 @@ void FillWindowMenu(CMenu* pPopup)
 		return;
 	while ((int) pPopup->GetMenuItemCount() > keep)
 		pPopup->RemoveMenu(keep, MF_BYPOSITION);
+	AppendRoomItems(pPopup, TRUE);
+}
+
+int AppendRoomItems(CMenu* pPopup, BOOL bSeparator)
+{
 	g_menuRooms.RemoveAll();
 
 	// The tabs in their order, then the rooms in windows of their own.
@@ -1038,8 +1043,9 @@ void FillWindowMenu(CMenu* pPopup)
 			g_menuRooms.Add(docs[i]);
 	}
 	if (!g_menuRooms.GetSize())
-		return;
-	pPopup->AppendMenu(MF_SEPARATOR);
+		return 0;
+	if (bSeparator)
+		pPopup->AppendMenu(MF_SEPARATOR);
 	CChatDoc* current = GetChatDoc();
 	const int most = ID_WINDOW_ROOM_LAST - ID_WINDOW_ROOM_FIRST + 1;
 	for (int i = 0; i < g_menuRooms.GetSize() && i < most; i++)
@@ -1057,6 +1063,7 @@ void FillWindowMenu(CMenu* pPopup)
 			text += "\t(own window)";
 		pPopup->AppendMenu(MF_STRING | (doc == current ? MF_CHECKED : 0), ID_WINDOW_ROOM_FIRST + i, text);
 	}
+	return (int) g_menuRooms.GetSize();
 }
 
 void ChooseWindowMenuRoom(UINT nID)

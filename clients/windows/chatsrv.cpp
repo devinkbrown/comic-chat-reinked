@@ -1,4 +1,6 @@
 #include "stdafx.h"
+#include <wincrypt.h>
+#pragma comment(lib, "crypt32.lib")
 #include "resource.h"
 #include "defines.h"
 #include "utils.h"
@@ -151,6 +153,19 @@ UINT nDataLen)
             CString text;
             if (encoding == 0) {
                 if (!readText(text)) break;
+            } else if (encoding == 2 && nDataLen >= 2) {
+                // Protected with the Windows account (DPAPI): any length.
+                const UINT size = data[0] | (static_cast<UINT>(data[1]) << 8);
+                if (nDataLen < 2 + size) break;
+                DATA_BLOB in = { size, const_cast<BYTE*>(data + 2) }, out = {};
+                if (CryptUnprotectData(&in, NULL, NULL, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &out)) {
+                    text.SetString(reinterpret_cast<LPCSTR>(out.pbData),
+                                   static_cast<int>(strnlen(reinterpret_cast<LPCSTR>(out.pbData), out.cbData)));
+                    SecureZeroMemory(out.pbData, out.cbData);
+                    LocalFree(out.pbData);
+                }
+                data += 2 + size;
+                nDataLen -= 2 + size;
             } else if (encoding == 1 && nDataLen >= 68) {
                 BYTE encoded[68], decoded[32]{};
                 memcpy(encoded, data, sizeof(encoded));
@@ -184,10 +199,24 @@ UINT * pnDataLen)
 {
 	// Allocate a safe size buffer.
 
+	// A remembered password is protected with the Windows account (DPAPI).
+	DATA_BLOB sealed = {};
+	if (TakesPassword(m_nAuthenticationType) && m_bRememberPassword && m_pszPassword && *m_pszPassword &&
+	    strlen(m_pszPassword) <= 1024)
+	{
+		DATA_BLOB plain = { static_cast<DWORD>(strlen(m_pszPassword)), reinterpret_cast<BYTE*>(m_pszPassword) };
+		if (!CryptProtectData(&plain, L"Comic Chat server password", NULL, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &sealed) ||
+		    sealed.cbData > 0xFFFF)
+		{
+			if (sealed.pbData) LocalFree(sealed.pbData);
+			sealed = {};
+		}
+	}
 	PBYTE pbData = (PBYTE)malloc (512 + (m_pszUserName ? strlen(m_pszUserName) : 0) + ((m_pszSecurityPackages != NULL) ? lstrlen (m_pszSecurityPackages) : 0) +
-	                              (m_pszClientCert ? strlen(m_pszClientCert) : 0) + (m_pszPinnedCert ? strlen(m_pszPinnedCert) : 0));
+	                              (m_pszClientCert ? strlen(m_pszClientCert) : 0) + (m_pszPinnedCert ? strlen(m_pszPinnedCert) : 0) + sealed.cbData);
 	if (pbData == NULL)
 	{
+		if (sealed.pbData) LocalFree(sealed.pbData);
 		return FALSE;
 	}
 
@@ -204,7 +233,7 @@ UINT * pnDataLen)
 		pbWrite[1] = (BYTE)m_nAuthenticationType;
 		pbWrite += 2;
 	}
-	if (m_nAuthenticationType == authtypePlainText || UsesSasl(m_nAuthenticationType))
+	if (TakesPassword(m_nAuthenticationType) || UsesSasl(m_nAuthenticationType))
 	{
 		if (m_pszUserName != NULL && *m_pszUserName != '\0')
 		{
@@ -213,19 +242,7 @@ UINT * pnDataLen)
 			lstrcpy ((LPSTR)(pbWrite + 2), m_pszUserName);
 			pbWrite += 3 + lstrlen (m_pszUserName);
 		}
-		if (!UsesSasl(m_nAuthenticationType) && m_bRememberPassword && m_pszPassword && strlen(m_pszPassword) < 32 && *m_pszPassword != '\0')
-		{
-			BYTE bySrc[32]{}, byDest[68];
-			lstrcpy ((LPSTR)bySrc, m_pszPassword);
-			encEncodeData (byDest, bySrc, sizeof(bySrc));
-			pbWrite[0] = (BYTE)datatypeUserPassword;
-			pbWrite[1] = 1;
-			memcpy (pbWrite + 2, byDest, sizeof(byDest));
-			pbWrite += 2 + sizeof(byDest);
-            SecureZeroMemory(bySrc, sizeof(bySrc));
-            SecureZeroMemory(byDest, sizeof(byDest));
-		}
-		if (m_bRememberPassword && !UsesSasl(m_nAuthenticationType))
+		if (m_bRememberPassword && TakesPassword(m_nAuthenticationType))
 		{
 			pbWrite[0] = (BYTE)datatypeRememberPassword;
 			pbWrite[1] = 1;
@@ -256,6 +273,16 @@ UINT * pnDataLen)
         const size_t length = strlen(m_pszPinnedCert) + 1;
         memcpy(pbWrite, m_pszPinnedCert, length);
         pbWrite += length;
+    }
+    // Last, so that older versions, which cannot read it, still read the rest.
+    if (sealed.pbData) {
+        pbWrite[0] = (BYTE)datatypeUserPassword;
+        pbWrite[1] = 2;
+        pbWrite[2] = (BYTE)(sealed.cbData & 0xFF);
+        pbWrite[3] = (BYTE)(sealed.cbData >> 8);
+        memcpy(pbWrite + 4, sealed.pbData, sealed.cbData);
+        pbWrite += 4 + sealed.cbData;
+        LocalFree(sealed.pbData);
     }
 	*pnDataLen = pbWrite - pbData;
 	if (*pnDataLen == 0)
@@ -2182,6 +2209,10 @@ CChatPasswordDialog::OnInitDialog()
         GetDlgItem(IDC_PASSWORD)->SetFocus();
         return FALSE;
     }
+    if (CChatServer::UsesServices(m_accountAuth)) {
+        SetWindowText("Services password");
+        SetDlgItemText(IDC_PASSWORD_PROMPT, "Enter the password for your account with this network's services.");
+    }
     if (CChatServer::UsesSasl(m_accountAuth)) {
         const bool token = m_accountAuth == CChatServer::authtypeSaslToken;
         SetWindowText(token ? "Onyx session token" : "IRC account password");
@@ -2189,7 +2220,8 @@ CChatPasswordDialog::OnInitDialog()
         SetDlgItemText(IDC_PASSWORD_PROMPT, token ? "Enter the session token for this account." : "Enter the password for this account.");
         GetDlgItem(IDC_REMEMBER_PASSWORD)->ShowWindow(SW_HIDE);
     }
-    static_cast<CEdit*>(GetDlgItem(IDC_PASSWORD))->SetLimitText(CChatServer::UsesSasl(m_accountAuth) ? 1024 : 30);
+    static_cast<CEdit*>(GetDlgItem(IDC_PASSWORD))->SetLimitText(
+        CChatServer::UsesSasl(m_accountAuth) || CChatServer::UsesServices(m_accountAuth) ? 1024 : 30);
 	GetDlgItem (IDC_PASSWORD)->SetFocus ();
 	return FALSE;
 }

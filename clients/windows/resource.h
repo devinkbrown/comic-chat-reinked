@@ -494,6 +494,7 @@
 #define ID_SASL_TIMEOUT                 32490
 #define ID_SECOND_FACTOR                32492
 #define ID_FLOOD_PACE                   32493
+#define ID_SERVICES_TIMEOUT             32495
 #define IDC_SERVER_ONYX                 1602
 #define IDC_SERVER_INSECURE             1606
 #define IDC_SERVER_CLIENT_CERT          1607
@@ -1038,6 +1039,7 @@
 #define ID_THEME_DARK                   42847
 #define ID_VIEW_TRAYICON                42873
 #define ID_VIEW_MINTOTRAY               42874
+#define ID_TRAY_OPEN                    42875
 #define ID_PANELS_AUTO                  42880
 #define ID_PANELS_6                     42886
 #define ID_PANELSIZE_SMALL              42887
@@ -1284,7 +1286,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_3D_CONTROLS                     1
 #define _APS_NEXT_RESOURCE_VALUE        299
-#define _APS_NEXT_COMMAND_VALUE         42875
+#define _APS_NEXT_COMMAND_VALUE         42876
 #define _APS_NEXT_CONTROL_VALUE         1368
 #define _APS_NEXT_SYMED_VALUE           103
 #endif

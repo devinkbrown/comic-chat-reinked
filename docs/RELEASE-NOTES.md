@@ -118,8 +118,10 @@ properties.
     another window, the taskbar button lights up and gets a dot in your
     accent colour until you come back.
   - **An icon in the notification area**: click it to bring Comic Chat to
-    the front, or right-click it to open the program, choose whether
-    minimizing hides the window there, or exit. Its tip names the room. A
+    the front, or right-click it for a menu that opens the program or any of
+    its rooms, sets you away, turns sounds off, opens a new connection or
+    disconnects, chooses whether minimizing hides the window there, and
+    exits. Its tip names the room. A
     whisper, or a message that names you, puts a dot in your accent colour on
     it until you come back; while the window is hidden there, Windows shows
     a notification too, and clicking that opens the program. Turn the icon
@@ -127,6 +129,11 @@ properties.
   - Closing Comic Chat while it is minimized no longer makes it open
     un-maximized the next time.
   - Snap layouts on the maximize button and dark title bars, as before.
+  - Choosing a sound folder uses Windows' own folder picker instead of the
+    old folder tree.
+  - Settings that used to go into a file in the Windows folder are kept in
+    your registry with the rest, and the desktop and Favorites folders are
+    found the current way, so a moved or redirected folder is honoured.
 
 ### Networking and security
 
@@ -142,6 +149,17 @@ properties.
 - IRCv3: capabilities, server-time, message tags, echo-message, replies,
   reactions, typing, edits and room history; SCRAM sign-in with two-factor
   codes; member prefixes and modes read from the server's 005.
+- **Choose how to sign in** for each server in Options > Servers: SASL with
+  the best method the server offers (SCRAM, then PLAIN), or a fixed SCRAM-
+  SHA-512, SCRAM-SHA-256, PLAIN, EXTERNAL (client certificate) or Onyx
+  session token; services sign-in after you connect with NickServ IDENTIFY,
+  QuakeNet's Q AUTH, GameSurge's AuthServ AUTH or Undernet's X LOGIN; or a
+  plain server password. Services sign-in waits up to eight seconds for the
+  service to answer before joining rooms, so you enter them already signed
+  in.
+- Remembered passwords are sealed with Windows Data Protection (DPAPI), so
+  only your Windows account can read them, and may be as long as 1024
+  characters.
 
 ### /sysinfo
 
@@ -236,6 +254,12 @@ the two modernized companion files moved into `clients/windows/core`.
   Alt+9 keys of the Windows client. Scripts do all of that; saved macros are
   converted into `macros.mrc` the first time the client starts, and automation
   rules that ran a macro run its alias.
+- **NetMeeting** (the Member menu item, toolbar button and option) and the
+  **Content Advisor** ratings option of the Windows client: both are gone
+  from Windows.
+- **Microsoft on the Web** and the WinHelp help files: the Help menu opens
+  this project's guide, scripting guide, release notes and issue tracker on
+  GitHub instead, and F1 in a dialog opens the guide.
 - The 1998 anti-piracy warning in the About boxes, which no longer applies to
   MIT-licensed code; the dedication takes its place.
 

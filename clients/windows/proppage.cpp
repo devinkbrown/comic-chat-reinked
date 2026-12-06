@@ -2,6 +2,8 @@
 //
 
 #include "stdafx.h"
+#include <atlbase.h>
+#include <shobjidl.h>
 #include "chat.h"
 #include "classic_irc_transport.h"
 #include "setupdlg.h"
@@ -238,11 +240,7 @@ BOOL CSettingsPage::OnSetActive()
 	if(GetChatDoc() && theApp.m_bEmbedded)
 		m_checkSave.EnableWindow(FALSE);
 
-	// RamuM
-    // Load the Ratings DLL (if possible)
-    if ( NULL == g_hinstRatings )
-		g_hinstRatings = LoadLibrary(c_tszRatingsDLL);
-
+	// Content Advisor (MSRATING.DLL) is gone from Windows; its controls are hidden.
     if ( NULL == g_hinstRatings )
 	{
         m_AdvancedRatings.EnableWindow(FALSE);
@@ -325,6 +323,32 @@ void CSettingsPage::OnChangeSoundpath()
 }
 
 
+// The current Windows folder picker. Returns FALSE if cancelled.
+static BOOL PickFolder(const CString& title, const CString& start, CString& picked)
+{
+	CComPtr<IFileOpenDialog> dialog;
+	if (FAILED(dialog.CoCreateInstance(CLSID_FileOpenDialog)))
+		return FALSE;
+	DWORD options = 0;
+	dialog->GetOptions(&options);
+	dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+	if (!title.IsEmpty())
+		dialog->SetTitle(CA2W(title));
+	CComPtr<IShellItem> folder;
+	if (!start.IsEmpty() && SUCCEEDED(SHCreateItemFromParsingName(CA2W(start), NULL, IID_PPV_ARGS(&folder))))
+		dialog->SetFolder(folder);
+	CWnd* owner = CWnd::GetActiveWindow();
+	if (FAILED(dialog->Show(owner ? owner->GetSafeHwnd() : NULL)))
+		return FALSE;
+	CComPtr<IShellItem> result;
+	PWSTR path = NULL;
+	if (FAILED(dialog->GetResult(&result)) || FAILED(result->GetDisplayName(SIGDN_FILESYSPATH, &path)))
+		return FALSE;
+	picked = CW2A(path);
+	CoTaskMemFree(path);
+	return !picked.IsEmpty();
+}
+
 void CSettingsPage::OnBrowseForSoundDir()
 {
 	CString strDefaultFolder;
@@ -333,8 +357,9 @@ void CSettingsPage::OnBrowseForSoundDir()
 	strTitle.LoadString (IDS_BROWSE_SOUNDFOLDER);
 	strDescription.LoadString (IDS_BROWSE_SOUNDFOLDER_DESC);
 	strFileDescr.LoadString (IDS_BROWSE_SOUNDFILE_DESC);
-	CBrowseFolderDialogEx bfdlg (strTitle, strDescription, strFileDescr, GetSupportedSoundTypeList (), NULL, strDefaultFolder, this);
-	if (theApp.DoModalDlg (&bfdlg) == IDOK)
+	// The Windows folder picker, starting in the Windows Media folder.
+	CString picked;
+	if (PickFolder (strTitle, strDefaultFolder, picked))
 	{
 		CString str, strOrig;
 		GetDlgItemText (IDC_SOUNDPATH, str);
@@ -342,7 +367,7 @@ void CSettingsPage::OnBrowseForSoundDir()
 		// Append a semicolon if there isn't one.
 		if (!str.IsEmpty () && str.ReverseFind (';') != str.GetLength () - 1)
 			str += ';';
-		str	+= bfdlg.GetSelectedFolder ();
+		str	+= picked;
 		RemoveDuplicatesInPath (str);
 		if (str.CompareNoCase (strOrig))
 		{
@@ -1822,7 +1847,7 @@ BOOL CServersPage::OnSetActive()
 
 	((CSpinButtonCtrl*)GetDlgItem (IDC_SERVER_PORT_NW))->SetRange32 (IRCPORT_MIN, IRCPORT_MAX);
 	((CEdit*)GetDlgItem (IDC_SRV_USERNAME))->SetLimitText (30);
-	((CEdit*)GetDlgItem (IDC_SRV_PASSWORD))->SetLimitText (30);
+	((CEdit*)GetDlgItem (IDC_SRV_PASSWORD))->SetLimitText (1024);
 	((CComboBox*)GetDlgItem (IDC_SRVGROUP_COMBO))->LimitText (40);
 	((CComboBox*)GetDlgItem (IDC_SERVERLIST))->LimitText (64);
 
@@ -1978,9 +2003,10 @@ DWORD dwUpdateHint)
                        "Your client certificate signs in. Set it above." :
                        "Account credentials are requested when connecting.");
         GetDlgItem(IDC_NOPWD_MESSAGE)->ShowWindow(account ? SW_SHOW : SW_HIDE);
-        GetDlgItem(IDC_SRV_USERNAME_LABEL)->EnableWindow(enabled && (account || m_nSecurity == 1));
-        GetDlgItem(IDC_SRV_USERNAME)->EnableWindow(enabled && (account || m_nSecurity == 1));
-        EnableControlRange(IDC_SRV_PASSWORD_LABEL, IDC_SRV_REMEMBER_PWD, enabled && m_nSecurity == 1);
+        const bool password = CChatServer::TakesPassword(m_nSecurity);
+        GetDlgItem(IDC_SRV_USERNAME_LABEL)->EnableWindow(enabled && (account || password));
+        GetDlgItem(IDC_SRV_USERNAME)->EnableWindow(enabled && (account || password));
+        EnableControlRange(IDC_SRV_PASSWORD_LABEL, IDC_SRV_REMEMBER_PWD, enabled && password);
 	}
 }
 
@@ -2202,17 +2228,37 @@ CDataExchange* pDX)
         methods->SetItemData(index, type);
         if (m_nSecurity == static_cast<int>(type)) methods->SetCurSel(index);
     };
-    method(CChatServer::authtypeNone, "No password");
-    method(CChatServer::authtypePlainText, "Legacy IRC password");
-    method(CChatServer::authtypeSaslPlain, "Account password (SASL)");
-    method(CChatServer::authtypeSaslToken, "Onyx session token (SASL)");
-    method(CChatServer::authtypeSaslExternal, "Client certificate (SASL EXTERNAL)");
+    method(CChatServer::authtypeNone, "No sign-in");
+    method(CChatServer::authtypeSaslPlain, "SASL: best available (SCRAM, then PLAIN)");
+    method(CChatServer::authtypeSaslScram512, "SASL: SCRAM-SHA-512");
+    method(CChatServer::authtypeSaslScram256, "SASL: SCRAM-SHA-256");
+    method(CChatServer::authtypeSaslPlainOnly, "SASL: PLAIN");
+    method(CChatServer::authtypeSaslExternal, "SASL: EXTERNAL (client certificate)");
+    method(CChatServer::authtypeSaslToken, "SASL: Onyx session token");
+    method(CChatServer::authtypeNickServ, "Services: NickServ IDENTIFY");
+    method(CChatServer::authtypeQuakeNetQ, "Services: QuakeNet Q AUTH");
+    method(CChatServer::authtypeAuthServ, "Services: GameSurge AuthServ AUTH");
+    method(CChatServer::authtypeUndernetX, "Services: Undernet X LOGIN");
+    method(CChatServer::authtypePlainText, "Server password (PASS)");
+    {
+        // The names are longer than the box: let the list be as wide as they are.
+        CClientDC dc(methods);
+        CFont* old = dc.SelectObject(methods->GetFont());
+        int widest = 0;
+        for (int i = 0; i < methods->GetCount(); i++) {
+            CString text;
+            methods->GetLBText(i, text);
+            widest = max(widest, (int) dc.GetTextExtent(text).cx);
+        }
+        dc.SelectObject(old);
+        methods->SetDroppedWidth(widest + 2 * GetSystemMetrics(SM_CXVSCROLL));
+    }
     if (m_nSecurity == CChatServer::authtypeServerPackages) method(m_nSecurity, "Server security packages");
     if (m_nSecurity == CChatServer::authtypeCustomPackages) method(m_nSecurity, "Custom security packages");
 	CString strUserName, strPassword, strPackages;
 	BOOL bRememberPassword = FALSE;
     if (CChatServer::UsesSasl(m_nSecurity)) strUserName = m_strUserName;
-	if (m_nSecurity == 1)
+	if (CChatServer::TakesPassword(m_nSecurity))
 	{
 		strUserName = m_strUserName;
 		strPassword = m_strPassword;
@@ -2248,7 +2294,7 @@ CDataExchange* pDX)
 
 	CComboBox* methods = static_cast<CComboBox*>(GetDlgItem(IDC_SERVER_AUTH_METHOD));
     m_nSecurity = static_cast<int>(methods->GetItemData(methods->GetCurSel()));
-	if (m_nSecurity == 1)
+	if (CChatServer::TakesPassword(m_nSecurity))
 	{
 		DDX_Text(pDX, IDC_SRV_USERNAME, m_strUserName);
 		DDX_Text(pDX, IDC_SRV_PASSWORD, m_strPassword);

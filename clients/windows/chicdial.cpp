@@ -53,17 +53,17 @@ END_MESSAGE_MAP()
 /////////////////////////////////////////////////////////////////////////////
 // CCSDialog message handlers
 
-LRESULT CCSDialog::OnHelp(WPARAM, LPARAM lParam)
+void OpenProjectPage(const char* path);
+
+// F1 opens the guide; Windows no longer has WinHelp or "What's This?".
+LRESULT CCSDialog::OnHelp(WPARAM, LPARAM)
 {
-	::WinHelp( (HWND)((LPHELPINFO)lParam)->hItemHandle, AfxGetApp()->m_pszHelpFilePath,
-		HELP_WM_HELP, (DWORD_PTR)GetHelpIDs());
-	return 0;
+	OpenProjectPage("#readme");
+	return TRUE;
 }
 
-LRESULT CCSDialog::OnHelpContextMenu(WPARAM wParam, LPARAM)
+LRESULT CCSDialog::OnHelpContextMenu(WPARAM, LPARAM)
 {
-	::WinHelp((HWND)wParam, AfxGetApp()->m_pszHelpFilePath,
-		HELP_CONTEXTMENU, (DWORD_PTR)GetHelpIDs());
 	return 0;
 }
 
@@ -312,17 +312,14 @@ void CCSPropertyPage::RevealFocusedControl()
 		ScrollPageTo(m_nPageScrollPos + rect.bottom - client.bottom);
 }
 
-LRESULT CCSPropertyPage::OnHelp(WPARAM, LPARAM lParam)
+LRESULT CCSPropertyPage::OnHelp(WPARAM, LPARAM)
 {
-	::WinHelp( (HWND)((LPHELPINFO)lParam)->hItemHandle, AfxGetApp()->m_pszHelpFilePath,
-		HELP_WM_HELP, (DWORD_PTR)GetHelpIDs());
-	return 0;
+	OpenProjectPage("#readme");
+	return TRUE;
 }
 
-LRESULT CCSPropertyPage::OnHelpContextMenu(WPARAM wParam, LPARAM)
+LRESULT CCSPropertyPage::OnHelpContextMenu(WPARAM, LPARAM)
 {
-	::WinHelp((HWND)wParam, AfxGetApp()->m_pszHelpFilePath,
-		HELP_CONTEXTMENU, (DWORD_PTR)GetHelpIDs());
 	return 0;
 }
 
@@ -495,14 +492,9 @@ BOOL CCSPropertySheet::PreCreateWindow(CREATESTRUCT& cs)
 
 BOOL CCSPropertySheet::OnNcCreate(LPCREATESTRUCT lpCreateStruct) 
 {
-	lpCreateStruct->dwExStyle |= WS_EX_CONTEXTHELP;
-	if (!CPropertySheet::OnNcCreate(lpCreateStruct))
-		return FALSE;
-	
-	lpCreateStruct->dwExStyle |= WS_EX_CONTEXTHELP;
-	ModifyStyleEx(0, WS_EX_CONTEXTHELP);
-	
-	return TRUE;
+	// No "?" caption button: there is no "What's This?" help to show.
+	lpCreateStruct->dwExStyle &= ~WS_EX_CONTEXTHELP;
+	return CPropertySheet::OnNcCreate(lpCreateStruct);
 }
 
 BOOL

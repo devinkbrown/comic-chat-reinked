@@ -84,6 +84,9 @@ extern void SetActiveTab(CChatDoc *pDoc);
 class CChildFrame;
 BOOL DetachTab(CChatDoc *pDoc, CPoint ptScreen, BOOL bFollowMouse);
 void ReattachTab(CChildFrame *pFrame, BOOL bShow);
+// Every room as a menu item (ID_WINDOW_ROOM_FIRST...), for the Window menu and the
+// notification area icon's menu. Returns how many.
+int AppendRoomItems(CMenu* pPopup, BOOL bSeparator);
 // The main window came to the front: its room is the current one again.
 void NoteMainWindowActive();
 

@@ -587,6 +587,7 @@ BOOL bSaveInSettings)
 	CChatServer* pServer = CurrentConnector().GetConnectingServer ();
 	BOOL bRememberPassword = pServer != NULL ? pServer->m_bRememberPassword : FALSE;
 	CChatPasswordDialog dlg (GetMyPhysicalServer (), pszUserName, bRememberPassword);
+	dlg.m_accountAuth = CChatServer::UsesServices(m_nAuthenticationType) ? m_nAuthenticationType : 0;
 	if (theApp.DoModalDlg (&dlg) == IDOK)
 	{
 		FreePassword(m_pszPassword);
@@ -596,7 +597,8 @@ BOOL bSaveInSettings)
 			FreePassword(pServer->m_pszPassword);
 			pServer->m_pszPassword = strdup (m_pszPassword);
 			pServer->m_bRememberPassword = dlg.m_bRememberPassword;
-			pServer->m_nAuthenticationType = authtypePlainText;
+			if (!CChatServer::TakesPassword(pServer->m_nAuthenticationType))
+				pServer->m_nAuthenticationType = authtypePlainText;
 			HKEY hkeyGroup = CChatServiceList::GetRegistryKey (CHATSVC_HKEY_SRVGROUP, pGroup->m_pszName);
 			if (hkeyGroup)
 			{
@@ -703,8 +705,9 @@ BOOL bPromptForPassword)
 
 	// need to add EncodeString calls...
 
-	// Send the PASS and NICK command, then construct the USER command
-	if (szPassword && *szPassword)
+	// Send the PASS and NICK command, then construct the USER command.
+	// A services password goes to the services after the welcome instead.
+	if (szPassword && *szPassword && !CChatServer::UsesServices(m_nAuthenticationType))
 	{
 		CStringA command;
         command.Format("PASS %s\r\n", szPassword);
@@ -741,7 +744,8 @@ HRESULT CIrcSocket::HrIrcXLogin(BOOL bForceNextPackage)
 
 	// If the user does not force an authentication and the server allows anynomous
 	// logins, then we just do a regular IRC login
-	if (m_bAnonAllowed && (m_nAuthenticationType == authtypeNone || m_nAuthenticationType == authtypePlainText))
+	if (m_bAnonAllowed && (m_nAuthenticationType == authtypeNone || m_nAuthenticationType == authtypePlainText ||
+	                       CChatServer::UsesServices(m_nAuthenticationType)))
 		return HrIrcLogin(TRUE, (CHAR*) GetMyName(), m_pszUserName, (CHAR*) GetMyRealName(), m_pszPassword);
 
 	if (bForceNextPackage || !bLoopPwd)
@@ -1481,6 +1485,76 @@ void CIrcSocket::FailAccount() {
     FailWrite(WSAEACCES);
 }
 
+bool CIrcSocket::StartServicesLogin() {
+    m_servicesPending = false;
+    if (!CChatServer::UsesServices(m_nAuthenticationType) || !m_pszPassword || !*m_pszPassword) return false;
+    const char* nick = GetMyName();
+    CStringA account = m_pszUserName && *m_pszUserName ? m_pszUserName : (nick ? nick : "");
+    if (strpbrk(account, " \r\n") || strpbrk(m_pszPassword, "\r\n")) return false;
+    CStringA command;
+    switch (m_nAuthenticationType) {
+    case CChatServer::authtypeNickServ:
+        m_servicesNick = "NickServ";
+        // Anope and Atheme take the account first; without one, the current nick.
+        if (m_pszUserName && *m_pszUserName) command.Format("PRIVMSG NickServ :IDENTIFY %s %s\r\n", (LPCSTR) account, m_pszPassword);
+        else command.Format("PRIVMSG NickServ :IDENTIFY %s\r\n", m_pszPassword);
+        break;
+    case CChatServer::authtypeQuakeNetQ:
+        m_servicesNick = "Q";
+        command.Format("PRIVMSG Q@CServe.quakenet.org :AUTH %s %s\r\n", (LPCSTR) account, m_pszPassword);
+        break;
+    case CChatServer::authtypeAuthServ:
+        m_servicesNick = "AuthServ";
+        command.Format("PRIVMSG AuthServ@Services.GameSurge.net :AUTH %s %s\r\n", (LPCSTR) account, m_pszPassword);
+        break;
+    case CChatServer::authtypeUndernetX:
+        m_servicesNick = "X";
+        command.Format("PRIVMSG X@channels.undernet.org :LOGIN %s %s\r\n", (LPCSTR) account, m_pszPassword);
+        break;
+    default:
+        return false;
+    }
+    if (!QueueCredentialLine(*this, command)) return false;
+    // The password has done its job; a reconnect asks again unless it is remembered.
+    FreePassword(m_pszPassword);
+    if (auto* frame = DYNAMIC_DOWNCAST(CFrameWnd, AfxGetMainWnd()))
+        frame->SetMessageText(CString("Signing in with ") + m_servicesNick.c_str() + "...");
+    auto* wnd = TimerWindow();
+    if (!wnd || !wnd->SetTimer(ID_SERVICES_TIMEOUT, 8000, nullptr)) return false;
+    m_servicesPending = true;
+    return true;
+}
+
+// The services' answer: 900 (logged in), or a notice from the service that
+// says it worked or did not. Anything else from it (such as "this nickname is
+// registered") is not an answer.
+void CIrcSocket::NoteServicesReply(const ircv3::Message& m) {
+    if (m.command == "900" || m.command == "901") { FinishServicesLogin(); return; }
+    if (_stricmp(m.command.c_str(), "NOTICE") || m.parameters.size() < 2) return;
+    const std::string from = m.prefix.substr(0, m.prefix.find('!'));
+    if (_stricmp(from.c_str(), m_servicesNick.c_str())) return;
+    CString text(m.parameters.back().c_str());
+    text.MakeLower();
+    static const char* const answers[] = { "identif", "logged in", "recogni", "accepted", "authenticat",
+                                           "successful", "incorrect", "invalid", "fail", "denied",
+                                           "not registered", "isn't registered", "wrong", "bad password" };
+    for (const char* answer : answers)
+        if (text.Find(answer) >= 0) { FinishServicesLogin(); return; }
+}
+
+void CIrcSocket::FinishServicesLogin() {
+    if (!m_servicesPending) return;
+    m_servicesPending = false;
+    if (auto* wnd = TimerWindow()) wnd->KillTimer(ID_SERVICES_TIMEOUT);
+    if (auto* frame = DYNAMIC_DOWNCAST(CFrameWnd, AfxGetMainWnd())) frame->SetMessageText(AFX_IDS_IDLEMESSAGE);
+    if (GetIrcProto() && GetIrcProto()->GetConnectionStatus() != CX_DISCONNECTED)
+        GetIrcProto()->OnLogin();
+}
+
+void CIrcSocket::ServicesTimeout() {
+    FinishServicesLogin();
+}
+
 void CIrcSocket::AccountTimeout() {
     if (m_accountDeadline && GetTickCount64() >= m_accountDeadline) FailAccount();
 }
@@ -1518,9 +1592,8 @@ void CIrcSocket::BeginAccountLogin(const char* nick, const char* realName) {
 
     // Passwords try SCRAM first. PLAIN stays as the fallback because Onyx only
     // holds a SCRAM verifier after the account has signed in since a restart.
-    const char* mechanism = external ? "EXTERNAL" :
-                            m_nAuthenticationType == CChatServer::authtypeSaslPlain ? "SCRAM-SHA-512,SCRAM-SHA-256,PLAIN"
-                                                                                     : "SESSION-TOKEN";
+    // Or the one mechanism the server profile names.
+    const char* mechanism = CChatServer::SaslMechanisms(m_nAuthenticationType);
     m_scram.reset();
     m_scramAnswered = m_scramFinalAck = m_secondFactorPending = m_identifyPending = false;
     m_heldWelcome.clear();
@@ -1980,6 +2053,7 @@ bool CIrcSocket::FilterRoomTraffic(char*& szLine, std::string& locked) {
         if (!_stricmp(message->command.c_str(), "NOTICE") && !message->parameters.empty() &&
             !_strnicmp(message->parameters.back().c_str(), "SESSIONTOKEN ", 13)) return true;
         if (usesAccount && message->command == "001" && !m_replayingWelcome) m_lastWelcome = szLine;
+        if (m_servicesPending) NoteServicesReply(*message);
         if (usesAccount && HandleAccountMessage(*message)) return true;
         if (HandleModernTraffic(*message, usesAccount)) return true;
         if (!HasQueuedOutput()) m_roomPolicies->output_drained();
@@ -2879,7 +2953,9 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 				if (pQuery)
 					m_queries.bAddQuery(pQuery);
 
-				GetIrcProto()->OnLogin();
+				// With services sign-in, rooms wait for the services' answer.
+				if (!StartServicesLogin())
+					GetIrcProto()->OnLogin();
 			}
 			break;
 		}

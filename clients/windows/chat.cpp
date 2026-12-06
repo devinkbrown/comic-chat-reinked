@@ -580,6 +580,15 @@ BOOL CChatApp::InitInstance()
 #endif
 
 #if 0							// don't use MRU or preview
+	// Settings in HKCU\Software\Microsoft\Microsoft Comic Chat, beside the
+	// others, instead of an INI file in the Windows folder, which programs
+	// cannot write to.
+	SetRegistryKey(_T("Microsoft"));
+	if (LPTSTR profile = _tcsdup(_T("Microsoft Comic Chat")))
+	{
+		free(const_cast<LPTSTR>(m_pszProfileName));
+		m_pszProfileName = profile;
+	}
 	LoadStdProfileSettings();  // Load standard INI file options (including MRU)
 #endif
 
@@ -956,9 +965,12 @@ void CChatApp::OnAppAbout()
 /////////////////////////////////////////////////////////////////////////////
 // Chat Help menu handler
 
+void OpenProjectPage(const char* path);
+
+// Windows no longer has WinHelp: help is on the project's pages.
 void CChatApp::OnHelpTopics()
 {
-	AfxGetApp()->WinHelp(1, HELP_FINDER);
+	OpenProjectPage("#readme");
 }
 
 /////////////////////////////////////////////////////////////////////////////
@@ -1644,31 +1656,21 @@ void CChatApp::OnFavoritesOpenfavorites()
 // returns string containing path to desktop (TRUE) or favorites (FALSE)
 CString CChatApp::GetDesktopOrFavorites(BOOL bDesktop)
 {
-	LONG lResult;
-	CString strSubKey = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders";
-	HKEY hShellFolders;
-	BYTE Data[MAX_PATH];
-	DWORD cbData = sizeof(Data);
-	DWORD type;
-
-	lResult = RegOpenKeyEx (HKEY_CURRENT_USER,LPCTSTR(strSubKey),0,KEY_QUERY_VALUE,&hShellFolders);
-	if(bDesktop)
-		lResult = RegQueryValueEx (hShellFolders,"Desktop",0,&type,Data,&cbData);
-	else {
-		lResult = RegQueryValueEx (hShellFolders,"Favorites",0,&type,Data,&cbData);
-		if (lResult != ERROR_SUCCESS) {   // No favorites.  Installed w/o IE?  Create Favorites under basedir
-			CString dir;
-			dir.LoadString (IDS_FAVORITES_NAME);
-			CString path;
-			path.Format ("%s\\%s", (LPCSTR)theApp.m_strBaseDir, (LPCSTR)dir);
-			strcpy((char *)Data, path);
-		}
-		// If the favorites directory doesn't exist, create it.
-		if (GetFileAttributes ((LPCSTR)Data) == (DWORD)-1L)
-			CreateDirectory ((LPCSTR)Data, NULL);
+	// The shell's known folders, which follow folder moves and OneDrive.
+	CString result;
+	PWSTR path = NULL;
+	if (SUCCEEDED(SHGetKnownFolderPath(bDesktop ? FOLDERID_Desktop : FOLDERID_Favorites, KF_FLAG_CREATE, NULL, &path)))
+		result = CString(CW2A(path));
+	CoTaskMemFree(path);
+	if (result.IsEmpty() && !bDesktop)
+	{
+		CString dir;
+		dir.LoadString (IDS_FAVORITES_NAME);
+		result.Format ("%s\\%s", (LPCSTR)theApp.m_strBaseDir, (LPCSTR)dir);
 	}
-
-	return CString(Data);
+	if (!bDesktop && GetFileAttributes (result) == INVALID_FILE_ATTRIBUTES)
+		CreateDirectory (result, NULL);
+	return result;
 }
 
 void 
@@ -2028,14 +2030,14 @@ void CChatApp::OnHelpProductnews()
 	LaunchMicrosoftURL(IDS_URL_PRODUCTNEWS);
 }
 
-void CChatApp::OnHelpFaq() 
+void CChatApp::OnHelpFaq()
 {
-	LaunchMicrosoftURL(IDS_URL_FAQ);	
+	OpenProjectPage("/blob/main/docs/SCRIPTING.md");
 }
 
-void CChatApp::OnHelpOnlineSupport() 
+void CChatApp::OnHelpOnlineSupport()
 {
-	LaunchMicrosoftURL(IDS_URL_ONLINESUPPORT);
+	OpenProjectPage("/issues");
 }
 
 void CChatApp::OnHelpBestofWeb() 
@@ -2055,12 +2057,7 @@ void CChatApp::OnHelpMsHomepage()
 
 void CChatApp::OnHelpReleaseNotes()
 {
-	CString strReleaseNotes;
-	char	*szTmp;
-	
-	strReleaseNotes.LoadString(IDS_TEXTFILES);
-	strReleaseNotes = theApp.m_strBaseDir + "\\" + GetToken((LPTSTR) (LPCTSTR) strReleaseNotes, &szTmp) + szTxtExt;
-	ShellExecute(GetFrame()->m_hWnd, NULL, strReleaseNotes, NULL, NULL, SW_SHOWNORMAL);	
+	OpenProjectPage("/blob/main/docs/RELEASE-NOTES.md");
 }
 
 

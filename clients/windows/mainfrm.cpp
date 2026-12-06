@@ -161,6 +161,7 @@ BEGIN_MESSAGE_MAP(CMainFrame, CMDIFrameWnd)
 	ON_COMMAND(ID_VIEW_TRAYICON, OnViewTrayIcon)
 	ON_UPDATE_COMMAND_UI(ID_VIEW_TRAYICON, OnUpdateViewTrayIcon)
 	ON_COMMAND(ID_VIEW_MINTOTRAY, OnViewMinToTray)
+	ON_COMMAND(ID_TRAY_OPEN, ShowFromTray)
 	ON_UPDATE_COMMAND_UI(ID_VIEW_MINTOTRAY, OnUpdateViewMinToTray)
 	ON_WM_QUERYNEWPALETTE()
 	ON_WM_PALETTECHANGED()
@@ -856,6 +857,9 @@ void CMainFrame::OnTimer(UINT_PTR nIDEvent)
     case ID_SASL_TIMEOUT:
         serverConn.AccountTimeout();
         break;
+    case ID_SERVICES_TIMEOUT:
+        serverConn.ServicesTimeout();
+        break;
     case ID_FLOOD_PACE:
         serverConn.SendPacedLines();
         break;
@@ -1037,31 +1041,36 @@ void CMainFrame::ShowFromTray()
 
 void CMainFrame::ShowTrayMenu(CPoint ptScreen)
 {
-	enum { kOpen = 1, kHide, kExit };
+	// The program's own commands, so the frame ticks and greys them as it
+	// does in its menus.
 	CMenu menu;
 	menu.CreatePopupMenu();
-	menu.AppendMenu(MF_STRING, kOpen, "&Open Comic Chat");
-	menu.SetDefaultItem(kOpen);
+	menu.AppendMenu(MF_STRING, ID_TRAY_OPEN, "&Open Comic Chat");
+	menu.SetDefaultItem(ID_TRAY_OPEN);
+	AppendRoomItems(&menu, TRUE);
 	menu.AppendMenu(MF_SEPARATOR);
-	menu.AppendMenu(MF_STRING | (HideWhenMinimized() ? MF_CHECKED : 0), kHide, "&Minimize to Notification Area");
+	menu.AppendMenu(MF_STRING, ID_AWAY_TOGGLE, "&Away from Keyboard...");
+	menu.AppendMenu(MF_STRING, ID_TURN_OFF_SOUNDS, "Turn Off &Sounds");
 	menu.AppendMenu(MF_SEPARATOR);
-	menu.AppendMenu(MF_STRING, kExit, "E&xit");
+	menu.AppendMenu(MF_STRING, ID_SESSION_CONNECT, "&New Connection...");
+	menu.AppendMenu(MF_STRING, ID_SESSION_DISCONNECT, "&Disconnect");
+	menu.AppendMenu(MF_SEPARATOR);
+	menu.AppendMenu(MF_STRING, ID_VIEW_MINTOTRAY, "&Minimize to Notification Area");
+	menu.AppendMenu(MF_SEPARATOR);
+	menu.AppendMenu(MF_STRING, ID_APP_EXIT, "E&xit");
 	// The menu closes when you click elsewhere only if this window is in front.
 	SetForegroundWindow();
 	const UINT align = GetSystemMetrics(SM_MENUDROPALIGNMENT) ? TPM_RIGHTALIGN : TPM_LEFTALIGN;
-	// These are not commands: don't let the frame grey them out.
-	const BOOL autoEnable = m_bAutoMenuEnable;
-	m_bAutoMenuEnable = FALSE;
 	const UINT choice = menu.TrackPopupMenu(TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | align,
 		ptScreen.x, ptScreen.y, this);
-	m_bAutoMenuEnable = autoEnable;
 	PostMessage(WM_NULL);
-	switch (choice)
-	{
-	case kOpen:	ShowFromTray(); break;
-	case kHide:	OnViewMinToTray(); break;
-	case kExit:	PostMessage(WM_COMMAND, ID_APP_EXIT); break;
-	}
+	if (!choice)
+		return;
+	// Anything but the settings and Exit is done in the window: show it.
+	if (choice != ID_VIEW_MINTOTRAY && choice != ID_APP_EXIT && choice != ID_TURN_OFF_SOUNDS)
+		ShowFromTray();
+	if (choice != ID_TRAY_OPEN)
+		PostMessage(WM_COMMAND, choice);
 }
 
 void CMainFrame::OnViewTrayIcon()

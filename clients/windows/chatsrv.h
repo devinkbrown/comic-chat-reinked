@@ -56,9 +56,37 @@ public:
         authtypeSaslPlain = 4,
         authtypeSaslToken = 5,
         authtypeSaslExternal = 6,
+        // One SASL mechanism only, for servers or services that need it.
+        authtypeSaslPlainOnly = 7,
+        authtypeSaslScram256 = 8,
+        authtypeSaslScram512 = 9,
+        // Services sign-in after connecting, for networks without SASL.
+        authtypeNickServ = 10,          // Anope, Atheme, Ergo, DALnet...
+        authtypeQuakeNetQ = 11,         // QuakeNet
+        authtypeAuthServ = 12,          // GameSurge (srvx)
+        authtypeUndernetX = 13,         // Undernet
 	};
     static bool UsesSasl(UINT type) {
-        return type == authtypeSaslPlain || type == authtypeSaslToken || type == authtypeSaslExternal;
+        return type == authtypeSaslPlain || type == authtypeSaslToken || type == authtypeSaslExternal ||
+               (type >= authtypeSaslPlainOnly && type <= authtypeSaslScram512);
+    }
+    static bool UsesServices(UINT type) {
+        return type >= authtypeNickServ && type <= authtypeUndernetX;
+    }
+    // Kinds whose password the profile can remember.
+    static bool TakesPassword(UINT type) {
+        return type == authtypePlainText || UsesServices(type);
+    }
+    // The SASL mechanisms to offer, most preferred first.
+    static const char* SaslMechanisms(UINT type) {
+        switch (type) {
+        case authtypeSaslExternal:  return "EXTERNAL";
+        case authtypeSaslToken:     return "SESSION-TOKEN";
+        case authtypeSaslPlainOnly: return "PLAIN";
+        case authtypeSaslScram256:  return "SCRAM-SHA-256";
+        case authtypeSaslScram512:  return "SCRAM-SHA-512";
+        default:                    return "SCRAM-SHA-512,SCRAM-SHA-256,PLAIN";
+        }
     }
     // Unverified TLS cannot protect account proofs or Onyx trust decisions.
     BOOL AllowsUnverifiedTls() const {

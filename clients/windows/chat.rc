@@ -145,7 +145,6 @@ BEGIN
     SEPARATOR
     BUTTON      ID_SEND_EMAIL
     BUTTON      ID_VISIT_HOMEPAGE
-    BUTTON      ID_START_NETMEETING
 END
 
 
@@ -312,7 +311,6 @@ BEGIN
         MENUITEM "Send &E-mail",                ID_SEND_EMAIL
         MENUITEM "Send &File...",               ID_SEND_FILE
         MENUITEM "Visit H&ome Page",            ID_VISIT_HOMEPAGE
-        MENUITEM "Net&Meeting",                 ID_START_NETMEETING
         MENUITEM SEPARATOR
         MENUITEM "&Version",                    ID_GET_VERSION
         MENUITEM "Lag &Time",                   ID_PING_USER
@@ -333,21 +331,11 @@ BEGIN
     END
     POPUP "&Help"
     BEGIN
-        MENUITEM "&Help Topics",                ID_HELP_TOPICS
-        MENUITEM SEPARATOR
-        POPUP "Microsoft on the &Web"
-        BEGIN
-            MENUITEM "&Free Stuff",                 ID_HELP_FREESTUFF
-            MENUITEM "&Product News",               ID_HELP_PRODUCTNEWS
-            MENUITEM "Frequently Asked &Questions", ID_HELP_FAQ
-            MENUITEM "Online &Support",             ID_HELP_ONLINESUPPORT
-            MENUITEM SEPARATOR
-            MENUITEM "&Best of the Web",            ID_HELP_BESTOFWEB
-            MENUITEM "Search the &Web...",          ID_HELP_SEARCHTHEWEB
-            MENUITEM SEPARATOR
-            MENUITEM "Microsoft &Home Page",        ID_HELP_MSHOMEPAGE
-        END
+        MENUITEM "Comic Chat &Help\tF1",        ID_HELP_TOPICS
+        MENUITEM "&Scripting Guide",            ID_HELP_FAQ
         MENUITEM "&Release Notes",              ID_HELP_RELEASENOTES
+        MENUITEM SEPARATOR
+        MENUITEM "Report a &Problem...",        ID_HELP_ONLINESUPPORT
         MENUITEM SEPARATOR
         MENUITEM "&About Comic Chat: Reinked", ID_APP_ABOUT
     END
@@ -490,7 +478,6 @@ BEGIN
         MENUITEM "Send &E-mail",                ID_SEND_EMAIL
         MENUITEM "Send &File...",               ID_SEND_FILE
         MENUITEM "Visit H&ome Page",            ID_VISIT_HOMEPAGE
-        MENUITEM "Net&Meeting",                 ID_START_NETMEETING
         MENUITEM SEPARATOR
         MENUITEM "&Version",                    ID_GET_VERSION
         MENUITEM "Lag &Time",                   ID_PING_USER
@@ -500,21 +487,11 @@ BEGIN
     MENUITEM SEPARATOR
     POPUP "&Help"
     BEGIN
-        MENUITEM "&Help Topics",                ID_HELP_TOPICS
-        MENUITEM SEPARATOR
-        POPUP "Microsoft on the &Web"
-        BEGIN
-            MENUITEM "&Free Stuff",                 ID_HELP_FREESTUFF
-            MENUITEM "&Product News",               ID_HELP_PRODUCTNEWS
-            MENUITEM "Frequently Asked &Questions", ID_HELP_FAQ
-            MENUITEM "Online &Support",             ID_HELP_ONLINESUPPORT
-            MENUITEM SEPARATOR
-            MENUITEM "&Best of the Web",            ID_HELP_BESTOFWEB
-            MENUITEM "Search the &Web...",          ID_HELP_SEARCHTHEWEB
-            MENUITEM SEPARATOR
-            MENUITEM "Microsoft &Home Page",        ID_HELP_MSHOMEPAGE
-        END
+        MENUITEM "Comic Chat &Help\tF1",        ID_HELP_TOPICS
+        MENUITEM "&Scripting Guide",            ID_HELP_FAQ
         MENUITEM "&Release Notes",              ID_HELP_RELEASENOTES
+        MENUITEM SEPARATOR
+        MENUITEM "Report a &Problem...",        ID_HELP_ONLINESUPPORT
         MENUITEM SEPARATOR
         MENUITEM "&About Comic Chat: Reinked", ID_APP_ABOUT
     END
@@ -543,7 +520,6 @@ BEGIN
         MENUITEM "Send &E-mail",                ID_SEND_EMAIL
         MENUITEM "Send &File...",               ID_SEND_FILE
         MENUITEM "Visit H&ome Page",            ID_VISIT_HOMEPAGE
-        MENUITEM "Net&Meeting",                 ID_START_NETMEETING
         MENUITEM SEPARATOR
         MENUITEM "&Version",                    ID_GET_VERSION
         MENUITEM "Lag &Time",                   ID_PING_USER
@@ -652,7 +628,6 @@ BEGIN
         MENUITEM "Send &E-mail",                ID_SEND_EMAIL
         MENUITEM "Send &File...",               ID_SEND_FILE
         MENUITEM "Visit H&ome Page",            ID_VISIT_HOMEPAGE
-        MENUITEM "Net&Meeting",                 ID_START_NETMEETING
         MENUITEM SEPARATOR
         MENUITEM "&Version",                    ID_GET_VERSION
         MENUITEM "Lag &Time",                   ID_PING_USER
@@ -831,35 +806,33 @@ BEGIN
                     IDC_STATIC,15,18,222,17
     CONTROL         "Don't send &Comic Chat specific information",
                     IDC_COMICSDATA,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,14,37,222,10
-    GROUPBOX        "Content Advisor",IDC_ADVANCED_RATINGS_GROUPBOX,7,58,236,
-                    54
-    ICON            IDI_RATINGS,IDC_RATINGS_ICON,14,69,20,20
-    LTEXT           "Ratings help you control what kind of Internet content the users of your computer are allowed to view.",
-                    IDC_RATINGS_TEXT,42,68,194,20
-    PUSHBUTTON      "Enable &Ratings...",IDC_RATINGS_TURN_ON,94,93,75,16
-    PUSHBUTTON      "S&ettings...",IDC_ADVANCED_RATINGS_BUTTON,175,93,60,16
-    GROUPBOX        "Chat preferences",IDC_STATIC,7,116,236,75
+    GROUPBOX        "Chat preferences",IDC_STATIC,7,58,236,75
     CONTROL         "Allow &whispers",IDC_ACCEPTWHISPERS,"Button",
-                    BS_AUTOCHECKBOX | WS_TABSTOP,14,128,110,11
-    CONTROL         "Pla&y sounds",IDC_PLAYSOUNDS,"Button",BS_AUTOCHECKBOX | 
-                    WS_TABSTOP,14,140,74,11
+                    BS_AUTOCHECKBOX | WS_TABSTOP,14,70,110,11
+    CONTROL         "Pla&y sounds",IDC_PLAYSOUNDS,"Button",BS_AUTOCHECKBOX |
+                    WS_TABSTOP,14,82,74,11
     CONTROL         "S&how arrivals/departures",IDC_SHOWARRIVALS,"Button",
-                    BS_AUTOCHECKBOX | WS_TABSTOP,14,152,110,11
+                    BS_AUTOCHECKBOX | WS_TABSTOP,14,94,110,11
     CONTROL         "Get i&dentity on arrival",IDC_SHOWIDENTITY,"Button",
-                    BS_AUTOCHECKBOX | WS_TABSTOP,14,164,110,11
+                    BS_AUTOCHECKBOX | WS_TABSTOP,14,106,110,11
     CONTROL         "Appear in others' &user lists",IDC_INVISIBLE,"Button",
-                    BS_AUTOCHECKBOX | WS_TABSTOP,14,176,110,11
+                    BS_AUTOCHECKBOX | WS_TABSTOP,14,118,110,11
     CONTROL         "Receive chat &invitations",IDC_ALLOWINVITES,"Button",
-                    BS_AUTOCHECKBOX | WS_TABSTOP,133,128,104,11
+                    BS_AUTOCHECKBOX | WS_TABSTOP,133,70,104,11
     CONTROL         "Receive &file transfer requests",IDC_ALLOW_FILETX,
-                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,133,140,111,11
-    CONTROL         "Receive &NetMeeting calls",IDC_NETMEETING_AUTOSTART,
-                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,133,152,104,11
+                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,133,82,111,11
     CONTROL         "Prompt to &save on exit",IDC_SAVE,"Button",
-                    BS_AUTOCHECKBOX | WS_TABSTOP,133,164,104,11
-    LTEXT           "Sound search &path:",IDC_STATIC,7,194,88,9
-    EDITTEXT        IDC_SOUNDPATH,7,203,221,13,ES_AUTOHSCROLL
-    PUSHBUTTON      "...",IDC_SOUNDPATH_BROWSE,229,202,14,14,BS_CENTER
+                    BS_AUTOCHECKBOX | WS_TABSTOP,133,94,104,11
+    LTEXT           "Sound search &path:",IDC_STATIC,7,142,88,9
+    EDITTEXT        IDC_SOUNDPATH,7,151,221,13,ES_AUTOHSCROLL
+    PUSHBUTTON      "...",IDC_SOUNDPATH_BROWSE,229,150,14,14,BS_CENTER
+    CONTROL         "",IDC_NETMEETING_AUTOSTART,"Button",BS_AUTOCHECKBOX |
+                    NOT WS_VISIBLE,133,106,104,11
+    GROUPBOX        "",IDC_ADVANCED_RATINGS_GROUPBOX,7,180,10,10,NOT WS_VISIBLE
+    ICON            IDI_RATINGS,IDC_RATINGS_ICON,7,180,10,10,NOT WS_VISIBLE
+    LTEXT           "",IDC_RATINGS_TEXT,7,180,10,10,NOT WS_VISIBLE
+    PUSHBUTTON      "",IDC_RATINGS_TURN_ON,7,180,10,10,NOT WS_VISIBLE
+    PUSHBUTTON      "",IDC_ADVANCED_RATINGS_BUTTON,7,180,10,10,NOT WS_VISIBLE
 END
 
 IDD_PERSONALPAGE_IRC DIALOG DISCARDABLE  0, 0, 252, 218
@@ -2445,7 +2418,7 @@ END
 
 STRINGTABLE DISCARDABLE 
 BEGIN
-    ID_HELP_TOPICS          "Displays help for Comic Chat."
+    ID_HELP_TOPICS          "Opens the Comic Chat guide in your web browser.\nHelp"
     ID_VIEW_LIST            "Views the Members window as a list."
     ID_VIEW_ICON            "Views the Members window as icons."
     ID_VIEW_STATUSBAR       "Shows or hides the status bar.\nToggle StatusBar"
@@ -3150,15 +3123,15 @@ BEGIN
     ID_SEND_FILE            "Sends file to another user.\nSend File"
     ID_HELP_FREESTUFF       "Opens the Comic Chat free stuff page.\nFree Stuff"
     ID_HELP_PRODUCTNEWS     "Opens the Comic Chat product news page.\nProduct News"
-    ID_HELP_FAQ             "Opens the Comic Chat FAQ page.\nFrequently Asked Questions"
-    ID_HELP_ONLINESUPPORT   "Opens the Comic Chat online support page.\nOnline Support"
+    ID_HELP_FAQ             "Opens the scripting guide in your web browser.\nScripting Guide"
+    ID_HELP_ONLINESUPPORT   "Opens the project's issue tracker in your web browser.\nReport a Problem"
     ID_HELP_BESTOFWEB       "Opens the Best of the Web page.\nBest of the Web"
     ID_HELP_MICROSOFTONTHEWEB_SEARCHTHEWEB 
                             "Opens the search page.\nSearch the Web"
     ID_HELP_SEARCHTHEWEB    "Opens the search page.\nSearch the Web"
     ID_HELP_MSHOMEPAGE      "Opens the Microsoft home page.\nMicrosoft Home Page"
     IDS_NM_BAD_RATINGS      "The current Content Advisor settings prevent you from starting NetMeeting from Comic Chat."
-    ID_HELP_RELEASENOTES    "Opens up the Comic Chat Release Notes.\nRelease Notes"
+    ID_HELP_RELEASENOTES    "Opens the release notes in your web browser.\nRelease Notes"
     IDS_SAMPLE_ACTION       "performs an action"
 END
 

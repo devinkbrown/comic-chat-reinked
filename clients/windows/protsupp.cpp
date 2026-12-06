@@ -1547,12 +1547,14 @@ void CRoomInfo::DoNetMeetingCX(CUserInfo *pui, CString strAddr) {
 }
 
 
-void LaunchMicrosoftURL(UINT resourceID) {
-	CString prefix, suffix;
-	prefix.LoadString(IDS_URL_MSPREFIX);
-	suffix.LoadString(resourceID);
-	prefix += suffix;
-	FLaunchBrowser(prefix);
+// Comic Chat's pages on the web (help, release notes, problems).
+void OpenProjectPage(const char* path) {
+	FLaunchBrowser(CString("https://github.com/devinkbrown/comic-chat-reinked") + (path ? path : ""));
+}
+
+// The microsoft.com pages these went to are long gone.
+void LaunchMicrosoftURL(UINT) {
+	OpenProjectPage("#readme");
 }
 
 

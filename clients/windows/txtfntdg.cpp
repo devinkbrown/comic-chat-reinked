@@ -87,10 +87,7 @@ BOOL AddStringToCombo(const char *messageName, void *vpCombo)
 
 BOOL CMyFontDialog::OnInitDialog() 
 {
-	ModifyStyleEx (0, WS_EX_CONTEXTHELP);
-	ModifyStyle (0, DS_CONTEXTHELP);
-
-	CWin4FontDialog::OnInitDialog();
+CWin4FontDialog::OnInitDialog();
 
 	// fill the message type combo box
 	CString strMessageTypes, strMessageTypes2;
