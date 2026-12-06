@@ -1435,8 +1435,22 @@ int CIrcSocket::RoomCallOperation(void* owner, unsigned generation, int operatio
     return operation == call_send && socket.SendCallLine(generation, room, line, length);
 }
 #endif
-// Calls open in the client's own window, on every build.
+// The protected build's Qt bridge has its own call window, with its device
+// locks, beside its protected rooms; it keeps that one while the bridge loads.
+// Every other build opens the client's own call window.
 bool CIrcSocket::ShowRoomCall(CWnd* owner, const char* room) {
+#ifdef COMIC_CHAT_NATIVE_DEVICE_REVIEW
+    if (CanCall(room) && AttachNativeReview(owner) && !m_accountNick.empty()) {
+        CString address;
+        UINT port = 0;
+        if (!GetPeerName(address, port)) return false;
+        const cc_native_call_host host = [](void* socket, uint32_t generation, cc_call_operation operation,
+                                            const char* target, const char* line, size_t length) {
+            return RoomCallOperation(socket, generation, operation, target, line, length);
+        };
+        return cc_review_call_present(m_nativeReview, host, room, m_accountNick.c_str(), address) != 0;
+    }
+#endif
     return OpenOnyxCall(owner, room);
 }
 namespace onyx_link {
