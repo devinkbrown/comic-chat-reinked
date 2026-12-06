@@ -79,6 +79,7 @@ std::vector<SavedServer> loadServers(const char* list = "servers") {
         server.tls = g_key_file_get_boolean(file, group.c_str(), "tls", nullptr);
         server.channel = text("channel");
         server.insecure = g_key_file_get_boolean(file, group.c_str(), "insecure", nullptr);
+        server.account = text("account");
         if (!server.host.empty()) out.push_back(server);
     }
     const bool saved = g_key_file_get_boolean(file, list, "saved", nullptr);
@@ -99,6 +100,7 @@ void saveServers(const std::vector<SavedServer>& servers, const char* list = "se
         g_key_file_set_boolean(file, group.c_str(), "tls", s.tls);
         g_key_file_set_string(file, group.c_str(), "channel", s.channel.c_str());
         g_key_file_set_boolean(file, group.c_str(), "insecure", s.insecure);
+        g_key_file_set_string(file, group.c_str(), "account", s.account.c_str());  // never the password
     }
     saveConfig(file);
     g_key_file_free(file);
@@ -252,7 +254,7 @@ public:
         if (GAction* action = g_action_map_lookup_action(G_ACTION_MAP(window), name))
             g_simple_action_set_enabled(G_SIMPLE_ACTION(action), enabled);
     }
-    void connectTo(const SavedServer& server, const std::string& nick);
+    void connectTo(const SavedServer& server, const std::string& nick, std::string password = {});
     void quitServer() { if (session) session->quit(); }
 
     // --- room, member and alert tools (the original's Room, Member and
@@ -2616,7 +2618,7 @@ void ChatWindow::showScriptsDialog() {
 }
 
 // ---------------------------------------------------------------- connect
-void ChatWindow::connectTo(const SavedServer& target, const std::string& nick) {
+void ChatWindow::connectTo(const SavedServer& target, const std::string& nick, std::string password) {
     if (session) { session->quit(); lost("Disconnected"); }
     server = target;
     IrcSession::Options options{target.host, nick, target.channel, target.tls, target.tls && target.insecure,
@@ -2625,6 +2627,9 @@ void ChatWindow::connectTo(const SavedServer& target, const std::string& nick) {
     options.scripts = scripts.get();
     options.watch = watchedPeople();
     options.multipleRooms = true;  // a tab for each room you join
+    options.account = target.account;
+    options.password = std::move(password);
+    std::fill(password.begin(), password.end(), '\0');
     watchOnline.clear();
     awayNow = false;
     if (GAction* away = g_action_map_lookup_action(G_ACTION_MAP(window), "away"))
@@ -2730,6 +2735,13 @@ void ChatWindow::showConnectDialog(std::optional<SavedServer> preset) {
     gtk_grid_attach(GTK_GRID(grid), tls, 1, 4, 1, 1);
     GtkWidget* insecure = gtk_check_button_new_with_mnemonic("Accept an _invalid server certificate (not verified)");
     gtk_grid_attach(GTK_GRID(grid), insecure, 1, 5, 1, 1);
+    // Account sign-in: the account is saved with the server, the password never.
+    GtkWidget* account = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(account), "Leave empty to connect without an account");
+    GtkWidget* password = gtk_password_entry_new();
+    gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(password), TRUE);
+    field(6, "_Account", account);
+    field(7, "Pass_word", password);
     gtk_box_append(GTK_BOX(box), grid);
 
     GtkWidget* actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
@@ -2747,7 +2759,7 @@ void ChatWindow::showConnectDialog(std::optional<SavedServer> preset) {
 
     struct Form {
         ChatWindow* owner;
-        GtkWidget *dialog, *list, *host, *port, *nick, *room, *tls, *insecure;
+        GtkWidget *dialog, *list, *host, *port, *nick, *room, *tls, *insecure, *account, *password;
         std::vector<SavedServer> servers;
         void fill() {
             while (GtkWidget* child = gtk_widget_get_first_child(list)) gtk_list_box_remove(GTK_LIST_BOX(list), child);
@@ -2766,6 +2778,7 @@ void ChatWindow::showConnectDialog(std::optional<SavedServer> preset) {
             gtk_check_button_set_active(GTK_CHECK_BUTTON(tls), s.tls);
             gtk_check_button_set_active(GTK_CHECK_BUTTON(insecure), s.tls && s.insecure);
             gtk_editable_set_text(GTK_EDITABLE(room), s.channel.c_str());
+            gtk_editable_set_text(GTK_EDITABLE(account), s.account.c_str());
         }
         SavedServer current() const {
             SavedServer s;
@@ -2774,12 +2787,13 @@ void ChatWindow::showConnectDialog(std::optional<SavedServer> preset) {
             s.tls = gtk_check_button_get_active(GTK_CHECK_BUTTON(tls));
             s.insecure = s.tls && gtk_check_button_get_active(GTK_CHECK_BUTTON(insecure));
             s.channel = gtk_editable_get_text(GTK_EDITABLE(room));
+            s.account = gtk_editable_get_text(GTK_EDITABLE(account));
             for (const auto& saved : servers)
                 if (saved.host == s.host) s.network = saved.network;
             return s;
         }
     };
-    auto* form = new Form{this, dialog, list, host, port, nick, room, tls, insecure, loadServers()};
+    auto* form = new Form{this, dialog, list, host, port, nick, room, tls, insecure, account, password, loadServers()};
     g_object_set_data_full(G_OBJECT(dialog), "form", form, +[](gpointer f) { delete static_cast<Form*>(f); });
     form->fill();
     g_signal_connect(list, "row-selected", G_CALLBACK(+[](GtkListBox*, GtkListBoxRow* row, gpointer f) {
@@ -2793,10 +2807,13 @@ void ChatWindow::showConnectDialog(std::optional<SavedServer> preset) {
         const SavedServer chosen = form->current();
         const std::string who = gtk_editable_get_text(GTK_EDITABLE(form->nick));
         if (chosen.host.empty() || who.empty()) { gtk_widget_grab_focus(chosen.host.empty() ? form->host : form->nick); return; }
+        std::string secret = gtk_editable_get_text(GTK_EDITABLE(form->password));
+        if (!chosen.account.empty() && secret.empty()) { gtk_widget_grab_focus(form->password); return; }
+        gtk_editable_set_text(GTK_EDITABLE(form->password), "");
         setConfigString("connect", "nick", who);
         ChatWindow* owner = form->owner;
         gtk_window_destroy(GTK_WINDOW(form->dialog));
-        owner->connectTo(chosen, who);
+        owner->connectTo(chosen, who, std::move(secret));
     };
     g_signal_connect(list, "row-activated", G_CALLBACK(+[](GtkListBox*, GtkListBoxRow*, gpointer f) {
         auto* form = static_cast<Form*>(f);

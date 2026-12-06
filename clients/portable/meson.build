@@ -43,6 +43,9 @@ if host_machine.system() == 'windows'
   foreach lib : ['iphlpapi', 'advapi32', 'user32']
     sysinfo_deps += meson.get_compiler('cpp').find_library(lib)
   endforeach
+elif host_machine.system() == 'darwin'
+  # The graphics processor's model, for /sysinfo.
+  sysinfo_deps += dependency('appleframeworks', modules: ['IOKit', 'CoreFoundation'])
 endif
 sysinfo = static_library('comic_chat_sysinfo', 'sysinfo.cpp', dependencies: sysinfo_deps, install: false)
 # Flood protection, linked wherever /sysinfo is: both are client commands.

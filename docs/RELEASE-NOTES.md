@@ -38,6 +38,11 @@ properties.
   character heads, your character and the emotion wheel.
 - Both share one core with the Qt client: the IRC session and an off-screen
   comic engine that runs the same page, balloon and pose code.
+- Both sign in to accounts (Onyx accounts, or any server with SASL): enter
+  the account and password in the Connect dialog. SCRAM-SHA-512 or -256 is
+  used when the server offers it, then PLAIN, and only over TLS with a
+  verified certificate. The account is saved with the server; the password
+  never is.
 - The macOS download is a DMG holding both `Comic Chat.app` and
   `Comic Chat Qt.app`.
 
@@ -82,13 +87,15 @@ properties.
   Previous Tab (Ctrl+Shift+Tab), Move to New Window, Move All Back to Main
   Window, and every room, including those in windows of their own. Closing the
   status tab shows the next tab instead of minimizing it.
-- **Several rooms at once** in the Qt and GTK clients: joining another room
-  opens it in a tab of its own and keeps you in the rooms you were already in.
+- **Several rooms at once** in the Qt, GTK and Mac clients: joining another
+  room opens it in a tab (a sidebar row on the Mac) of its own and keeps you
+  in the rooms you were already in.
   Each room keeps its own comic page, transcript, topic and members. A room
   behind the one in front marks its tab when something happens there. What
-  you type, the member list and the Room menu follow the tab in front. The
-  tab's close button, **Leave** and `/part` leave the room in front; `/part
-  #room` leaves another one. Joining a room you are in just switches to it.
+  you type, the member list and the Room menu follow the tab in front.
+  **Leave** and `/part` leave the room in front (as does a tab's close button
+  in Qt and GTK); `/part #room` leaves another one. Joining a room you are in
+  just switches to it.
 - **Tab menus** in `CChat.exe`: right-click a tab for
   Move to New Window, and Room Properties, Leave Room and Leave Other Rooms
   for a room, or Room List for a server's status tab.
@@ -172,9 +179,10 @@ properties.
 - Happy Eyeballs (IPv6 and IPv4 raced), TCP_NODELAY and keepalive tuning, and
   Multipath TCP on macOS.
 - Faster network handling in the Qt, GTK and Mac clients: incoming lines are
-  split a whole line at a time (about 1.7 times the throughput), reads take up
-  to 64 KB, and in the GTK and Mac apps everything a reply, a tick or a
-  message sends leaves in one TLS batch and one socket write.
+  split a whole line at a time and parsed with far fewer allocations (about
+  2.5 times the throughput overall), reads take up to 64 KB, and what the
+  client sends in answer to one read (and, in the GTK and Mac apps, one tick
+  or one message) leaves as one TLS batch and one socket write.
 - Current default servers.
 - IRCv3: capabilities, server-time, message tags, echo-message, replies,
   reactions, typing, edits and room history; SCRAM sign-in with two-factor
@@ -326,7 +334,6 @@ the two modernized companion files moved into `clients/windows/core`.
 
 - Builds are unsigned; Windows SmartScreen and macOS Gatekeeper may ask you to
   confirm the first launch.
-- The Mac and GTK apps do not yet have Onyx accounts, protected rooms or calls.
-- `/sysinfo` reports graphics on Windows and Linux only; on macOS and FreeBSD
-  that part is left out.
+- The Mac and GTK apps sign in to accounts but do not yet have two-factor
+  sign-in, protected rooms or calls; the Qt client has them.
 - See each client's README for its remaining differences from the original.

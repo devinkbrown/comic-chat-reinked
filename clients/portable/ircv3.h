@@ -1,19 +1,85 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <deque>
 #include <functional>
 #include <map>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace ircv3 {
 
+// A message's tags, sorted by key in one block of memory: a line carries a
+// handful, so this is one allocation where a map needs one per tag, and
+// lookups take a string_view without building a std::string. The interface
+// is the part of std::map the clients use.
+class Tags {
+public:
+    using value_type = std::pair<std::string, std::optional<std::string>>;
+    using iterator = std::vector<value_type>::iterator;
+    using const_iterator = std::vector<value_type>::const_iterator;
+
+    iterator begin() { return items_.begin(); }
+    iterator end() { return items_.end(); }
+    const_iterator begin() const { return items_.begin(); }
+    const_iterator end() const { return items_.end(); }
+    bool empty() const { return items_.empty(); }
+    std::size_t size() const { return items_.size(); }
+    void clear() { items_.clear(); }
+    void reserve(std::size_t count) { items_.reserve(count); }
+
+    iterator find(std::string_view key) {
+        const auto at = lower(key);
+        return at != items_.end() && at->first == key ? at : items_.end();
+    }
+    const_iterator find(std::string_view key) const {
+        const auto at = const_cast<Tags*>(this)->lower(key);
+        return at != items_.end() && at->first == key ? const_iterator(at) : items_.cend();
+    }
+    bool contains(std::string_view key) const { return find(key) != end(); }
+    std::size_t count(std::string_view key) const { return contains(key) ? 1 : 0; }
+    const std::optional<std::string>& at(std::string_view key) const {
+        const auto found = find(key);
+        if (found == end()) throw std::out_of_range("no such message tag");
+        return found->second;
+    }
+    std::optional<std::string>& operator[](std::string_view key) {
+        return emplace(std::string(key), std::nullopt).first->second;
+    }
+    template <class Value>
+    std::pair<iterator, bool> insert_or_assign(std::string key, Value&& value) {
+        auto [at, made] = emplace(std::move(key), std::nullopt);
+        at->second = std::forward<Value>(value);
+        return {at, made};
+    }
+    std::pair<iterator, bool> emplace(const value_type& item) { return emplace(item.first, item.second); }
+    std::pair<iterator, bool> emplace(std::string key, std::optional<std::string> value) {
+        // Servers usually send tags in order: then this appends.
+        if (items_.empty() || items_.back().first < key) {
+            items_.emplace_back(std::move(key), std::move(value));
+            return {items_.end() - 1, true};
+        }
+        const auto at = lower(key);
+        if (at != items_.end() && at->first == key) return {at, false};
+        return {items_.emplace(at, std::move(key), std::move(value)), true};
+    }
+    friend bool operator==(const Tags& a, const Tags& b) { return a.items_ == b.items_; }
+
+private:
+    iterator lower(std::string_view key) {
+        return std::lower_bound(items_.begin(), items_.end(), key,
+                                [](const value_type& item, std::string_view wanted) { return item.first < wanted; });
+    }
+    std::vector<value_type> items_;
+};
+
 struct Message {
-    std::map<std::string, std::optional<std::string>> tags;
+    Tags tags;
     std::string prefix;
     std::string command;
     std::vector<std::string> parameters;

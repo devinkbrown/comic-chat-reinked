@@ -489,6 +489,7 @@ std::optional<Message> parse(std::string_view line) {
         auto end = line.find(' ');
         if (end == std::string_view::npos || end == 1 || end + 1 > max_tag_header) return std::nullopt;
         auto tags = line.substr(1, end - 1);
+        result.tags.reserve(std::size_t(std::count(tags.begin(), tags.end(), ';')) + 1);
         while (!tags.empty()) {
             auto separator = tags.find(';');
             auto item = tags.substr(0, separator);
@@ -497,8 +498,7 @@ std::optional<Message> parse(std::string_view line) {
             if (key.empty()) return std::nullopt;
             std::optional<std::string> value;
             if (equals != std::string_view::npos) value = unescape(item.substr(equals + 1));
-            // Servers usually send tags in order, so the end is the right place.
-            result.tags.insert_or_assign(result.tags.end(), std::string(key), std::move(value));
+            result.tags.insert_or_assign(std::string(key), std::move(value));
             if (separator == std::string_view::npos) break;
             tags.remove_prefix(separator + 1);
             if (tags.empty()) return std::nullopt;

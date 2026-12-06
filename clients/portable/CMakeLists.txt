@@ -42,6 +42,9 @@ add_library(comic_chat_sysinfo STATIC sysinfo.cpp)
 target_include_directories(comic_chat_sysinfo PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 if(WIN32)
     target_link_libraries(comic_chat_sysinfo PUBLIC iphlpapi advapi32 user32)
+elseif(APPLE)
+    # The graphics processor's model, for /sysinfo.
+    target_link_libraries(comic_chat_sysinfo PUBLIC "-framework IOKit" "-framework CoreFoundation")
 endif()
 # Flood protection, linked wherever /sysinfo is: both are client commands.
 add_library(comic_chat_flood STATIC floodguard.cpp)

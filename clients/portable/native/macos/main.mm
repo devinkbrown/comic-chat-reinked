@@ -22,6 +22,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <strings.h>
 #include <vector>
 
 using namespace comic_native;
@@ -54,6 +55,7 @@ static std::vector<SavedServer> LoadServers(NSString* key = @"servers") {
         s.tls = [item[@"tls"] boolValue];
         s.channel = STD(item[@"channel"]);
         s.insecure = [item[@"insecure"] boolValue];
+        if ([item[@"account"] isKindOfClass:NSString.class]) s.account = STD(item[@"account"]);
         if (!s.host.empty()) out.push_back(s);
     }
     if (!list && [key isEqualToString:@"servers"]) out = defaultServers();
@@ -63,7 +65,8 @@ static void SaveServers(const std::vector<SavedServer>& servers, NSString* key =
     NSMutableArray* list = [NSMutableArray array];
     for (const auto& s : servers)
         [list addObject:@{@"network": NS(s.network), @"host": NS(s.host), @"port": @(s.port), @"tls": @(s.tls),
-                          @"channel": NS(s.channel), @"insecure": @(s.insecure)}];
+                          @"channel": NS(s.channel), @"insecure": @(s.insecure),
+                          @"account": NS(s.account)}];  // never the password
     [Defaults() setObject:list forKey:key];
 }
 
@@ -153,6 +156,7 @@ static void ApplyTheme(NSString* theme) {
 @interface CCChatWindow : NSWindowController <NSWindowDelegate, NSToolbarDelegate, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate, NSMenuDelegate>
 - (void)showConnectSheet:(const SavedServer*)preset;
 - (void)connectTo:(const SavedServer&)server nick:(const std::string&)nick;
+- (void)connectTo:(const SavedServer&)server nick:(const std::string&)nick password:(std::string)password;
 - (void)drawWheelIn:(NSRect)bounds;
 - (void)wheelClickedAt:(NSPoint)point inBounds:(NSRect)bounds;
 - (void)setBubbles:(int)style;
@@ -195,7 +199,8 @@ static NSTextField* SectionLabel(NSString* text) {
 @interface CCConnectSheet : NSObject <NSTableViewDataSource, NSTableViewDelegate>
 @property(nonatomic, strong) NSPanel* panel;
 @property(nonatomic, strong) NSTableView* table;
-@property(nonatomic, strong) NSTextField *host, *port, *nick, *room;
+@property(nonatomic, strong) NSTextField *host, *port, *nick, *room, *account;
+@property(nonatomic, strong) NSSecureTextField* password;
 @property(nonatomic, strong) NSButton *tls, *insecure;
 @property(nonatomic, weak) CCChatWindow* owner;
 @end
@@ -249,6 +254,10 @@ static NSTextField* SectionLabel(NSString* text) {
     _nick = [NSTextField textFieldWithString:[Defaults() stringForKey:@"nick"] ?: @"ComicGuest"];
     _room = [NSTextField textFieldWithString:@""];
     _room.placeholderString = @"Leave empty to just connect";
+    // Account sign-in: the account is saved with the server, the password never.
+    _account = [NSTextField textFieldWithString:@""];
+    _account.placeholderString = @"Leave empty to connect without an account";
+    _password = [[NSSecureTextField alloc] init];
     _tls = [NSButton checkboxWithTitle:@"Use TLS encryption (post-quantum when the server offers it)" target:self action:@selector(tlsChanged:)];
     _tls.state = NSControlStateValueOn;
     _insecure = [NSButton checkboxWithTitle:@"Accept an invalid server certificate (not verified)" target:nil action:nil];
@@ -259,7 +268,8 @@ static NSTextField* SectionLabel(NSString* text) {
     };
     NSGridView* grid = [NSGridView gridViewWithViews:@[
         @[label(@"Server:"), _host], @[label(@"Port:"), _port], @[label(@"Nickname:"), _nick],
-        @[label(@"Go to room:"), _room], @[NSGridCell.emptyContentView, _tls], @[NSGridCell.emptyContentView, _insecure]]];
+        @[label(@"Go to room:"), _room], @[NSGridCell.emptyContentView, _tls], @[NSGridCell.emptyContentView, _insecure],
+        @[label(@"Account:"), _account], @[label(@"Password:"), _password]]];
     grid.rowSpacing = 8;
     grid.columnSpacing = 10;
     [grid columnAtIndex:0].xPlacement = NSGridCellPlacementTrailing;
@@ -307,6 +317,7 @@ static NSTextField* SectionLabel(NSString* text) {
     _insecure.state = s.tls && s.insecure ? NSControlStateValueOn : NSControlStateValueOff;
     _insecure.enabled = s.tls;
     _room.stringValue = NS(s.channel);
+    _account.stringValue = NS(s.account);
 }
 - (SavedServer)current {
     SavedServer s;
@@ -315,6 +326,7 @@ static NSTextField* SectionLabel(NSString* text) {
     s.tls = _tls.state == NSControlStateValueOn;
     s.insecure = s.tls && _insecure.state == NSControlStateValueOn;
     s.channel = STD(_room.stringValue);
+    s.account = STD([_account.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]);
     for (const auto& saved : _servers)
         if (saved.host == s.host) s.network = saved.network;
     return s;
@@ -346,9 +358,12 @@ static NSTextField* SectionLabel(NSString* text) {
     const SavedServer chosen = [self current];
     NSString* nick = [_nick.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
     if (chosen.host.empty() || nick.length == 0) { [_panel makeFirstResponder:chosen.host.empty() ? _host : _nick]; return; }
+    std::string secret = STD(_password.stringValue);
+    if (!chosen.account.empty() && secret.empty()) { [_panel makeFirstResponder:_password]; return; }
+    _password.stringValue = @"";
     [Defaults() setObject:nick forKey:@"nick"];
     [_panel.sheetParent endSheet:_panel returnCode:NSModalResponseOK];
-    [_owner connectTo:chosen nick:STD(nick)];
+    [_owner connectTo:chosen nick:STD(nick) password:std::move(secret)];
 }
 - (void)present:(NSWindow*)parent preset:(const SavedServer*)preset {
     if (preset) [self use:*preset];
@@ -801,8 +816,21 @@ static const FloodLimit* FloodLimits(size_t& count) {
 @end
 
 // ---------------------------------------------------------------- window
+// A room on this connection. The one in front shows its transcript in the
+// window's text view; the others keep theirs here until they come forward.
+struct MacRoom {
+    std::string name;
+    std::unique_ptr<ComicEngine> engine;
+    NSMutableAttributedString* transcript = [[NSMutableAttributedString alloc] init];
+    bool unread = false;
+};
+
 @implementation CCChatWindow {
-    std::unique_ptr<ComicEngine> _engine;
+    // There is always one room; before you join anywhere it has no name.
+    std::vector<std::unique_ptr<MacRoom>> _rooms;
+    size_t _active;
+    ComicEngine* _engine;  // the room in front's
+    int _bubbles, _panelSize, _panelColumns;
     std::unique_ptr<IrcSession> _session;
     comic_flood::Guard _flood;    // flood protection; ignores outlast a connection
     // Scripts: mIRC scripts run inside, Python, JavaScript, Java and Rust ones
@@ -839,14 +867,20 @@ static const FloodLimit* FloodLimits(size_t& count) {
                   NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView
         backing:NSBackingStoreBuffered defer:NO];
     if (!(self = [super initWithWindow:window])) return nil;
-    _engine = std::make_unique<ComicEngine>(gArgv0);
+    _rooms.push_back(std::make_unique<MacRoom>());
+    _rooms[0]->engine = std::make_unique<ComicEngine>(gArgv0);
+    _active = 0;
+    _engine = _rooms[0]->engine.get();
     _emotion = -1;
     _pageDirty = true;
     _dark = DarkAppearance();
+    _bubbles = int([Defaults() integerForKey:@"bubbles"]);
+    _panelSize = [Defaults() objectForKey:@"panelSize"] ? int([Defaults() integerForKey:@"panelSize"]) : 1;
+    _panelColumns = int([Defaults() integerForKey:@"panelColumns"]);
     _engine->setDark(_dark);
-    _engine->setBubbleStyle(int([Defaults() integerForKey:@"bubbles"]));
-    _engine->setPanelSize([Defaults() objectForKey:@"panelSize"] ? int([Defaults() integerForKey:@"panelSize"]) : 1);
-    _engine->setPanelColumns(int([Defaults() integerForKey:@"panelColumns"]));
+    _engine->setBubbleStyle(_bubbles);
+    _engine->setPanelSize(_panelSize);
+    _engine->setPanelColumns(_panelColumns);
     if (NSString* character = [Defaults() stringForKey:@"character"]) _engine->selectLocalAvatar(STD(character));
     window.title = @"Comic Chat";
     window.delegate = self;
@@ -906,8 +940,8 @@ static const FloodLimit* FloodLimits(size_t& count) {
         return YES;
     }
     if (!_session || !_session->registered()) return NO;
-    if (verb == "join" && !rest.empty()) { _session->join(rest); return YES; }
-    if (verb == "part" || verb == "leave") { _session->part(); return YES; }
+    if (verb == "join" && !rest.empty()) { [self joinRoom:rest]; return YES; }
+    if (verb == "part" || verb == "leave") { _session->part(rest.substr(0, rest.find(' '))); return YES; }
     return NO;
 }
 
@@ -1161,7 +1195,8 @@ static NSString* const kToolItems[][3] = {
 
 // --- sidebar: server status, then the room
 - (bool)inRoom { return _session && !_session->channel().empty(); }
-- (NSInteger)sidebarRows { return [self inRoom] ? 4 : 3; }
+- (size_t)namedRooms { return _rooms.size() == 1 && _rooms[0]->name.empty() ? 0 : _rooms.size(); }
+- (NSInteger)sidebarRows { return 3 + NSInteger([self namedRooms]); }
 - (void)showStatus {
     _showingStatus = true;
     _statusScroll.hidden = NO;
@@ -1174,18 +1209,23 @@ static NSString* const kToolItems[][3] = {
     _statusScroll.hidden = YES;
     _roomPane.hidden = NO;
     _pageDirty = true;
-    if (_sidebar.numberOfRows > 3 && _sidebar.selectedRow != 3) [_sidebar selectRowIndexes:[NSIndexSet indexSetWithIndex:3] byExtendingSelection:NO];
+    const NSInteger row = 3 + NSInteger(_active);
+    if (_sidebar.numberOfRows > row && _sidebar.selectedRow != row) [_sidebar selectRowIndexes:[NSIndexSet indexSetWithIndex:row] byExtendingSelection:NO];
 }
 - (BOOL)tableView:(NSTableView*)tableView isGroupRow:(NSInteger)row {
     return tableView == _sidebar && (row == 0 || row == 2);
 }
 - (BOOL)tableView:(NSTableView*)tableView shouldSelectRow:(NSInteger)row {
-    return tableView != _sidebar || (row == 1 || row == 3);
+    return tableView != _sidebar || row == 1 || row >= 3;
 }
 - (void)tableViewSelectionDidChange:(NSNotification*)note {
     if (note.object != _sidebar) return;
-    if (_sidebar.selectedRow == 1) [self showStatus];
-    else if (_sidebar.selectedRow == 3) [self showRoom];
+    const NSInteger row = _sidebar.selectedRow;
+    if (row == 1) [self showStatus];
+    else if (row >= 3 && size_t(row - 3) < _rooms.size()) {
+        if (size_t(row - 3) == _active) [self showRoom];
+        else [self activateRoom:size_t(row - 3) keep:true];
+    }
 }
 - (NSView*)sidebarCell:(NSInteger)row {
     if (row == 0 || row == 2) {
@@ -1231,8 +1271,13 @@ static NSString* const kToolItems[][3] = {
     if (row == 1) {
         cell.textField.stringValue = @"Status";
         cell.imageView.image = ImageOf(_engine->icon("icons/tosrv", 18, 2));
+        cell.textField.font = [NSFont systemFontOfSize:NSFont.systemFontSize];
     } else {
-        cell.textField.stringValue = NS(_session->channel());
+        // A room with news since you last looked at it is in bold.
+        const MacRoom& room = *_rooms[size_t(row - 3)];
+        cell.textField.stringValue = NS(room.name);
+        cell.textField.font = room.unread ? [NSFont boldSystemFontOfSize:NSFont.systemFontSize]
+                                          : [NSFont systemFontOfSize:NSFont.systemFontSize];
         cell.imageView.image = ImageOf(_engine->icon("glyphs/comic", 18, 2));
     }
     return cell;
@@ -1242,6 +1287,118 @@ static NSString* const kToolItems[][3] = {
     [_sidebar reloadData];
     if (status) [self showStatus];
     else [self showRoom];
+}
+
+
+// --- rooms
+- (int)roomAt:(const std::string&)name {
+    if (name.empty()) return -1;
+    for (size_t i = 0; i < _rooms.size(); ++i)
+        if (strcasecmp(_rooms[i]->name.c_str(), name.c_str()) == 0) return int(i);
+    return -1;
+}
+// The room the session's event concerns: the one in front when it names none.
+- (MacRoom*)eventRoom {
+    const int at = _session ? [self roomAt:_session->eventRoom()] : -1;
+    return at < 0 ? _rooms[_active].get() : _rooms[size_t(at)].get();
+}
+- (NSAttributedString*)lineFor:(NSString*)text {
+    NSDateFormatter* format = [[NSDateFormatter alloc] init];
+    format.dateFormat = @"HH:mm ";
+    NSString* line = [NSString stringWithFormat:@"%@%@\n", [format stringFromDate:NSDate.date], text];
+    NSDictionary* attributes = @{NSFontAttributeName: [NSFont systemFontOfSize:13], NSForegroundColorAttributeName: NSColor.textColor};
+    return [[NSAttributedString alloc] initWithString:line attributes:attributes];
+}
+- (void)append:(NSString*)text toRoom:(MacRoom*)room {
+    if (room == _rooms[_active].get()) [self append:text to:_roomView];
+    else [room->transcript appendAttributedString:[self lineFor:text]];
+}
+// News in a room: redraw it if in front, otherwise mark it in the sidebar.
+- (void)touched:(MacRoom*)room {
+    if (room == _rooms[_active].get()) { _pageDirty = true; return; }
+    if (room->unread) return;
+    room->unread = true;
+    [self refreshSidebar];
+}
+- (MacRoom*)addRoom {
+    auto room = std::make_unique<MacRoom>();
+    room->engine = std::make_unique<ComicEngine>(gArgv0);
+    ComicEngine& art = *room->engine;
+    art.setDark(_dark);
+    art.setBubbleStyle(_bubbles);
+    art.setPanelSize(_panelSize);
+    art.setPanelColumns(_panelColumns);
+    art.selectLocalAvatar(_engine->localAvatar());
+    art.setBackdrop(_engine->backdrop());
+    _rooms.push_back(std::move(room));
+    return _rooms.back().get();
+}
+- (void)forEachEngine:(void (^)(ComicEngine&))apply {
+    for (auto& room : _rooms) apply(*room->engine);
+    _pageDirty = true;
+}
+// Brings a room to the front. keep: the room now in front keeps its
+// transcript (false when it has just been closed).
+- (void)activateRoom:(size_t)at keep:(bool)keep {
+    if (keep && at != _active)
+        _rooms[_active]->transcript = [[NSMutableAttributedString alloc] initWithAttributedString:_roomView.textStorage];
+    if (!keep || at != _active) {
+        [_roomView.textStorage setAttributedString:_rooms[at]->transcript];
+        _rooms[at]->transcript = [[NSMutableAttributedString alloc] init];
+        [_roomView scrollRangeToVisible:NSMakeRange(_roomView.string.length, 0)];
+    }
+    _active = at;
+    MacRoom& room = *_rooms[at];
+    _engine = room.engine.get();
+    room.unread = false;
+    if (_session && !room.name.empty()) _session->focus(room.name);
+    _pageDirty = true;
+    _showingStatus = false;
+    [self updateTitle];
+    [self refreshMembers];
+}
+- (void)joinRoom:(const std::string&)name {
+    if (!_session || name.empty()) return;
+    const int at = [self roomAt:name];
+    if (at >= 0) [self activateRoom:size_t(at) keep:true];
+    else _session->join(name);
+}
+- (void)roomJoined:(const std::string&)name {
+    int at = [self roomAt:name];
+    if (at < 0) {
+        if ([self namedRooms] == 0) at = 0;
+        else { [self addRoom]; at = int(_rooms.size() - 1); }
+    }
+    MacRoom& room = *_rooms[size_t(at)];
+    room.name = name;
+    room.engine->beginChannel(_session->nick());
+    room.transcript = [[NSMutableAttributedString alloc] init];
+    if (size_t(at) == _active) _roomView.string = @"";
+    [self activateRoom:size_t(at) keep:true];
+}
+- (void)roomLeft:(const std::string&)name {
+    const int at = [self roomAt:name];
+    if (at < 0) return;
+    if (_rooms.size() == 1) {
+        // The last room: it stays, without a name, for the next one.
+        _rooms[0]->name.clear();
+        _rooms[0]->unread = false;
+        _rooms[0]->engine->beginChannel({});
+        _pageDirty = true;
+        [self updateTitle];
+        [self refreshMembers];
+        return;
+    }
+    const size_t gone = size_t(at);
+    const bool front = gone == _active;
+    _rooms.erase(_rooms.begin() + std::ptrdiff_t(gone));
+    if (front) {
+        _active = std::min(gone, _rooms.size() - 1);
+        [self activateRoom:_active keep:false];
+    } else {
+        if (_active > gone) --_active;
+        [self updateTitle];
+    }
 }
 
 // --- members
@@ -1339,7 +1496,11 @@ static NSString* const kToolItems[][3] = {
     if (_session) _session->tick();
     if (_scripts) _scripts->tick();
     const bool dark = DarkAppearance();
-    if (dark != _dark) { _dark = dark; _engine->setDark(dark); _pageDirty = true; [self refreshPreview]; }
+    if (dark != _dark) {
+        _dark = dark;
+        [self forEachEngine:^(ComicEngine& art) { art.setDark(dark); }];
+        [self refreshPreview];
+    }
     const NSSize visible = _pageScroll.contentSize;
     if (!NSEqualSizes(visible, _pageSize)) { _pageSize = visible; _pageDirty = true; }
     if (!_pageDirty || _textMode || _roomPane.hidden || visible.width < 10) return;
@@ -1357,11 +1518,7 @@ static NSString* const kToolItems[][3] = {
 
 // --- transcript and status
 - (void)append:(NSString*)text to:(NSTextView*)view {
-    NSDateFormatter* format = [[NSDateFormatter alloc] init];
-    format.dateFormat = @"HH:mm ";
-    NSString* line = [NSString stringWithFormat:@"%@%@\n", [format stringFromDate:NSDate.date], text];
-    NSDictionary* attributes = @{NSFontAttributeName: [NSFont systemFontOfSize:13], NSForegroundColorAttributeName: NSColor.textColor};
-    [view.textStorage appendAttributedString:[[NSAttributedString alloc] initWithString:line attributes:attributes]];
+    [view.textStorage appendAttributedString:[self lineFor:text]];
     [view scrollRangeToVisible:NSMakeRange(view.string.length, 0)];
 }
 - (void)appendStatus:(NSString*)text {
@@ -1457,8 +1614,8 @@ static NSString* const kToolItems[][3] = {
     const std::string verb = STD([NS(line.substr(0, space)) lowercaseString]);
     const std::string rest = space == std::string::npos ? "" : line.substr(space + 1);
     if (verb == "me") _session->say(rest, SpeechMode::action);
-    else if (verb == "join") _session->join(rest);
-    else if (verb == "part" || verb == "leave") _session->part();
+    else if (verb == "join") [self joinRoom:rest];
+    else if (verb == "part" || verb == "leave") _session->part(rest.substr(0, rest.find(' ')));
     else if (verb == "nick") _session->raw("NICK " + rest);
     else if (verb == "quote" || verb == "raw") _session->raw(rest);
     else _session->raw(STD([NS(verb) uppercaseString]) + (rest.empty() ? "" : " " + rest));
@@ -1525,73 +1682,68 @@ static NSString* const kToolItems[][3] = {
         [w updateTitle];
     };
     e.network = [weakSelf](const std::string&) { [weakSelf updateTitle]; };
-    e.joined = [weakSelf](const std::string&) {
-        CCChatWindow* w = weakSelf;
-        if (!w) return;
-        w->_engine->beginChannel(w->_session->nick());
-        w->_roomView.string = @"";
-        w->_pageDirty = true;
-        [w updateTitle];
-        [w showRoom];
-        [w refreshMembers];
-    };
-    e.left = [weakSelf](const std::string&) {
-        CCChatWindow* w = weakSelf;
-        if (!w) return;
-        w->_engine->beginChannel({});
-        w->_pageDirty = true;
-        [w updateTitle];
-        [w refreshMembers];
-    };
+    e.joined = [weakSelf](const std::string& room) { [weakSelf roomJoined:room]; };
+    e.left = [weakSelf](const std::string& room) { [weakSelf roomLeft:room]; };
     e.names = [weakSelf](const std::vector<std::string>& nicks) {
         CCChatWindow* w = weakSelf;
         if (!w) return;
-        for (const auto& nick : nicks) w->_engine->join(nick);
-        w->_pageDirty = true;
-        [w refreshMembers];
+        MacRoom* room = [w eventRoom];
+        for (const auto& nick : nicks) room->engine->join(nick);
+        if (room == w->_rooms[w->_active].get()) { w->_pageDirty = true; [w refreshMembers]; }
     };
     e.userJoined = [weakSelf](const std::string& nick) {
         CCChatWindow* w = weakSelf;
         if (!w) return;
-        w->_engine->join(nick);
-        [w append:[NS(nick) stringByAppendingString:@" has joined"] to:w->_roomView];
-        w->_pageDirty = true;
-        [w refreshMembers];
+        MacRoom* room = [w eventRoom];
+        room->engine->join(nick);
+        [w append:[NS(nick) stringByAppendingString:@" has joined"] toRoom:room];
+        [w touched:room];
+        if (room == w->_rooms[w->_active].get()) [w refreshMembers];
     };
     e.userLeft = [weakSelf](const std::string& nick, const std::string& reason) {
         CCChatWindow* w = weakSelf;
         if (!w) return;
-        w->_engine->leave(nick);
+        MacRoom* room = [w eventRoom];
+        room->engine->leave(nick);
         NSString* line = [NS(nick) stringByAppendingString:@" has left"];
         if (!reason.empty()) line = [line stringByAppendingFormat:@" (%@)", NS(reason)];
-        [w append:line to:w->_roomView];
-        w->_pageDirty = true;
-        [w refreshMembers];
+        [w append:line toRoom:room];
+        [w touched:room];
+        if (room == w->_rooms[w->_active].get()) [w refreshMembers];
     };
     e.renamed = [weakSelf](const std::string& from, const std::string& to) {
         CCChatWindow* w = weakSelf;
         if (!w) return;
-        w->_engine->rename(from, to);
-        [w append:[NSString stringWithFormat:@"%@ is now known as %@", NS(from), NS(to)] to:w->_roomView];
+        // The new name shows in every room that person is in.
+        for (auto& room : w->_rooms) {
+            const auto members = room->engine->members();
+            if (std::none_of(members.begin(), members.end(),
+                             [&](const std::string& nick) { return strcasecmp(nick.c_str(), from.c_str()) == 0; }))
+                continue;
+            room->engine->rename(from, to);
+            [w append:[NSString stringWithFormat:@"%@ is now known as %@", NS(from), NS(to)] toRoom:room.get()];
+        }
+        w->_pageDirty = true;
         [w refreshMembers];
         [w updateTitle];
     };
     e.message = [weakSelf](const std::string& nick, const std::string& text, bool action, bool) {
         CCChatWindow* w = weakSelf;
         if (!w) return;
+        MacRoom* room = [w eventRoom];
         if (action) {
-            w->_engine->addAction(nick, text);
-            [w append:[NSString stringWithFormat:@"* %@ %@", NS(nick), NS(text)] to:w->_roomView];
+            room->engine->addAction(nick, text);
+            [w append:[NSString stringWithFormat:@"* %@ %@", NS(nick), NS(text)] toRoom:room];
         } else {
-            w->_engine->addMessage(nick, text);
+            room->engine->addMessage(nick, text);
             if (text.rfind("# Appears as ", 0) != 0)
-                [w append:[NSString stringWithFormat:@"%@: %@", NS(nick), NS(w->_engine->plainText(text))] to:w->_roomView];
+                [w append:[NSString stringWithFormat:@"%@: %@", NS(nick), NS(room->engine->plainText(text))] toRoom:room];
         }
-        w->_pageDirty = true;
+        [w touched:room];
     };
     e.closed = [weakSelf](const std::string&) { [weakSelf closeConnection]; };
-    e.announce = [weakSelf]() -> std::string { CCChatWindow* w = weakSelf; return w ? w->_engine->announcement() : std::string(); };
-    e.character = [weakSelf]() -> std::string { CCChatWindow* w = weakSelf; return w ? w->_engine->characterName() : std::string(); };
+    e.announce = [weakSelf]() -> std::string { CCChatWindow* w = weakSelf; return w ? [w eventRoom]->engine->announcement() : std::string(); };
+    e.character = [weakSelf]() -> std::string { CCChatWindow* w = weakSelf; return w ? [w eventRoom]->engine->characterName() : std::string(); };
     e.profile = []() -> std::string { return STD([Defaults() stringForKey:@"profile"]); };
     e.profileArrived = [weakSelf](const std::string& nick, const std::string& profile) {
         CCChatWindow* w = weakSelf;
@@ -1602,23 +1754,30 @@ static NSString* const kToolItems[][3] = {
         CCChatWindow* w = weakSelf;
         if (!w) return;
         const std::string title = comic_data::backdrop_title(backdrop);
-        if (!w->_engine->setRoomBackdrop(backdrop)) {
-            [w appendStatus:NS((who.empty() ? std::string("This room") : who) + " uses the backdrop " + title +
+        MacRoom* room = [w eventRoom];
+        if (!room->engine->setRoomBackdrop(backdrop)) {
+            [w appendStatus:NS((who.empty() ? room->name : who) + " uses the backdrop " + title +
                                ", which your art doesn't have")];
             return;
         }
-        if (!who.empty()) [w append:NS(who + " changed the room's backdrop to " + title) to:w->_roomView];
-        w->_pageDirty = true;
+        if (!who.empty()) [w append:NS(who + " changed the room's backdrop to " + title) toRoom:room];
+        [w touched:room];
     };
     return e;
 }
 - (void)connectTo:(const SavedServer&)target nick:(const std::string&)nick {
+    [self connectTo:target nick:nick password:std::string()];
+}
+- (void)connectTo:(const SavedServer&)target nick:(const std::string&)nick password:(std::string)password {
     if (_session) { _session->quit(); [self lost:@"Disconnected"]; }
     _server = target;
     IrcSession::Options options{target.host, nick, target.channel, target.tls, target.tls && target.insecure,
                                 target.tls ? TrustRoots() : std::vector<std::string>{}};
     options.flood = &_flood;
     options.scripts = _scripts.get();
+    options.multipleRooms = true;  // a sidebar row for each room you join
+    options.account = target.account;
+    options.password = std::move(password);
     _scriptHost.connectTo(nullptr, {});
     _session = std::make_unique<IrcSession>(options, [self events]);
     _scriptHost.connectTo(_session.get(), target.host);
@@ -1844,7 +2003,8 @@ static NSString* const kToolItems[][3] = {
     [self choose:@"Choose a character" from:_engine->avatars() current:_engine->localAvatar() then:^(NSString* name) {
         CCChatWindow* w = weakSelf;
         if (!w) return;
-        w->_engine->selectLocalAvatar(STD(name));
+        const std::string chosen = STD(name);
+        [w forEachEngine:^(ComicEngine& art) { art.selectLocalAvatar(chosen); }];
         if (w->_session) w->_session->announceCharacter();
         [Defaults() setObject:name forKey:@"character"];
         w->_pageDirty = true;
@@ -1856,13 +2016,14 @@ static NSString* const kToolItems[][3] = {
     [self choose:@"Choose a backdrop" from:_engine->backdrops() current:_engine->backdrop() then:^(NSString* name) {
         CCChatWindow* w = weakSelf;
         if (!w) return;
-        w->_engine->setBackdrop(STD(name));
+        const std::string chosen = STD(name);
+        [w forEachEngine:^(ComicEngine& art) { art.setBackdrop(chosen); }];
         w->_pageDirty = true;
     }];
 }
-- (void)setBubbles:(int)style { _engine->setBubbleStyle(style); _pageDirty = true; }
-- (void)setPanelColumns:(int)columns { _engine->setPanelColumns(columns); _pageDirty = true; }
-- (void)setPanelSize:(int)size { _engine->setPanelSize(size); _pageDirty = true; }
+- (void)setBubbles:(int)style { _bubbles = style; [self forEachEngine:^(ComicEngine& art) { art.setBubbleStyle(style); }]; }
+- (void)setPanelColumns:(int)columns { _panelColumns = columns; [self forEachEngine:^(ComicEngine& art) { art.setPanelColumns(columns); }]; }
+- (void)setPanelSize:(int)size { _panelSize = size; [self forEachEngine:^(ComicEngine& art) { art.setPanelSize(size); }]; }
 
 // --- self test: screenshots of each view, then quit
 - (void)snapshot:(NSString*)name of:(NSWindow*)window {

@@ -977,7 +977,7 @@ private:
             [this](const auto& line){return writeProtected(line);},
             [this]{
                 const bool pending=std::exchange(groupQueued,false);
-                if(pending && socket && socket->bytesToWrite())socket->abort();
+                if(pending && socket && queuedBytes())socket->abort();
             },
             [this]{roomPolicy.hold_local_change(); updateComposerReadiness();},
             [this]{if(auto cmd=roomPolicy.finish_local_change())sendRawBytes(QByteArray::fromStdString(*cmd));},
@@ -1764,6 +1764,7 @@ private:
                 attachmentTimer.stop();
                 attachmentMode = AttachmentMode::none;
                 armor.reset();
+                eraseBytes(plainOut);
                 secureReady = handshakePending = false;
                 eraseBytes(pendingIdentityPem);
                 showTlsIdentity();
@@ -1801,6 +1802,7 @@ private:
         closing = false;
         closeRequested = false;
         framer.reset();
+        eraseBytes(plainOut);
         historyTimer.stop();
         history = {};
         clearRedactionOwner();
@@ -2127,7 +2129,7 @@ private:
             parsed->tags.size()==1 && parsed->tags.contains("+onyx/e2ee") && parsed->tags.at("+onyx/e2ee")=="mls";
         if(!control&&!sealed)return false;
         if(!writeIrc(line+"\r\n"))return false;
-        groupQueued=socket->bytesToWrite()>0;return true;
+        groupQueued=queuedBytes()>0;return true;
     }
     void clearProtectedDraft(){
         if(!protectedDraft)return;
@@ -2189,10 +2191,10 @@ private:
         }
         // Only what you send uses the allowance; protocol replies do not.
         if (paced) flood.sent(std::size_t(bytes.size()) + 2);
-        if (!socket->bytesToWrite()) queuedRoom.clear();
+        if (!queuedBytes()) queuedRoom.clear();
         const bool sent=writeIrc(bytes + "\r\n");
         if (sent) ++statLinesOut;
-        if (sent && roomContent && socket->bytesToWrite()) queuedRoom=currentChannel;
+        if (sent && roomContent && queuedBytes()) queuedRoom=currentChannel;
         return sent;
     }
     // Protocol replies and the client's own bookkeeping go at once; what you
@@ -2296,11 +2298,42 @@ private:
     }
     bool writeIrc(QByteArrayView data) {
         if (closing) return false;
+        if (useTls && outBatch > 0) {
+            // While handling a read, lines wait here and are sealed together.
+            if (!secureReady) return false;
+            if (plainOut.size() + data.size() > 64 * 1024 && !flushOut()) return false;
+            plainOut.append(data.data(), data.size());
+            return true;
+        }
         if (useTls) return secureReady && queueArmor(armor->send(data));
         return queueWire(data);
     }
+    // Seals the waiting lines as one TLS batch and hands it to the socket.
+    bool flushOut() {
+        if (plainOut.isEmpty()) return true;
+        QByteArray batch;
+        batch.swap(plainOut);
+        const bool live = !closing && secureReady && armor && socket && socket->state() == QAbstractSocket::ConnectedState;
+        const bool ok = live && queueArmor(armor->send(batch));
+        eraseBytes(batch);
+        return ok;
+    }
+    // What is waiting to go out, counting lines not yet sealed: the room
+    // policy and protected-room checks see the same queue as without batching.
+    qint64 queuedBytes() {
+        flushOut();
+        return socket ? socket->bytesToWrite() : 0;
+    }
+    struct OutputBatch {
+        explicit OutputBatch(ChatWindow* window) : window(window) { ++window->outBatch; }
+        ~OutputBatch() { if (--window->outBatch == 0) window->flushOut(); }
+        OutputBatch(const OutputBatch&) = delete;
+        OutputBatch& operator=(const OutputBatch&) = delete;
+        ChatWindow* window;
+    };
     void closeConnection() {
         if (closing) return;
+        flushOut();  // lines already written go before close_notify
         retireCall();
         resetMessaging();
         closing = true;
@@ -2508,6 +2541,8 @@ private:
         return socket->state() == QAbstractSocket::ConnectedState;
     }
     void readServer() {
+        // Replies to everything in this read leave as one TLS batch.
+        OutputBatch batch(this);
         while (!handshakePending && socket->bytesAvailable() > 0) {
             // Large reads: one decrypt call and one framing pass for a busy burst.
             auto bytes = socket->read(64 * 1024);
@@ -2599,7 +2634,7 @@ private:
             }
             const auto oldPolicy=roomPolicy.encryption();
             const auto policyReply=roomPolicy.receive(message,useTls && verifiedTls(),nickName.toStdString());
-            if (!socket->bytesToWrite()) queuedRoom.clear();
+            if (!queuedBytes()) queuedRoom.clear();
             if (!queuedRoom.isEmpty() && !roomPolicy.allows_message(queuedRoom.toStdString())) {
                 socket->abort();
                 statusBar()->showMessage(tr("Room policy changed while a message was waiting to send. Disconnected."));
@@ -2615,7 +2650,7 @@ private:
             updateComposerReadiness();
             if (joined && announcedSelf.isEmpty()) announceCharacter(currentChannel);  // once the room allows it
             if(protectedRoom){
-                if(!socket->bytesToWrite())groupQueued=false;
+                if(!queuedBytes())groupQueued=false;
                 if(oldPolicy!=roomPolicy.encryption()){protectedRoom->policyChanged();if(!groupRequired())clearPrivateTranscript();}
                 protectedRoom->observe(message);
                 if(socket->state()==QAbstractSocket::UnconnectedState)return;
@@ -3959,6 +3994,8 @@ private:
     QAction* pdfAction = nullptr;
     QAction* printAction = nullptr;
     QTcpSocket *socket = nullptr;
+    QByteArray plainOut;  // lines written while handling a read, sealed together
+    int outBatch = 0;
     FastConnect *connector = nullptr;
     quint64 connectGeneration = 0;
     QString connectionRoute;

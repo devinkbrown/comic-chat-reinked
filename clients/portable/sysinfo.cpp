@@ -50,6 +50,9 @@
 #endif
 #if defined(__APPLE__)
 #include <mach/mach.h>
+#define __ASSERT_MACROS_DEFINE_VERSIONS_WITHOUT_UNDERSCORES 0  // no check()/verify() macros
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOKitLib.h>
 #endif
 
 namespace comic_sysinfo {
@@ -106,6 +109,41 @@ template <class T> T sysctlValue(const char* name, T fallback = T{}) {
     size_t size = sizeof value;
     return sysctlbyname(name, &value, &size, nullptr, 0) == 0 && size == sizeof value ? value : fallback;
 }
+#if defined(__APPLE__)
+// The graphics processor IOKit reports: "Apple M2 (10-core)" on Apple silicon,
+// the PCI card's model on an Intel Mac. Only the model, never a serial.
+std::string appleGpu() {
+    io_iterator_t found = 0;
+    if (IOServiceGetMatchingServices(MACH_PORT_NULL, IOServiceMatching("IOAccelerator"), &found) != KERN_SUCCESS) return {};
+    std::string name;
+    int cores = 0;
+    while (io_object_t service = IOIteratorNext(found)) {
+        if (name.empty()) {
+            if (CFTypeRef model = IORegistryEntrySearchCFProperty(service, kIOServicePlane, CFSTR("model"), kCFAllocatorDefault,
+                                                                  kIORegistryIterateRecursively | kIORegistryIterateParents)) {
+                if (CFGetTypeID(model) == CFStringGetTypeID()) {
+                    char text[256] = {};
+                    if (CFStringGetCString(static_cast<CFStringRef>(model), text, sizeof text, kCFStringEncodingUTF8)) name = text;
+                } else if (CFGetTypeID(model) == CFDataGetTypeID()) {
+                    const auto data = static_cast<CFDataRef>(model);
+                    name.assign(reinterpret_cast<const char*>(CFDataGetBytePtr(data)), std::size_t(CFDataGetLength(data)));
+                    name.resize(std::strlen(name.c_str()));
+                }
+                CFRelease(model);
+            }
+            if (CFTypeRef count = IORegistryEntryCreateCFProperty(service, CFSTR("gpu-core-count"), kCFAllocatorDefault, 0)) {
+                if (CFGetTypeID(count) == CFNumberGetTypeID()) CFNumberGetValue(static_cast<CFNumberRef>(count), kCFNumberIntType, &cores);
+                CFRelease(count);
+            }
+        }
+        IOObjectRelease(service);
+    }
+    IOObjectRelease(found);
+    name = trim(name);
+    if (!name.empty() && cores > 0) name += " (" + std::to_string(cores) + "-core)";
+    return name;
+}
+#endif
 std::int64_t bootUptime() {
     timeval boot{};
     size_t size = sizeof boot;
@@ -380,6 +418,7 @@ Snapshot collect() {
         }
     }
     s.uptimeSeconds = bootUptime();
+    s.gpu = appleGpu();
 #elif defined(__FreeBSD__)
     s.os = s.kernel.empty() ? "FreeBSD" : s.kernel;
     s.cpu = tidyCpu(sysctlString("hw.model"));
@@ -391,6 +430,21 @@ Snapshot collect() {
     s.memAvailable = (std::uint64_t(sysctlValue<unsigned int>("vm.stats.vm.v_free_count")) +
                       sysctlValue<unsigned int>("vm.stats.vm.v_inactive_count")) * pageSize;
     s.uptimeSeconds = bootUptime();
+    // Graphics: the display card's vendor from its PCI ids, and the DRM driver
+    // when one is loaded.
+    static const std::map<std::string, std::string> vendors{
+        {"0x10de", "NVIDIA"}, {"0x1002", "AMD"}, {"0x8086", "Intel"}, {"0x1af4", "Virtio"},
+        {"0x15ad", "VMware"}, {"0x1234", "QEMU"}, {"0x1414", "Microsoft"}, {"0x80ee", "VirtualBox"}};
+    const std::string pnp = sysctlString("dev.vgapci.0.%pnpinfo");
+    std::string vendor;
+    if (const auto at = pnp.find("vendor="); at != std::string::npos) vendor = pnp.substr(at + 7, pnp.find(' ', at) - at - 7);
+    std::string driver = sysctlString("hw.dri.0.name");
+    driver = driver.substr(0, driver.find(' '));
+    if (!vendor.empty() || !driver.empty()) {
+        const auto known = vendors.find(vendor);
+        s.gpu = known != vendors.end() ? known->second : std::string("Display");
+        if (!driver.empty()) s.gpu += " (" + driver + ")";
+    }
 #endif
     return s;
 }

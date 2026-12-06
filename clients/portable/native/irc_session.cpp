@@ -7,6 +7,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <random>
+#if defined(__APPLE__)
+#include <sys/random.h>
+#elif !defined(_WIN32)
+#include <unistd.h>
+#endif
 #include <ctime>
 #include <fstream>
 #include <sstream>
@@ -148,9 +154,16 @@ bool IrcSession::flooded(comic_flood::Event event, const std::string& prefix, co
 
 void IrcSession::connected() {
     Batch batch(*this);
+    // A password goes only where the server has proved who it is.
+    if (!options_.account.empty() && (!options_.tls || options_.insecure)) {
+        forgetPassword();
+        fail(options_.tls ? "Account sign-in needs a verified certificate; it is off for this server"
+                          : "Account sign-in needs TLS; turn it on for this server");
+        return;
+    }
     if (!options_.tls) {
         if (events_.status) events_.status("Connected to " + options_.host + " (not encrypted); registering " + nick_ + "…");
-        writeLine(caps_.begin({"multi-prefix", "server-time", "message-tags", "chghost"}));
+        writeLine(caps_.begin({"multi-prefix", "server-time", "message-tags", "chghost"}, authMechanisms()));
         writeLine("NICK " + nick_);
         writeLine("USER " + nick_ + " 0 * :" COMIC_CHAT_PRODUCT);
         return;
@@ -188,7 +201,7 @@ void IrcSession::handleTls(const char* error, const void* output) {
         if (events_.secured) events_.secured(protection, !options_.insecure, known && group == 0x11EC);
         if (events_.status)
             events_.status((options_.insecure ? "Encrypted, certificate not checked: " : "Encrypted: ") + protection);
-        writeLine(caps_.begin({"multi-prefix", "server-time", "message-tags", "chghost"}));
+        writeLine(caps_.begin({"multi-prefix", "server-time", "message-tags", "chghost"}, authMechanisms()));
         writeLine("NICK " + nick_);
         writeLine("USER " + nick_ + " 0 * :" COMIC_CHAT_PRODUCT);
     }
@@ -209,6 +222,7 @@ void IrcSession::disconnected(const std::string& reason) {
     const bool was = closing_;
     closing_ = true;
     registered_ = false;
+    forgetPassword();
     outbox_.clear();
     if (options_.flood) options_.flood->reset();
     for (const auto& room : roster_.rooms()) roomEvent(room, events_.left, room);
@@ -257,6 +271,7 @@ void IrcSession::handle(const ircv3::Message& m) {
         return std::string{};
     };
     for (const auto& reply : caps_.receive(m)) writeLine(reply);
+    if (!signIn()) return;
     if (cmd == "CAP") return;
     if (cmd == "PING") { writeLine("PONG :" + param(0)); return; }
     if (cmd == "ERROR") { fail(param(0).empty() ? "The server ended the connection" : param(0)); return; }
@@ -664,6 +679,112 @@ void IrcSession::part(const std::string& room) {
     const std::string target = room.empty() ? channel() : room;
     if (target.empty() || !roster_.in_room(target)) return;
     writeLine("PART " + target);
+}
+
+// --- account sign-in (SASL), as the Qt client does it
+std::string IrcSession::authMechanisms() const {
+    return options_.account.empty() ? std::string() : std::string("SCRAM-SHA-512,SCRAM-SHA-256,PLAIN");
+}
+
+void IrcSession::forgetPassword() {
+    std::fill(options_.password.begin(), options_.password.end(), '\0');
+    options_.password.clear();
+    scram_.reset();
+}
+
+bool IrcSession::signIn() {
+    if (options_.account.empty()) return true;
+    using Auth = ircv3::Capabilities::Auth;
+    switch (caps_.auth()) {
+    case Auth::failed:
+        forgetPassword();
+        fail("Signing in to " + options_.account + " failed");
+        return false;
+    case Auth::second_factor:
+        forgetPassword();
+        fail("This account uses two-factor sign-in, which this app does not have yet; the Qt client does");
+        return false;
+    case Auth::payload:
+        if (!authPayload()) {
+            forgetPassword();
+            fail("Could not send the account sign-in");
+            return false;
+        }
+        caps_.payload_sent(std::exchange(scramFinalAck_, false));
+        return true;
+    case Auth::authenticated:
+        if (!signedIn_) {
+            signedIn_ = true;
+            forgetPassword();
+            if (events_.status) events_.status("Signed in as " + options_.account);
+        }
+        return true;
+    default:
+        return true;
+    }
+}
+
+bool IrcSession::authPayload() {
+    if (!tls_ || !secure_ || options_.insecure) return false;
+    const std::string& mechanism = caps_.mechanism();
+    if (ircv3::Scram::supported(mechanism)) {
+        const auto challenge = caps_.server_data();
+        if (!challenge) return false;
+        std::string raw;
+        if (challenge->empty()) {
+            if (options_.password.empty()) return false;
+            unsigned char random[24];
+#if defined(_WIN32)
+            std::random_device device;  // the system's cryptographic generator on Windows
+            for (auto& byte : random) byte = static_cast<unsigned char>(device());
+#else
+            if (getentropy(random, sizeof random) != 0) return false;
+#endif
+            const std::string nonce = ircv3::base64_encode(std::string_view(reinterpret_cast<const char*>(random), sizeof random));
+            try {
+                scram_ = std::make_unique<ircv3::Scram>(mechanism, options_.account, options_.password, nonce);
+            } catch (const std::invalid_argument&) { return false; }
+            scramAnswered_ = false;
+            raw = scram_->client_first();
+        } else if (scram_ && !scramAnswered_) {
+            auto reply = scram_->respond(*challenge);
+            if (!reply) return false;
+            scramAnswered_ = true;
+            raw = std::move(*reply);
+        } else {
+            // The server must prove it holds this account's verifier.
+            const bool proven = scram_ && scram_->verify(*challenge);
+            scram_.reset();
+            if (!proven) return false;
+            scramFinalAck_ = true;
+            writeLine("AUTHENTICATE +");
+            return true;
+        }
+        sendAuthenticate(raw);
+        return true;
+    }
+    if (mechanism != "PLAIN" || options_.password.empty()) return false;
+    std::string raw;
+    raw.reserve(options_.account.size() + options_.password.size() + 2);
+    raw += '\0';
+    raw += options_.account;
+    raw += '\0';
+    raw += options_.password;
+    sendAuthenticate(raw);
+    return true;
+}
+
+// One SASL response in 400-byte AUTHENTICATE pieces; every copy is wiped.
+void IrcSession::sendAuthenticate(std::string& raw) {
+    std::string encoded = ircv3::base64_encode(raw);
+    std::fill(raw.begin(), raw.end(), '\0');
+    for (std::size_t at = 0; at < encoded.size(); at += 400) {
+        std::string frame = "AUTHENTICATE " + encoded.substr(at, 400);
+        writeLine(frame);
+        std::fill(frame.begin(), frame.end(), '\0');
+    }
+    if (encoded.size() % 400 == 0) writeLine("AUTHENTICATE +");
+    std::fill(encoded.begin(), encoded.end(), '\0');
 }
 
 void IrcSession::quit() {

@@ -36,6 +36,8 @@ struct SavedServer {
     std::string channel;
     // Accept a certificate that does not check out (still encrypted).
     bool insecure = false;
+    // The account to sign in to; the password is asked for each time.
+    std::string account;
 };
 
 // Today's servers; the ones Comic Chat shipped with are gone.
@@ -63,6 +65,10 @@ public:
         // Stay in every room joined. Unset, joining a room leaves the one
         // you were in, as the original does.
         bool multipleRooms = false;
+        // Sign in to an account (an Onyx account, or services that take SASL):
+        // SCRAM-SHA-512, SCRAM-SHA-256, then PLAIN, and only over TLS whose
+        // certificate was verified. The password is wiped once used.
+        std::string account, password;
     };
     // Room events (joined, left, names, userJoined, userLeft, message,
     // topic, backdrop) concern the room eventRoom() names while they run.
@@ -197,6 +203,13 @@ private:
     std::string nick_, network_, eventRoom_;
     ircv3::LineBuffer lines_;
     ircv3::Capabilities caps_;
+    std::unique_ptr<ircv3::Scram> scram_;
+    bool scramAnswered_ = false, scramFinalAck_ = false, signedIn_ = false;
+    std::string authMechanisms() const;
+    bool signIn();  // false: stop, the connection has failed
+    bool authPayload();
+    void sendAuthenticate(std::string& raw);
+    void forgetPassword();
     std::map<std::string, std::vector<std::string>> pendingNames_;  // folded room -> NAMES so far
     std::string protection_;
     std::uint64_t bytesIn_ = 0, bytesOut_ = 0, linesIn_ = 0, linesOut_ = 0;

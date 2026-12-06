@@ -135,6 +135,25 @@ static void sessionFlow() {
     CHECK(defaultServers().size() == 2 && defaultServers()[1].host == "irc.koach.com" && defaultServers()[1].insecure);
 }
 
+// Account sign-in sends a password only over TLS whose certificate was
+// verified: without TLS, or with an unchecked certificate, it stops first.
+static void accountFlow() {
+    for (const bool tls : {false, true}) {
+        std::string sent, closed;
+        IrcSession::Events events;
+        events.send = [&](std::string_view bytes) { sent.append(bytes); };
+        events.closed = [&](const std::string& reason) { closed = reason; };
+        IrcSession::Options options{"irc.example", "Tester", "#room", tls, tls, {}};
+        options.account = "tester";
+        options.password = "hunter2-secret";
+        IrcSession session(options, events);
+        session.connected();
+        CHECK(!closed.empty());
+        CHECK(sent.find("hunter2") == std::string::npos && sent.find("AUTHENTICATE") == std::string::npos);
+        CHECK(sent.find("CAP") == std::string::npos);
+    }
+}
+
 // Several rooms on one connection, as the GTK window has them: each event
 // names its room, focus picks where you speak, and a quit reaches them all.
 static void multipleRoomsFlow() {
@@ -523,6 +542,7 @@ static void roomToolsFlow() {
 int main(int argc, char** argv) {
     sessionFlow();
     multipleRoomsFlow();
+    accountFlow();
     roomToolsFlow();
     comicDataFlow();
     backdropProfileFlow();
