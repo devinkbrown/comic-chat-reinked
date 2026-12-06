@@ -234,6 +234,18 @@ private:
     bool scripted();
 
     void writeLine(const std::string& line);
+    // Lines written while handling one read, one tick or one thing you say
+    // leave together: one TLS record batch and one socket write.
+    struct Batch {
+        explicit Batch(IrcSession& session) : session(session) { ++session.batching_; }
+        ~Batch() { if (--session.batching_ == 0) session.flushOut(); }
+        Batch(const Batch&) = delete;
+        Batch& operator=(const Batch&) = delete;
+        IrcSession& session;
+    };
+    void flushOut();
+    std::string plainOut_;
+    int batching_ = 0;
     void queue(const std::string& line);
     // Runs an incoming event past flood protection; true when it should be hidden.
     bool flooded(comic_flood::Event event, const std::string& prefix, const std::string& text = {});

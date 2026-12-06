@@ -22,7 +22,10 @@ bool command_is(std::string_view text, std::string_view upper) {
 }
 
 std::string unescape(std::string_view value) {
+    // Most tag values have nothing escaped.
+    if (value.find('\\') == std::string_view::npos) return std::string(value);
     std::string result;
+    result.reserve(value.size());
     for (std::size_t i = 0; i < value.size(); ++i) {
         if (value[i] != '\\') {
             result += value[i];
@@ -434,23 +437,38 @@ std::string display_room_message(const Message& message) {
 
 bool LineBuffer::append(std::string_view bytes, std::vector<std::string>& lines) {
     if (failed_) return false;
-    for (char byte : bytes) {
-        if (byte == '\0' || (byte == '\n' && (pending_.empty() || pending_.back() != '\r')) ||
-            (!pending_.empty() && pending_.back() == '\r' && byte != '\n')) {
-            failed_ = true;
-            pending_.clear();
-            return false;
+    const auto fail = [this] {
+        failed_ = true;
+        pending_.clear();
+        return false;
+    };
+    // A whole line at a time: memchr finds the ends, and a line that arrives in
+    // one read is copied once, straight into its own string.
+    while (!bytes.empty()) {
+        // A CR that ended the previous read must be followed by LF.
+        if (!pending_.empty() && pending_.back() == '\r' && bytes.front() != '\n') return fail();
+        const void* found = std::memchr(bytes.data(), '\n', bytes.size());
+        const std::size_t length = found ? std::size_t(static_cast<const char*>(found) - bytes.data()) + 1 : bytes.size();
+        const std::string_view piece = bytes.substr(0, length);
+        const std::string_view body = found ? piece.substr(0, length - 1) : piece;
+        if (std::memchr(body.data(), '\0', body.size())) return fail();
+        // CR only as the last byte before LF (or of this read, with LF to come).
+        const void* cr = std::memchr(body.data(), '\r', body.size());
+        if (cr && static_cast<const char*>(cr) != body.data() + body.size() - 1) return fail();
+        if (found && !cr && (!body.empty() || pending_.empty() || pending_.back() != '\r')) return fail();
+        const char first = pending_.empty() ? piece.front() : pending_.front();
+        if (pending_.size() + piece.size() > (first == '@' ? max_tagged_line : max_legacy_line)) return fail();
+        if (!found) {
+            pending_.append(piece);
+            break;
         }
-        pending_ += byte;
-        if (pending_.size() > (pending_.front() == '@' ? max_tagged_line : max_legacy_line)) {
-            failed_ = true;
-            pending_.clear();
-            return false;
-        }
-        if (byte == '\n') {
+        if (pending_.empty()) lines.emplace_back(piece);
+        else {
+            pending_.append(piece);
             lines.push_back(std::move(pending_));
             pending_.clear();
         }
+        bytes.remove_prefix(length);
     }
     return true;
 }
@@ -479,7 +497,8 @@ std::optional<Message> parse(std::string_view line) {
             if (key.empty()) return std::nullopt;
             std::optional<std::string> value;
             if (equals != std::string_view::npos) value = unescape(item.substr(equals + 1));
-            result.tags[std::string(key)] = std::move(value);
+            // Servers usually send tags in order, so the end is the right place.
+            result.tags.insert_or_assign(result.tags.end(), std::string(key), std::move(value));
             if (separator == std::string_view::npos) break;
             tags.remove_prefix(separator + 1);
             if (tags.empty()) return std::nullopt;
@@ -517,6 +536,7 @@ std::optional<Message> parse(std::string_view line) {
     if (!alphabetic && !numeric && !onyx_record) return std::nullopt;
     if (end == std::string_view::npos) return result;
     line.remove_prefix(end + 1);
+    result.parameters.reserve(4);
     while (!line.empty()) {
         while (!line.empty() && line.front() == ' ') line.remove_prefix(1);
         if (line.empty()) break;

@@ -1,6 +1,7 @@
 #include "../ircv3.h"
 
 #include <iostream>
+#include <random>
 #include <stdexcept>
 #include <tuple>
 
@@ -167,6 +168,60 @@ int main() {
     CHECK(!buffer.append(std::string(8193, 'x'), lines));
     buffer.reset();
     CHECK(!buffer.append(std::string_view("PING\0evil", 9), lines));
+
+    {
+        // The framer takes whole lines at a time; it must agree with a plain
+        // byte-at-a-time reading of the same rules for any split of any input.
+        struct Reference {
+            std::string pending;
+            bool failed = false;
+            bool append(std::string_view bytes, std::vector<std::string>& out, std::size_t tagged, std::size_t legacy) {
+                if (failed) return false;
+                for (char byte : bytes) {
+                    if (byte == '\0' || (byte == '\n' && (pending.empty() || pending.back() != '\r')) ||
+                        (!pending.empty() && pending.back() == '\r' && byte != '\n')) { failed = true; pending.clear(); return false; }
+                    pending += byte;
+                    if (pending.size() > (pending.front() == '@' ? tagged : legacy)) { failed = true; pending.clear(); return false; }
+                    if (byte == '\n') { out.push_back(std::move(pending)); pending.clear(); }
+                }
+                return true;
+            }
+        };
+        // The real limits, found by probing: the longest lines the framer accepts.
+        auto longest = [](char first) {
+            for (std::size_t size = 9000; size > 0; --size) {
+                ircv3::LineBuffer probe;
+                std::vector<std::string> out;
+                std::string text(size - 2, 'x');
+                text[0] = first;
+                if (probe.append(text + "\r\n", out)) return size;
+            }
+            return std::size_t(0);
+        };
+        const std::size_t tagged = longest('@'), legacy = longest('P');
+        CHECK(legacy == 8192 && tagged > 512);
+        std::mt19937 random(1996);
+        const char alphabet[] = {'a', 'b', ' ', ':', '@', '\r', '\n', '\r', '\n', '\0'};
+        for (int round = 0; round < 20000; ++round) {
+            std::string input;
+            const int pieces = int(random() % 12);
+            for (int i = 0; i < pieces; ++i) {
+                if (random() % 3 == 0) input += (random() % 2 ? "@t=1 PING :x\r\n" : "PRIVMSG #r :hi\r\n");
+                else if (random() % 40 == 0) input += std::string(random() % 2 ? legacy - 1 : tagged + 3, random() % 2 ? '@' : 'y');
+                else for (int n = int(random() % 6); n > 0; --n) input += alphabet[random() % (random() % 5 ? 9 : 10)];
+            }
+            ircv3::LineBuffer fast;
+            Reference slow;
+            std::vector<std::string> a, b;
+            for (std::size_t at = 0; at < input.size();) {
+                const std::size_t take = std::min<std::size_t>(input.size() - at, 1 + random() % 64 + (random() % 8 == 0 ? 9000 : 0));
+                const std::string_view chunk(input.data() + at, take);
+                const bool x = fast.append(chunk, a), y = slow.append(chunk, b, tagged, legacy);
+                CHECK(x == y && a == b);
+                at += take;
+            }
+        }
+    }
 
     auto line = ircv3::parse("@time=2026-01-01;example=hello\\sworld;flag :nick!u@h PRIVMSG #room :hello there\r\n");
     CHECK(line && line->prefix == "nick!u@h" && line->command == "PRIVMSG");

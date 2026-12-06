@@ -1721,6 +1721,19 @@ private:
     void flush() {
         if (writing || outgoing.empty() || !connection) return;
         writing = true;
+        // Everything waiting goes out in one write.
+        if (outgoing.size() > 1) {
+            std::string joined;
+            std::size_t total = 0;
+            for (const auto& piece : outgoing) total += piece.size();
+            joined.reserve(total);
+            for (auto& piece : outgoing) {
+                joined += piece;
+                std::fill(piece.begin(), piece.end(), '\0');
+            }
+            outgoing.clear();
+            outgoing.push_back(std::move(joined));
+        }
         GOutputStream* out = g_io_stream_get_output_stream(G_IO_STREAM(connection));
         g_output_stream_write_all_async(out, outgoing.front().data(), outgoing.front().size(), G_PRIORITY_DEFAULT, cancel,
             +[](GObject* stream, GAsyncResult* result, gpointer self) {
@@ -1742,7 +1755,7 @@ private:
     void read() {
         if (!connection) return;
         GInputStream* in = g_io_stream_get_input_stream(G_IO_STREAM(connection));
-        g_input_stream_read_bytes_async(in, 16384, G_PRIORITY_DEFAULT, cancel,
+        g_input_stream_read_bytes_async(in, kReadSize, G_PRIORITY_DEFAULT, cancel,
             +[](GObject* stream, GAsyncResult* result, gpointer self) {
                 GError* error = nullptr;
                 GBytes* bytes = g_input_stream_read_bytes_finish(G_INPUT_STREAM(stream), result, &error);
@@ -1758,8 +1771,29 @@ private:
                 const auto* data = static_cast<const char*>(g_bytes_get_data(bytes, &size));
                 if (w->session) w->session->receive(std::string_view(data, size));
                 g_bytes_unref(bytes);
-                w->read();
+                if (w->drain()) w->read();
             }, this);
+    }
+    static constexpr gsize kReadSize = 64 * 1024;
+    // Takes what else has already arrived without another trip through the
+    // main loop, up to a limit so the window keeps drawing. False when the
+    // connection ended.
+    bool drain() {
+        std::vector<char> buffer(kReadSize);
+        for (int round = 0; round < 8 && connection && session; ++round) {
+            GInputStream* in = g_io_stream_get_input_stream(G_IO_STREAM(connection));
+            if (!G_IS_POLLABLE_INPUT_STREAM(in)) break;
+            GError* error = nullptr;
+            const gssize count = g_pollable_input_stream_read_nonblocking(G_POLLABLE_INPUT_STREAM(in), buffer.data(),
+                                                                         buffer.size(), cancel, &error);
+            if (count > 0) { session->receive(std::string_view(buffer.data(), gsize(count))); continue; }
+            if (count < 0 && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK)) { g_error_free(error); break; }
+            if (count < 0 && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) { g_error_free(error); return false; }
+            lost(error ? error->message : "The server closed the connection");
+            g_clear_error(&error);
+            return false;
+        }
+        return true;
     }
     void lost(const std::string& reason) {
         if (session) session->disconnected(reason);

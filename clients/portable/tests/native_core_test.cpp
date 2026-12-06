@@ -84,7 +84,8 @@ static void sessionFlow() {
     std::vector<std::string> statuses, names, said;
     bool left = false;
     IrcSession::Events events;
-    events.send = [&](std::string_view bytes) { sent.append(bytes); };
+    int writes = 0;
+    events.send = [&](std::string_view bytes) { sent.append(bytes); ++writes; };
     events.status = [&](const std::string& text) { statuses.push_back(text); };
     events.network = [&](const std::string& name) { network = name; };
     events.joined = [&](const std::string& channel) { joined = channel; };
@@ -95,6 +96,7 @@ static void sessionFlow() {
     };
     IrcSession session({"irc.example", "Tester", "#room", false, false, {}}, events);
     session.connected();
+    CHECK(writes == 1);  // CAP, NICK and USER together
     CHECK(sent.find("CAP LS 302\r\n") != std::string::npos);
     CHECK(sent.find("NICK Tester\r\n") != std::string::npos);
     CHECK(sent.find("USER Tester 0 * :Comic Chat: Reinked\r\n") != std::string::npos);
@@ -103,7 +105,9 @@ static void sessionFlow() {
     session.receive(":srv CAP * LS :multi-prefix server-time\r\n:srv 433 * Tester :Nickname in use\r\n:srv 00");
     CHECK(sent.find("CAP REQ") != std::string::npos);
     CHECK(sent.find("NICK Tester_\r\n") != std::string::npos);
+    writes = 0;
     session.receive("1 Tester_ :Welcome\r\n:srv 005 Tester_ NETWORK=TestNet CHANTYPES=# :are supported\r\nPING :abc\r\n");
+    CHECK(writes == 1);  // the JOIN and the PONG leave in one write
     CHECK(session.registered());
     CHECK(network == "TestNet");
     CHECK(sent.find("JOIN #room\r\n") != std::string::npos);
@@ -119,7 +123,9 @@ static void sessionFlow() {
     CHECK(stats.connectedSeconds >= 0 && stats.linesIn >= 9 && stats.linesOut >= 5);
     CHECK(stats.bytesIn > 200 && stats.bytesOut > 40);
     sent.clear();
+    writes = 0;
     session.say("Hi all", SpeechMode::say, "(#G0E1) ", "# Appears as Lynnea");
+    CHECK(writes == 1);
     CHECK(sent == "PRIVMSG #room :# Appears as Lynnea\r\nPRIVMSG #room :(#G0E1) Hi all\r\n");
     session.receive(":Bolo!u@h QUIT :bye\r\n");
     CHECK(left);

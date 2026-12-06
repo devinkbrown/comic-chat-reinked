@@ -271,6 +271,9 @@ if(BUILD_TESTING)
     add_executable(ircv3_test tests/ircv3_test.cpp)
     target_link_libraries(ircv3_test PRIVATE comic_chat_ircv3)
     add_test(NAME ircv3 COMMAND ircv3_test)
+    # Receive-path throughput, run by hand: not part of ctest.
+    add_executable(io_bench EXCLUDE_FROM_ALL tests/io_bench.cpp)
+    target_link_libraries(io_bench PRIVATE comic_chat_ircv3)
     # Against a real UnrealIRCd, Solanum or InspIRCd; .github/workflows/server-compat.yml runs it.
     add_executable(server_compat_test tests/server_compat_test.cpp)
     target_link_libraries(server_compat_test PRIVATE comic_chat_ircv3)

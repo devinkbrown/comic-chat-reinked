@@ -90,13 +90,28 @@ void IrcSession::writeWire(const void* data, size_t size) {
 
 void IrcSession::writeLine(const std::string& line) {
     if (closing_ || line.empty()) return;
-    const std::string wire = line + "\r\n";
     ++linesOut_;
-    if (!tls_) { writeWire(wire.data(), wire.size()); return; }
-    if (!secure_) return;
-    cc_armor_output out{};
-    if (const char* error = cc_armor_send(tls_, bytesOf(wire), &out)) { fail(std::string("TLS failed: ") + error); return; }
-    writeWire(out.wire.data, out.wire.size);
+    if (tls_ && !secure_) return;
+    plainOut_ += line;
+    plainOut_ += "\r\n";
+    if (!batching_) flushOut();
+}
+
+void IrcSession::flushOut() {
+    if (plainOut_.empty()) return;
+    std::string wire;
+    wire.swap(plainOut_);
+    if (!closing_) {
+        if (!tls_) writeWire(wire.data(), wire.size());
+        else {
+            // ArmorTLS seals as many records as the batch needs.
+            cc_armor_output out{};
+            if (const char* error = cc_armor_send(tls_, bytesOf(wire), &out)) fail(std::string("TLS failed: ") + error);
+            else writeWire(out.wire.data, out.wire.size);
+        }
+    }
+    // The batch may hold a password (PASS, AUTHENTICATE): wipe it.
+    std::fill(wire.begin(), wire.end(), '\0');
 }
 
 void IrcSession::queue(const std::string& line) {
@@ -106,6 +121,7 @@ void IrcSession::queue(const std::string& line) {
 }
 
 void IrcSession::tick() {
+    Batch batch(*this);
     while (!outbox_.empty() && !closing_) {
         const std::size_t bytes = outbox_.front().size() + 2;
         if (options_.flood && options_.flood->sendDelay(bytes).count() > 0) return;
@@ -131,6 +147,7 @@ bool IrcSession::flooded(comic_flood::Event event, const std::string& prefix, co
 }
 
 void IrcSession::connected() {
+    Batch batch(*this);
     if (!options_.tls) {
         if (events_.status) events_.status("Connected to " + options_.host + " (not encrypted); registering " + nick_ + "…");
         writeLine(caps_.begin({"multi-prefix", "server-time", "message-tags", "chghost"}));
@@ -181,6 +198,7 @@ void IrcSession::handleTls(const char* error, const void* output) {
 
 void IrcSession::receive(std::string_view bytes) {
     if (closing_) return;
+    Batch batch(*this);
     bytesIn_ += bytes.size();
     if (!tls_) { plain(bytes); return; }
     cc_armor_output out{};
@@ -528,6 +546,7 @@ void IrcSession::say(const std::string& text, SpeechMode mode, const std::string
                      const std::string& announcement) {
     const std::string room = channel();
     if (room.empty() || text.empty()) return;
+    Batch batch(*this);
     if (mode == SpeechMode::action) {
         queue("PRIVMSG " + room + " :\001ACTION " + text + "\001");
         roomEvent(room, events_.message, nick_, text, true, true);
@@ -653,6 +672,7 @@ void IrcSession::quit() {
     writeLine("QUIT :" COMIC_CHAT_PRODUCT);
     if (tls_ && secure_) {
         cc_armor_output out{};
+        flushOut();  // QUIT goes before close_notify
         if (!cc_armor_close(tls_, &out)) writeWire(out.wire.data, out.wire.size);
     }
 }

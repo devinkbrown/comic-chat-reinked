@@ -2509,7 +2509,8 @@ private:
     }
     void readServer() {
         while (!handshakePending && socket->bytesAvailable() > 0) {
-            auto bytes = socket->read(8192);
+            // Large reads: one decrypt call and one framing pass for a busy burst.
+            auto bytes = socket->read(64 * 1024);
             if (bytes.isEmpty()) return;
             statBytesIn += std::uint64_t(bytes.size());
             if (useTls && !secureReady) {

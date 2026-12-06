@@ -171,6 +171,10 @@ properties.
   clearly marked *TLS not verified*.
 - Happy Eyeballs (IPv6 and IPv4 raced), TCP_NODELAY and keepalive tuning, and
   Multipath TCP on macOS.
+- Faster network handling in the Qt, GTK and Mac clients: incoming lines are
+  split a whole line at a time (about 1.7 times the throughput), reads take up
+  to 64 KB, and in the GTK and Mac apps everything a reply, a tick or a
+  message sends leaves in one TLS batch and one socket write.
 - Current default servers.
 - IRCv3: capabilities, server-time, message tags, echo-message, replies,
   reactions, typing, edits and room history; SCRAM sign-in with two-factor
