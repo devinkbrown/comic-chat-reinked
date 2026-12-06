@@ -26,6 +26,7 @@
 #define GET_Y_LPARAM(lp) ((int)(short)HIWORD(lp))
 #endif
 #include <uxtheme.h>
+#include <shellapi.h>
 #pragma comment(lib, "uxtheme.lib")
 #include "memblst.h"
 #include "protsupp.h"
@@ -51,6 +52,84 @@ void CMainFrame::OnInitMenuPopup(CMenu* pPopupMenu, UINT nIndex, BOOL bSysMenu)
 	if (!bSysMenu) FillWindowMenu(pPopupMenu);
 	CMDIFrameWnd::OnInitMenuPopup(pPopupMenu, nIndex, bSysMenu);
 }
+
+namespace {
+
+const UINT kTrayId = 1;
+
+UINT TaskbarCreatedMessage()
+{
+	static const UINT message = RegisterWindowMessageA("TaskbarCreated");
+	return message;
+}
+
+// Kept in the registry beside the theme: the client's profile file lives in
+// the Windows folder, which programs cannot write to.
+const char kWindowKey[] = "Software\\Microsoft\\Microsoft Comic Chat\\Window";
+
+DWORD WindowSetting(const char* name, DWORD fallback)
+{
+	DWORD value = 0, size = sizeof(value);
+	if (RegGetValueA(HKEY_CURRENT_USER, kWindowKey, name, RRF_RT_REG_DWORD, NULL, &value, &size) != ERROR_SUCCESS)
+		return fallback;
+	return value;
+}
+
+void SetWindowSetting(const char* name, DWORD value)
+{
+	RegSetKeyValueA(HKEY_CURRENT_USER, kWindowKey, name, REG_DWORD, &value, sizeof(value));
+}
+
+bool TrayWanted()
+{
+	return !theApp.m_bEmbedded && WindowSetting("NotificationIcon", 1) != 0;
+}
+
+bool HideWhenMinimized()
+{
+	return WindowSetting("MinimizeToNotificationArea", 0) != 0;
+}
+
+// The app's icon at the notification area's size, plain or with a dot.
+HICON TrayIcon(bool badge)
+{
+	static HICON plain = NULL, badged = NULL;
+	static int madeSize = 0;
+	static COLORREF madeColor = CLR_INVALID;
+	const int size = GetSystemMetrics(SM_CXSMICON);
+	if (size != madeSize)
+	{
+		if (plain) DestroyIcon(plain);
+		if (badged) DestroyIcon(badged);
+		plain = badged = NULL;
+		madeSize = size;
+	}
+	if (!plain)
+		plain = (HICON) LoadImage(AfxGetResourceHandle(), MAKEINTRESOURCE(IDR_MAINFRAME), IMAGE_ICON, size, size, 0);
+	if (!badge)
+		return plain;
+	if (badged && madeColor != ui::Highlight())
+	{
+		DestroyIcon(badged);
+		badged = NULL;
+	}
+	if (!badged)
+	{
+		badged = ui::BadgedIcon(plain, size);
+		madeColor = ui::Highlight();
+	}
+	return badged ? badged : plain;
+}
+
+template <size_t N>
+void SetWide(wchar_t (&to)[N], const CString& from)
+{
+	const CString cut = from.Left(int(N) - 1);	// never more wide characters than bytes
+	const int n = MultiByteToWideChar(CP_ACP, 0, cut, cut.GetLength(), to, int(N) - 1);
+	to[n > 0 ? n : 0] = 0;
+}
+
+} // namespace
 
 BEGIN_MESSAGE_MAP(CMainFrame, CMDIFrameWnd)
 	//{{AFX_MSG_MAP(CMainFrame)
@@ -79,6 +158,10 @@ BEGIN_MESSAGE_MAP(CMainFrame, CMDIFrameWnd)
 	ON_COMMAND_RANGE(ID_WINDOW_ROOM_FIRST, ID_WINDOW_ROOM_LAST, OnWindowRoom)
 	ON_UPDATE_COMMAND_UI(ID_WINDOW_TILE_AUTO, OnUpdateWindowTileAuto)
 	ON_WM_SIZE()
+	ON_COMMAND(ID_VIEW_TRAYICON, OnViewTrayIcon)
+	ON_UPDATE_COMMAND_UI(ID_VIEW_TRAYICON, OnUpdateViewTrayIcon)
+	ON_COMMAND(ID_VIEW_MINTOTRAY, OnViewMinToTray)
+	ON_UPDATE_COMMAND_UI(ID_VIEW_MINTOTRAY, OnUpdateViewMinToTray)
 	ON_WM_QUERYNEWPALETTE()
 	ON_WM_PALETTECHANGED()
 	ON_WM_SYSCOLORCHANGE()
@@ -267,6 +350,7 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpCreateStruct)
 	}
 
 	ScriptsStart(this);
+	UpdateTrayIcon();
 	return 0;
 }
 
@@ -311,7 +395,11 @@ void CMainFrame::OnUpdateFrameTitle(BOOL bAddToTitle)
 	CString now;
 	GetWindowText(now);
 	if (now != title)
+	{
 		SetWindowText(title);
+		if (m_trayShown)
+			UpdateTrayIcon();		// its tip names the room too
+	}
 	if (m_titleBar.GetSafeHwnd())
 		m_titleBar.Refresh();
 }
@@ -370,8 +458,42 @@ LRESULT CMainFrame::WindowProc( UINT message, WPARAM wParam, LPARAM lParam )
 // for DEBUG builds. The rest of the time it just passes everything
 {
 
-    if (message == WM_ACTIVATEAPP && wParam)
+    if (message == WM_ACTIVATEAPP && wParam) {
         ui::ClearAttention(m_hWnd);
+        if (m_trayBadge) {
+            m_trayBadge = false;
+            m_trayWhy.Empty();
+            UpdateTrayIcon();
+        }
+    }
+    if (message == WM_TRAY_NOTIFY) {
+        // NOTIFYICON_VERSION_4: the event is in the low word of lParam, and
+        // where it happened in wParam.
+        switch (LOWORD(lParam)) {
+        case NIN_SELECT:
+        case NIN_KEYSELECT:
+        case NIN_BALLOONUSERCLICK:
+            ShowFromTray();
+            break;
+        case WM_CONTEXTMENU:
+            ShowTrayMenu(CPoint(short(LOWORD(wParam)), short(HIWORD(wParam))));
+            break;
+        }
+        return 0;
+    }
+    if (message == TaskbarCreatedMessage() && message) {
+        // Explorer started again: the icon has to be added again.
+        m_trayShown = false;
+        UpdateTrayIcon();
+        return 0;
+    }
+    if (message == WM_DESTROY && m_trayShown) {
+        NOTIFYICONDATAW data = { sizeof(data) };
+        data.hWnd = m_hWnd;
+        data.uID = kTrayId;
+        Shell_NotifyIconW(NIM_DELETE, &data);
+        m_trayShown = false;
+    }
     // Back from a room in a window of its own: this window's room is current.
     if (message == WM_ACTIVATE && LOWORD(wParam) != WA_INACTIVE)
         NoteMainWindowActive();
@@ -836,6 +958,142 @@ int cy)
 	CMDIFrameWnd::OnSize (type, cx, cy);
 	if (type != SIZE_MINIMIZED) m_wndToolBar.FitArtwork(cx);
 	AutoArrangeWindows ();
+	// Minimized into the notification area: no taskbar button.
+	if (type == SIZE_MINIMIZED && m_trayShown && HideWhenMinimized())
+		ShowWindow(SW_HIDE);
+}
+
+/////////////////////////////////////////////////////////////////////////////
+// The notification area icon
+
+void CMainFrame::UpdateTrayIcon()
+{
+	NOTIFYICONDATAW data = { sizeof(data) };
+	data.hWnd = m_hWnd;
+	data.uID = kTrayId;
+	if (!TrayWanted())
+	{
+		if (m_trayShown)
+			Shell_NotifyIconW(NIM_DELETE, &data);
+		m_trayShown = false;
+		if (!IsWindowVisible())
+			ShowFromTray();		// nothing else could bring it back
+		return;
+	}
+	data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+	data.uCallbackMessage = WM_TRAY_NOTIFY;
+	data.hIcon = TrayIcon(m_trayBadge);
+	CString tip;
+	GetWindowText(tip);
+	if (tip.IsEmpty())
+		tip = "Comic Chat";
+	if (m_trayBadge && !m_trayWhy.IsEmpty())
+		tip += "\n" + m_trayWhy;
+	SetWide(data.szTip, tip);
+	if (m_trayShown && Shell_NotifyIconW(NIM_MODIFY, &data))
+		return;
+	if (Shell_NotifyIconW(NIM_ADD, &data))
+	{
+		data.uVersion = NOTIFYICON_VERSION_4;
+		Shell_NotifyIconW(NIM_SETVERSION, &data);
+		m_trayShown = true;
+	}
+}
+
+void CMainFrame::TrayAttention(const char* why)
+{
+	if (!m_trayShown)
+		return;
+	DWORD process = 0;
+	GetWindowThreadProcessId(::GetForegroundWindow(), &process);
+	if (process == GetCurrentProcessId())
+		return;		// you are here already
+	m_trayBadge = true;
+	m_trayWhy = why ? why : "";
+	UpdateTrayIcon();
+	// Hidden in the notification area there is no taskbar button to light
+	// up, so Windows says it instead.
+	if (!IsWindowVisible())
+	{
+		NOTIFYICONDATAW data = { sizeof(data) };
+		data.hWnd = m_hWnd;
+		data.uID = kTrayId;
+		data.uFlags = NIF_INFO;
+		data.dwInfoFlags = NIIF_NONE | NIIF_RESPECT_QUIET_TIME;
+		CString title;
+		GetWindowText(title);
+		SetWide(data.szInfoTitle, title.IsEmpty() ? CString("Comic Chat") : title);
+		SetWide(data.szInfo, m_trayWhy);
+		Shell_NotifyIconW(NIM_MODIFY, &data);
+	}
+}
+
+void CMainFrame::ShowFromTray()
+{
+	if (!IsWindowVisible() || IsIconic())
+		ShowWindow(IsIconic() ? SW_RESTORE : SW_SHOW);
+	SetForegroundWindow();
+}
+
+void CMainFrame::ShowTrayMenu(CPoint ptScreen)
+{
+	enum { kOpen = 1, kHide, kExit };
+	CMenu menu;
+	menu.CreatePopupMenu();
+	menu.AppendMenu(MF_STRING, kOpen, "&Open Comic Chat");
+	menu.SetDefaultItem(kOpen);
+	menu.AppendMenu(MF_SEPARATOR);
+	menu.AppendMenu(MF_STRING | (HideWhenMinimized() ? MF_CHECKED : 0), kHide, "&Minimize to Notification Area");
+	menu.AppendMenu(MF_SEPARATOR);
+	menu.AppendMenu(MF_STRING, kExit, "E&xit");
+	// The menu closes when you click elsewhere only if this window is in front.
+	SetForegroundWindow();
+	const UINT align = GetSystemMetrics(SM_MENUDROPALIGNMENT) ? TPM_RIGHTALIGN : TPM_LEFTALIGN;
+	// These are not commands: don't let the frame grey them out.
+	const BOOL autoEnable = m_bAutoMenuEnable;
+	m_bAutoMenuEnable = FALSE;
+	const UINT choice = menu.TrackPopupMenu(TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | align,
+		ptScreen.x, ptScreen.y, this);
+	m_bAutoMenuEnable = autoEnable;
+	PostMessage(WM_NULL);
+	switch (choice)
+	{
+	case kOpen:	ShowFromTray(); break;
+	case kHide:	OnViewMinToTray(); break;
+	case kExit:	PostMessage(WM_COMMAND, ID_APP_EXIT); break;
+	}
+}
+
+void CMainFrame::OnViewTrayIcon()
+{
+	SetWindowSetting("NotificationIcon", TrayWanted() ? 0 : 1);
+	UpdateTrayIcon();
+}
+
+void CMainFrame::OnUpdateViewTrayIcon(CCmdUI* pCmdUI)
+{
+	pCmdUI->Enable(!theApp.m_bEmbedded);
+	pCmdUI->SetCheck(TrayWanted());
+}
+
+void CMainFrame::OnViewMinToTray()
+{
+	SetWindowSetting("MinimizeToNotificationArea", HideWhenMinimized() ? 0 : 1);
+}
+
+void CMainFrame::OnUpdateViewMinToTray(CCmdUI* pCmdUI)
+{
+	pCmdUI->Enable(TrayWanted());
+	pCmdUI->SetCheck(HideWhenMinimized());
+}
+
+void NotifyAttention(const char* why)
+{
+	CMainFrame* main = DYNAMIC_DOWNCAST(CMainFrame, AfxGetMainWnd());
+	if (!main)
+		return;
+	ui::RequestAttention(main->m_hWnd, why);
+	main->TrayAttention(why);
 }
 
 struct BROADCASTMESSAGE

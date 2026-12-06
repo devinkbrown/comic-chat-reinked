@@ -160,6 +160,9 @@ const char* UiFaceName();
 void RequestAttention(HWND top, const char* why);
 // You are back: the badge goes.
 void ClearAttention(HWND top);
+// A copy of an icon with a dot in the accent colour at its lower right, for
+// the notification area. The caller destroys it.
+HICON BadgedIcon(HICON base, int size);
 // The frame Windows 11 gives a pane or text field, drawn in the border of
 // `rect` (the pane is inside it, `border` pixels in): rounded, with
 // `around` in the corners. A text field also gets a darker bottom edge, in

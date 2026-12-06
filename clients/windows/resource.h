@@ -1036,6 +1036,8 @@
 #define ID_THEME_SYSTEM                 42845
 #define ID_THEME_LIGHT                  42846
 #define ID_THEME_DARK                   42847
+#define ID_VIEW_TRAYICON                42873
+#define ID_VIEW_MINTOTRAY               42874
 #define ID_PANELS_AUTO                  42880
 #define ID_PANELS_6                     42886
 #define ID_PANELSIZE_SMALL              42887
@@ -1282,7 +1284,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_3D_CONTROLS                     1
 #define _APS_NEXT_RESOURCE_VALUE        299
-#define _APS_NEXT_COMMAND_VALUE         42873
+#define _APS_NEXT_COMMAND_VALUE         42875
 #define _APS_NEXT_CONTROL_VALUE         1368
 #define _APS_NEXT_SYMED_VALUE           103
 #endif

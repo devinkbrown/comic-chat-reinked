@@ -635,7 +635,10 @@ BOOL CChatApp::SaveToReg(BOOL bShort)
 				m_yFrame = wp.rcNormalPosition.top;
 				m_cxFrame = wp.rcNormalPosition.right - wp.rcNormalPosition.left;
 				m_cyFrame = wp.rcNormalPosition.bottom - wp.rcNormalPosition.top;
-				m_maxedFrame = (wp.showCmd == SW_SHOWMAXIMIZED);
+				// Minimized (or hidden in the notification area) from maximized
+				// still opens maximized next time.
+				m_maxedFrame = (wp.showCmd == SW_SHOWMAXIMIZED) ||
+					((wp.showCmd == SW_SHOWMINIMIZED || frame->IsIconic()) && (wp.flags & WPF_RESTORETOMAXIMIZED));
 
 				// write the values
 				RegSetValueEx (hKey, "XFrame", 0, REG_DWORD, (LPBYTE)&m_xFrame, 

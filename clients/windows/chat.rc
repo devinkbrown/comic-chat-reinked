@@ -195,6 +195,8 @@ BEGIN
         MENUITEM "Ta&b Bar",                    ID_VIEW_TABBAR
         MENUITEM "&Status Bar",                 ID_VIEW_STATUS_BAR
         MENUITEM "Status &Window",              ID_VIEW_STATUSWINDOW
+        MENUITEM "&Notification Area Icon",     ID_VIEW_TRAYICON
+        MENUITEM "Minimi&ze to Notification Area", ID_VIEW_MINTOTRAY
         MENUITEM SEPARATOR
         MENUITEM "Comic Stri&p",                ID_VIEW_COMICS
         MENUITEM "Plain Te&xt",                 ID_VIEW_TEXT
@@ -2350,6 +2352,8 @@ BEGIN
     ID_WINDOW_PREVTAB       "Shows the previous tab.\nPrevious Tab"
     ID_WINDOW_TEAROFF       "Moves this room into a window of its own.\nMove to New Window"
     ID_WINDOW_REATTACHALL   "Makes every room in a window of its own a tab again.\nMove All Back to Main Window"
+    ID_VIEW_TRAYICON        "Shows Comic Chat in the notification area of the taskbar.\nNotification Area Icon"
+    ID_VIEW_MINTOTRAY       "Hides the window in the notification area when you minimize it.\nMinimize to Notification Area"
     ID_TURN_OFF_SOUNDS      "Turns off any sounds currently playing.\nTurn off sounds"
 END
 

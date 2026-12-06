@@ -2455,6 +2455,92 @@ void ClearAttention(HWND top)
     if (ITaskbarList3* taskbar = Taskbar()) taskbar->SetOverlayIcon(top, nullptr, nullptr);
 }
 
+HICON BadgedIcon(HICON base, int size)
+{
+    if (!base || size <= 0) return nullptr;
+    ICONINFO info = {};
+    if (!GetIconInfo(base, &info)) return nullptr;
+    std::vector<DWORD> pixels(size_t(size) * size, 0);
+    BITMAPINFO header = {};
+    header.bmiHeader.biSize = sizeof(header.bmiHeader);
+    header.bmiHeader.biWidth = size;
+    header.bmiHeader.biHeight = -size;
+    header.bmiHeader.biPlanes = 1;
+    header.bmiHeader.biBitCount = 32;
+    header.bmiHeader.biCompression = BI_RGB;
+    HDC screen = GetDC(nullptr);
+    BITMAP bm = {};
+    bool read = info.hbmColor && GetObject(info.hbmColor, sizeof(bm), &bm) && bm.bmWidth == size && bm.bmHeight == size &&
+                GetDIBits(screen, info.hbmColor, 0, size, pixels.data(), &header, DIB_RGB_COLORS) == size;
+    if (!read) {
+        // Another size, or no colour bitmap: let Windows draw it.
+        void* bits = nullptr;
+        HBITMAP canvas = CreateDIBSection(screen, &header, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (canvas && bits) {
+            HDC dc = CreateCompatibleDC(screen);
+            HGDIOBJ old = SelectObject(dc, canvas);
+            DrawIconEx(dc, 0, 0, base, size, size, 0, nullptr, DI_NORMAL);
+            GdiFlush();
+            memcpy(pixels.data(), bits, pixels.size() * sizeof(DWORD));
+            SelectObject(dc, old);
+            DeleteDC(dc);
+            read = true;
+            // Drawn pixels are premultiplied: icons are not.
+            for (DWORD& p : pixels) {
+                const DWORD a = p >> 24;
+                if (a && a < 255)
+                    p = (a << 24) | (min(DWORD(255), ((p >> 16) & 255) * 255 / a) << 16) |
+                        (min(DWORD(255), ((p >> 8) & 255) * 255 / a) << 8) | min(DWORD(255), (p & 255) * 255 / a);
+            }
+        }
+        if (canvas) DeleteObject(canvas);
+    }
+    ReleaseDC(nullptr, screen);
+    if (info.hbmColor) DeleteObject(info.hbmColor);
+    if (info.hbmMask) DeleteObject(info.hbmMask);
+    if (!read) return nullptr;
+    // An icon without alpha: every drawn pixel is solid.
+    bool alpha = false;
+    for (DWORD p : pixels) if (p >> 24) { alpha = true; break; }
+    if (!alpha) for (DWORD& p : pixels) if (p) p |= 0xFF000000;
+
+    // The dot, cut out of the icon with a clear gap around it.
+    const COLORREF accent = Highlight();
+    const double radius = size * 0.22, gap = max(1.0, size / 16.0);
+    const double cx = size - radius - 0.5, cy = size - radius - 0.5;
+    for (int y = 0; y < size; ++y)
+        for (int x = 0; x < size; ++x) {
+            const double d = sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy));
+            const double dot = min(1.0, max(0.0, radius + 0.5 - d));
+            const double cut = min(1.0, max(0.0, radius + gap + 0.5 - d));
+            if (cut <= 0) continue;
+            DWORD& p = pixels[size_t(y) * size + x];
+            const double ab = (p >> 24) / 255.0 * (1 - cut);
+            const double a = dot + ab * (1 - dot);
+            if (a <= 0) { p = 0; continue; }
+            auto channel = [&](double fg, double bg) { return DWORD((fg * dot + bg * ab * (1 - dot)) / a + 0.5); };
+            p = (DWORD(a * 255 + 0.5) << 24) |
+                (channel(GetRValue(accent), (p >> 16) & 255) << 16) |
+                (channel(GetGValue(accent), (p >> 8) & 255) << 8) |
+                channel(GetBValue(accent), p & 255);
+        }
+
+    void* bits = nullptr;
+    screen = GetDC(nullptr);
+    HBITMAP color32 = CreateDIBSection(screen, &header, DIB_RGB_COLORS, &bits, nullptr, 0);
+    ReleaseDC(nullptr, screen);
+    HBITMAP mask = CreateBitmap(size, size, 1, 1, nullptr);
+    HICON icon = nullptr;
+    if (color32 && bits && mask) {
+        memcpy(bits, pixels.data(), pixels.size() * sizeof(DWORD));
+        ICONINFO made = { TRUE, 0, 0, mask, color32 };
+        icon = CreateIconIndirect(&made);
+    }
+    if (color32) DeleteObject(color32);
+    if (mask) DeleteObject(mask);
+    return icon;
+}
+
 void ThemeWindowTree(HWND top)
 {
     ThemeControl(top);

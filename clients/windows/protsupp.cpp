@@ -2154,7 +2154,7 @@ void ProcessSay(CChatDoc *doc, CUserInfo *pui, char *szMesg, BYTE msgType, CPtrA
 		{
 			CString why;
 			why.Format((msgType & MT_CHANNELSEND) ? "%s mentioned you" : "Whisper from %s", pui->GetName());
-			ui::RequestAttention(AfxGetMainWnd() ? AfxGetMainWnd()->GetSafeHwnd() : NULL, why);
+			NotifyAttention(why);
 		}
 	}
 

@@ -8,6 +8,12 @@
 
 // Posted to the main frame when a room window is maximized or activated.
 constexpr UINT WM_HIDE_CHILD_MENU = WM_APP + 0x374;
+// From the notification area icon.
+constexpr UINT WM_TRAY_NOTIFY = WM_APP + 0x375;
+
+// A whisper, or your name in a room, while you are elsewhere: the taskbar
+// button and the notification area icon say so.
+void NotifyAttention(const char* why);
 
 class CMainFrame;
 
@@ -45,6 +51,8 @@ public:
 	virtual void OnUpdateFrameMenu(HMENU hMenuAlt);
 	virtual void OnUpdateFrameTitle(BOOL bAddToTitle);	// "Network - room"
 	void RefreshStatusBar();
+	void UpdateTrayIcon();				// add, change or remove the notification area icon
+	void TrayAttention(const char* why);
 
 // Overrides
 	// ClassWizard generated virtual function overrides
@@ -70,6 +78,11 @@ public:  // control bar embedded members
 	bool	m_bCustomFrame = false;		// our own title bar instead of the caption and menu bar
 	bool	m_bAltAlone = false;
 	bool	m_bNcTracking = false;
+	bool	m_trayShown = false;		// the notification area icon is there
+	bool	m_trayBadge = false;		// ...with a dot: something happened while you were away
+	CString	m_trayWhy;
+	void ShowFromTray();
+	void ShowTrayMenu(CPoint ptScreen);
 
 	static BOOL CALLBACK SendBroadcastProc(HWND hwnd, LPARAM lParam);
 	void SendMessageToAllChildWindows(UINT nMsg, WPARAM wParam = 0, LPARAM lParam = 0);
@@ -102,6 +115,10 @@ protected:
 	afx_msg void OnUpdateWindowReattachAll(CCmdUI* pCmdUI);
 	afx_msg void OnWindowRoom(UINT nID);
 	afx_msg void OnSize(UINT type, int cx, int cy);
+	afx_msg void OnViewTrayIcon();
+	afx_msg void OnUpdateViewTrayIcon(CCmdUI* pCmdUI);
+	afx_msg void OnViewMinToTray();
+	afx_msg void OnUpdateViewMinToTray(CCmdUI* pCmdUI);
 	afx_msg void OnSysColorChange();
 	afx_msg void OnMenuSelect(UINT nItemID, UINT nFlags, HMENU hSysMenu);
 	//}}AFX_MSG

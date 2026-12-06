@@ -117,6 +117,15 @@ properties.
   - When a whisper, or a message that names you, arrives while you are in
     another window, the taskbar button lights up and gets a dot in your
     accent colour until you come back.
+  - **An icon in the notification area**: click it to bring Comic Chat to
+    the front, or right-click it to open the program, choose whether
+    minimizing hides the window there, or exit. Its tip names the room. A
+    whisper, or a message that names you, puts a dot in your accent colour on
+    it until you come back; while the window is hidden there, Windows shows
+    a notification too, and clicking that opens the program. Turn the icon
+    off, or turn on **Minimize to Notification Area**, from the View menu.
+  - Closing Comic Chat while it is minimized no longer makes it open
+    un-maximized the next time.
   - Snap layouts on the maximize button and dark title bars, as before.
 
 ### Networking and security
