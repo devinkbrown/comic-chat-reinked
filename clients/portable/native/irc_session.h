@@ -56,6 +56,9 @@ public:
         // Scripts, owned by the window: they see every line after flood
         // protection, and a ^ handler can keep a message off screen.
         comic_script::Manager* scripts = nullptr;
+        // People to be told about when they come online or leave (MONITOR),
+        // sent once the server says it supports MONITOR.
+        std::vector<std::string> watch;
     };
     struct Events {
         std::function<void(std::string_view bytes)> send;          // to the socket
@@ -84,6 +87,22 @@ public:
         std::function<void(const std::string& nick, const std::string& profile)> profileArrived;
         // You became, or stopped being, a room operator.
         std::function<void(bool isOperator)> operatorChanged;
+        // Optional; unset, these go to the status tab as before.
+        // A private message (or /me) to you; a notice stays in the status tab.
+        std::function<void(const std::string& from, const std::string& text, bool action)> privateMessage;
+        // The room's topic: on joining (setter empty) and when someone changes it.
+        std::function<void(const std::string& setter, const std::string& topic)> topic;
+        // LIST replies: the start, each room, and the end.
+        std::function<void()> listBegin;
+        std::function<void(const std::string& room, int people, const std::string& topic)> listEntry;
+        std::function<void()> listEnd;
+        // 324: a room's modes ("+ntk") and the arguments of those that take one.
+        std::function<void(const std::string& room, const std::string& modes,
+                           const std::vector<std::string>& arguments)> roomModes;
+        // The server marked you away (305/306).
+        std::function<void(bool away)> away;
+        // MONITOR: a watched person came online or left.
+        std::function<void(const std::string& nick, bool online)> watched;
     };
 
     IrcSession(Options options, Events events);
@@ -118,6 +137,27 @@ public:
     bool isOperator(const std::string& nick) const { return roster_.is_operator(nick); }
     void part();
     void quit();
+    // Room > Room List: asks for the server's rooms (Events::list*).
+    void listRooms();
+    // Room > Room Properties: asks for the room's modes (Events::roomModes);
+    // a room operator sets the topic and modes ("-t+l 10").
+    void requestModes();
+    bool setTopic(const std::string& topic);
+    bool setModes(const std::string& change);
+    // Member actions. Operator ones are false (and send nothing) unless you
+    // are a room operator. memberMode is "+o", "-o", "+v" or "-v".
+    void whois(const std::string& nick);
+    void invite(const std::string& nick, const std::string& room = {});
+    bool memberMode(const std::string& nick, const std::string& mode);
+    bool kick(const std::string& nick, const std::string& reason = {});
+    bool ban(const std::string& nick, const std::string& reason = {});
+    // A private message (Events::message does not echo it).
+    void sendPrivate(const std::string& nick, const std::string& text);
+    // Away with a message, or back when it is empty.
+    void setAway(const std::string& message);
+    // Adds people to, or removes them from, MONITOR.
+    void watch(const std::vector<std::string>& nicks, bool add);
+    bool monitorSupported() const { return monitorSupported_; }
     void raw(const std::string& line);
     // Sends lines held back by flood pacing; call it often (every 40 ms or so).
     void tick();
@@ -154,6 +194,7 @@ private:
     ircv3::Session roster_;         // the room's members and their status, for operators
     comic_data::BackdropPairs backdropPairs_;  // one event per backdrop, not per copy
     bool operator_ = false;         // last reported to Events::operatorChanged
+    bool monitorSupported_ = false, watchSent_ = false;
     void noteOperator();
     // A private comic data message ("# GetCharInfo" and the like): answered
     // and kept out of the status tab. True when it was one.

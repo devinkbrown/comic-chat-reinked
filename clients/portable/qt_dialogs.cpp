@@ -363,3 +363,265 @@ void ScriptsDialog::refresh() {
         if (atEnd) bar->setValue(bar->maximum());
     }
 }
+
+RoomListDialog::RoomListDialog(QWidget* parent, std::function<void()> refresh,
+                               std::function<void(const QString&)> join)
+    : QDialog(parent), refresh_(std::move(refresh)), join_(std::move(join))
+{
+    setWindowTitle(tr("Room List"));
+    resize(640, 460);
+    auto* layout = new QVBoxLayout(this);
+    filter_ = new QLineEdit;
+    filter_->setPlaceholderText(tr("Show rooms whose name or topic contains..."));
+    filter_->setClearButtonEnabled(true);
+    layout->addWidget(filter_);
+    list_ = new QTreeWidget;
+    list_->setObjectName("roomList");
+    list_->setHeaderLabels({tr("Room"), tr("People"), tr("Topic")});
+    list_->setRootIsDecorated(false);
+    list_->setSortingEnabled(true);
+    list_->setUniformRowHeights(true);
+    list_->header()->setSectionResizeMode(2, QHeaderView::Stretch);
+    layout->addWidget(list_, 1);
+    status_ = new QLabel;
+    layout->addWidget(status_);
+    auto* buttons = new QDialogButtonBox;
+    auto* joinButton = buttons->addButton(tr("&Join"), QDialogButtonBox::AcceptRole);
+    auto* refreshButton = buttons->addButton(tr("&Refresh"), QDialogButtonBox::ActionRole);
+    buttons->addButton(QDialogButtonBox::Close);
+    layout->addWidget(buttons);
+    connect(filter_, &QLineEdit::textChanged, this, [this] { filter(); });
+    connect(list_, &QTreeWidget::itemDoubleClicked, this, [this] { joinSelected(); });
+    connect(joinButton, &QPushButton::clicked, this, [this] { joinSelected(); });
+    connect(refreshButton, &QPushButton::clicked, this, [this] { if (refresh_) refresh_(); });
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+}
+
+void RoomListDialog::begin()
+{
+    list_->clear();
+    list_->setSortingEnabled(false);
+    status_->setText(tr("Asking the server for its rooms..."));
+}
+
+void RoomListDialog::add(const QString& room, int people, const QString& topic)
+{
+    if (list_->topLevelItemCount() >= 20000) return;
+    auto* item = new QTreeWidgetItem;
+    item->setText(0, room);
+    item->setData(1, Qt::DisplayRole, people);
+    item->setText(2, topic.left(400));
+    item->setToolTip(2, topic.left(400));
+    list_->addTopLevelItem(item);
+    if (!filter_->text().isEmpty()) {
+        const QString words = filter_->text();
+        item->setHidden(!room.contains(words, Qt::CaseInsensitive) && !topic.contains(words, Qt::CaseInsensitive));
+    }
+}
+
+void RoomListDialog::finish()
+{
+    list_->setSortingEnabled(true);
+    list_->sortByColumn(1, Qt::DescendingOrder);
+    list_->resizeColumnToContents(0);
+    status_->setText(tr("%n room(s)", nullptr, list_->topLevelItemCount()));
+}
+
+void RoomListDialog::filter()
+{
+    const QString words = filter_->text();
+    for (int i = 0; i < list_->topLevelItemCount(); ++i) {
+        auto* item = list_->topLevelItem(i);
+        item->setHidden(!words.isEmpty() && !item->text(0).contains(words, Qt::CaseInsensitive) &&
+                        !item->text(2).contains(words, Qt::CaseInsensitive));
+    }
+}
+
+void RoomListDialog::joinSelected()
+{
+    auto* item = list_->currentItem();
+    if (!item || item->isHidden()) return;
+    if (join_) join_(item->text(0));
+    accept();
+}
+
+namespace {
+// The room modes the dialog offers, as the original's Room Properties does.
+struct RoomFlag { char mode; const char* label; };
+constexpr RoomFlag kRoomFlags[] = {
+    {'t', "Only operators change the &topic"},
+    {'n', "No messages from &outside the room"},
+    {'m', "&Moderated: only operators and voiced members talk"},
+    {'i', "&Invitation only"},
+    {'s', "&Secret: not shown in the room list"},
+};
+} // namespace
+
+RoomPropertiesDialog::RoomPropertiesDialog(QWidget* parent, const QString& room, bool isOperator,
+                                           std::function<void(const QString&)> send)
+    : QDialog(parent), room_(room), send_(std::move(send))
+{
+    setWindowTitle(tr("Room Properties - %1").arg(room));
+    resize(460, 400);
+    auto* layout = new QVBoxLayout(this);
+    auto* topicBox = new QGroupBox(tr("Topic"));
+    auto* topicLayout = new QVBoxLayout(topicBox);
+    topic_ = new QPlainTextEdit;
+    topic_->setObjectName("roomTopic");
+    topic_->setFixedHeight(72);
+    topicLayout->addWidget(topic_);
+    layout->addWidget(topicBox);
+    auto* modes = new QGroupBox(tr("Room settings"));
+    auto* form = new QFormLayout(modes);
+    for (const auto& flag : kRoomFlags) {
+        auto* box = new QCheckBox(tr(flag.label));
+        flags_.insert(QChar(flag.mode), box);
+        form->addRow(box);
+    }
+    key_ = new QLineEdit;
+    key_->setPlaceholderText(tr("None"));
+    form->addRow(tr("Room &password:"), key_);
+    limit_ = new QSpinBox;
+    limit_->setRange(0, 100000);
+    limit_->setSpecialValueText(tr("No limit"));
+    form->addRow(tr("Most &people:"), limit_);
+    layout->addWidget(modes);
+    if (!isOperator) {
+        auto* note = new QLabel(tr("Only a room operator can change these."));
+        note->setWordWrap(true);
+        layout->addWidget(note);
+        topic_->setReadOnly(true);
+        modes->setEnabled(false);
+    }
+    auto* buttons = new QDialogButtonBox(isOperator ? QDialogButtonBox::Ok | QDialogButtonBox::Cancel
+                                                    : QDialogButtonBox::Close);
+    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    layout->addWidget(buttons);
+}
+
+void RoomPropertiesDialog::setTopic(const QString& topic)
+{
+    topicWas_ = topic;
+    topic_->setPlainText(topic);
+}
+
+void RoomPropertiesDialog::setModes(const QString& modes, const QStringList& arguments)
+{
+    flagsWas_.clear();
+    keyWas_.clear();
+    limitWas_ = 0;
+    int next = 0;
+    for (const QChar mode : modes) {
+        if (mode == '+') continue;
+        if (mode == 'k' || mode == 'l') {
+            const QString value = next < arguments.size() ? arguments[next++] : QString{};
+            if (mode == 'k') keyWas_ = value == "*" ? QString{} : value;
+            else limitWas_ = value.toInt();
+            continue;
+        }
+        if (flags_.contains(mode)) flagsWas_ += mode;
+    }
+    for (auto it = flags_.begin(); it != flags_.end(); ++it) it.value()->setChecked(flagsWas_.contains(it.key()));
+    key_->setText(keyWas_);
+    limit_->setValue(limitWas_);
+}
+
+void RoomPropertiesDialog::accept()
+{
+    if (send_) {
+        const QString topic = topic_->toPlainText().simplified();
+        if (topic != topicWas_.simplified()) send_("TOPIC " + room_ + " :" + topic);
+        QString add, remove;
+        QStringList addArgs, removeArgs;
+        for (auto it = flags_.begin(); it != flags_.end(); ++it) {
+            const bool was = flagsWas_.contains(it.key());
+            if (it.value()->isChecked() && !was) add += it.key();
+            if (!it.value()->isChecked() && was) remove += it.key();
+        }
+        const QString key = key_->text().trimmed().section(' ', 0, 0);
+        if (key != keyWas_) {
+            if (!keyWas_.isEmpty()) { remove += 'k'; removeArgs << keyWas_; }
+            if (!key.isEmpty()) { add += 'k'; addArgs << key; }
+        }
+        if (limit_->value() != limitWas_) {
+            if (limit_->value() > 0) { add += 'l'; addArgs << QString::number(limit_->value()); }
+            else remove += 'l';
+        }
+        QString change;
+        if (!remove.isEmpty()) change += "-" + remove;
+        if (!add.isEmpty()) change += "+" + add;
+        if (!change.isEmpty()) {
+            const QStringList arguments = removeArgs + addArgs;
+            send_("MODE " + room_ + " " + change + (arguments.isEmpty() ? QString{} : " " + arguments.join(' ')));
+        }
+    }
+    QDialog::accept();
+}
+
+NotificationsDialog::NotificationsDialog(QWidget* parent, const QStringList& people, const QStringList& online,
+                                         bool mentions, bool privateMessages)
+    : QDialog(parent)
+{
+    setWindowTitle(tr("Notifications"));
+    resize(400, 420);
+    auto* layout = new QVBoxLayout(this);
+    auto* intro = new QLabel(tr("Tell me when these people come online or go offline:"));
+    intro->setWordWrap(true);
+    layout->addWidget(intro);
+    list_ = new QListWidget;
+    list_->setObjectName("notifyPeople");
+    for (const QString& nick : people) {
+        auto* item = new QListWidgetItem(nick);
+        if (online.contains(nick, Qt::CaseInsensitive)) item->setToolTip(tr("Online now"));
+        QFont font = item->font();
+        font.setBold(online.contains(nick, Qt::CaseInsensitive));
+        item->setFont(font);
+        list_->addItem(item);
+    }
+    layout->addWidget(list_, 1);
+    auto* row = new QHBoxLayout;
+    nick_ = new QLineEdit;
+    nick_->setPlaceholderText(tr("Nickname"));
+    auto* add = new QPushButton(tr("&Add"));
+    auto* remove = new QPushButton(tr("&Remove"));
+    row->addWidget(nick_, 1);
+    row->addWidget(add);
+    row->addWidget(remove);
+    layout->addLayout(row);
+    mentions_ = new QCheckBox(tr("Alert me when someone says my &name"));
+    mentions_->setChecked(mentions);
+    private_ = new QCheckBox(tr("Alert me about &private messages"));
+    private_->setChecked(privateMessages);
+    layout->addWidget(mentions_);
+    layout->addWidget(private_);
+    auto* note = new QLabel(tr("People online are shown in bold. Alerts appear when this window is not in front."));
+    note->setWordWrap(true);
+    layout->addWidget(note);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    layout->addWidget(buttons);
+    connect(add, &QPushButton::clicked, this, [this] { addPerson(); });
+    connect(nick_, &QLineEdit::returnPressed, this, [this] { addPerson(); });
+    connect(remove, &QPushButton::clicked, this, [this] { delete list_->currentItem(); });
+}
+
+void NotificationsDialog::addPerson()
+{
+    const QString nick = nick_->text().trimmed().section(' ', 0, 0);
+    if (nick.isEmpty() || nick.startsWith('#') || nick.size() > 64) return;
+    if (!list_->findItems(nick, Qt::MatchFixedString).isEmpty()) { nick_->clear(); return; }
+    list_->addItem(nick);
+    nick_->clear();
+}
+
+QStringList NotificationsDialog::people() const
+{
+    QStringList out;
+    for (int i = 0; i < list_->count(); ++i) out << list_->item(i)->text();
+    return out;
+}
+
+bool NotificationsDialog::mentions() const { return mentions_->isChecked(); }
+bool NotificationsDialog::privateMessages() const { return private_->isChecked(); }

@@ -34,6 +34,19 @@ The window follows the original client's layout. The menu bar has File, Edit, Vi
 
 **View > Chat Bubbles** picks the balloon style: **Classic** (the original Woodring balloons), **Rounded**, **Square** or **Soft** (tinted with the theme's accent colour). **View > Theme** follows the system's light or dark setting, or forces either one. **View > Panels per Row** sets how many comic squares sit side by side: **Automatic** fits as many as the window allows (the original rule), or pick a fixed 1 to 6; a fixed count is reduced only when panels would become too narrow to read. With **Automatic**, **Small**, **Classic** or **Large Panels** sets how small a panel may get, and so how many columns a given width gives. These choices are remembered.
 
+## Rooms, members, away and notifications
+
+These match the original Windows client's Room, Member and Tools menus, in the Qt and GTK 4 clients alike.
+
+- **Room > Room List** (Ctrl+L) lists the server's rooms with their member counts and topics, busiest first. Type to narrow the list; double-click a room, or choose **Join**, to enter it. **Refresh** asks the server again.
+- **Room > Room Properties** shows the room's topic and settings: topic locked to operators (+t), no outside messages (+n), moderated (+m), invitation only (+i), secret (+s), a room password (+k) and a member limit (+l). A room operator's **OK** sends the new topic and one MODE line with what changed; other members see the settings read-only.
+- **Member** (and right-clicking a member) offers **Whisper**, **Get Profile**, **Identity (Whois)**, **Ignore** (again to stop ignoring), **Invite to Room** and, for room operators, **Make/Take Operator**, **Give/Take Voice**, **Kick** and **Ban** (a `nick!*@*` ban, then a kick, each with an optional reason).
+- **Tools > Away** asks for a message and marks you away; the check mark follows the server's answer, and choosing it again brings you back. `/away` and `/back` do the same.
+- **Tools > Notifications** keeps a list of people to watch. On servers with `MONITOR`, the client tells you when they come online or leave, with a desktop notification. It can also alert you, while the window is not in front, when someone says your name in the room or sends you a private message.
+- **Help > Comic Chat Help** (F1) is a built-in guide that works offline; **Help > Commands** lists the slash commands and **Report a Problem** opens the issue tracker.
+
+The GTK client also has **Edit** (cut, copy, paste, select all and **Find** in the text transcript), **File > Save Transcript** and `/msg`, `/whois`, `/invite`, `/topic`, `/kick` and `/list`. Private messages appear in its status tab.
+
 On macOS the Qt app is a regular `Comic Chat Qt.app` bundle: the menu bar sits at the top of the screen, About and Quit are in the application menu, the toolbar merges with the title bar, and Cmd replaces Ctrl in shortcuts.
 
 ## System information: /sysinfo

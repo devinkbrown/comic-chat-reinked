@@ -18,6 +18,7 @@
 #include <QMessageAuthenticationCode>
 #include <QInputDialog>
 #include <QMenu>
+#include <QPlainTextEdit>
 #include <QPointer>
 
 #include <functional>
@@ -656,6 +657,92 @@ static bool floodFlow(QApplication& app) {
     if (typed(11)) return step("not paced");
     if (!waitFor(app, [&] { return typed(6); })) return step("pacing stalled");
     QSettings().setValue("chat/flood", "enabled=0 pace=0");
+    return true;
+}
+
+// Room > Room List and Room Properties, member actions, Tools > Away and
+// Tools > Notifications (MONITOR) against a scripted server.
+bool roomToolsFlow(QApplication& app) {
+    QSettings().setValue("notify/people", QStringList{"Friend"});
+    QTcpServer server;
+    if (!server.listen(QHostAddress::LocalHost, 0)) return false;
+    QByteArray received;
+    QPointer<QTcpSocket> peer;
+    QObject::connect(&server, &QTcpServer::newConnection, &app, [&] {
+        peer = server.nextPendingConnection();
+        QObject::connect(peer, &QTcpSocket::readyRead, &app, [&] { received += peer->readAll(); });
+    });
+    ChatWindow window;
+    window.show();
+    QTimer::singleShot(0, &window, [&] {
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        dialog->findChild<QLineEdit*>("ircServer")->setText("127.0.0.1");
+        dialog->findChild<QSpinBox*>("ircPort")->setValue(server.serverPort());
+        dialog->findChild<QLineEdit*>("ircNickname")->setText("Guest");
+        dialog->findChild<QLineEdit*>("ircChannel")->setText("#room");
+        dialog->findChild<QCheckBox*>("ircTls")->setChecked(false);
+        dialog->accept();
+    });
+    auto trigger = [&](const QString& text) {
+        for (auto* action : window.findChildren<QAction*>())
+            if (action->text() == text) { action->trigger(); return true; }
+        return false;
+    };
+    trigger("Connect");
+    auto step = [](const char* what) { std::cerr << "Room tools: " << what << std::endl; return false; };
+    if (!waitFor(app, [&] { return peer && received.contains("CAP LS 302" "\r\n"); })) return step("no CAP LS");
+    peer->write(":s CAP * LS :server-time" "\r\n");
+    if (!waitFor(app, [&] { return received.contains("CAP REQ"); })) return step("caps not requested");
+    peer->write(":s CAP * ACK :server-time" "\r\n" ":s 001 Guest :welcome" "\r\n"
+                ":s 005 Guest MONITOR=100 CHANTYPES=# :are supported" "\r\n");
+    if (!waitFor(app, [&] { return received.contains("MONITOR + Friend" "\r\n"); })) return step("no MONITOR");
+    if (!waitFor(app, [&] { return received.contains("JOIN #room" "\r\n"); })) return step("no JOIN");
+    peer->write(":Guest!u@h JOIN #room" "\r\n" ":s 353 Guest = #room :@Guest Friend" "\r\n"
+                ":s 366 Guest #room :End" "\r\n" ":s 332 Guest #room :Old topic" "\r\n");
+    auto* composer = window.findChild<QTextEdit*>("ircComposer");
+    if (!composer || !waitFor(app, [&] { return composer->isEnabled() && window.operatorNow(); })) return step("not in the room");
+
+    // Room list.
+    if (!trigger("Room &List...")) return step("no Room List");
+    if (!waitFor(app, [&] { return received.contains("\r\nLIST\r\n"); })) return step("no LIST");
+    peer->write(":s 321 Guest Channel :Users Name" "\r\n" ":s 322 Guest #fun 12 :Fun room" "\r\n"
+                ":s 322 Guest #quiet 2 :Shh" "\r\n" ":s 323 Guest :End of LIST" "\r\n");
+    auto* rooms = window.findChild<QTreeWidget*>("roomList");
+    if (!rooms || !waitFor(app, [&] { return rooms->topLevelItemCount() == 2; })) return step("rooms not listed");
+    if (rooms->topLevelItem(0)->text(0) != "#fun") return step("rooms not sorted by people");
+    rooms->window()->close();
+
+    // Room properties: the modes arrive, then OK sends what changed.
+    if (!trigger("Room &Properties...")) return step("no Room Properties");
+    if (!waitFor(app, [&] { return received.contains("MODE #room\r\n"); })) return step("no MODE query");
+    peer->write(":s 324 Guest #room +tnk secret" "\r\n");
+    auto* topic = window.findChild<QPlainTextEdit*>("roomTopic");
+    auto* properties = topic ? dynamic_cast<RoomPropertiesDialog*>(topic->window()) : nullptr;
+    if (!properties || topic->toPlainText() != "Old topic") return step("no topic");
+    QCheckBox* topicLock = nullptr;
+    for (auto* box : properties->findChildren<QCheckBox*>()) if (box->text().contains("topic")) topicLock = box;
+    if (!topicLock || !waitFor(app, [&] { return topicLock->isChecked(); })) return step("modes not shown");
+    topicLock->setChecked(false);
+    properties->findChild<QSpinBox*>()->setValue(10);
+    topic->setPlainText("New topic");
+    properties->accept();
+    if (!waitFor(app, [&] { return received.contains("TOPIC #room :New topic\r\n") && received.contains("MODE #room -t+l 10\r\n"); }))
+        return step("properties not sent");
+
+    // Member actions, away and a watched person coming online.
+    window.memberAction("op", "Friend");
+    window.memberAction("voice", "Friend");
+    if (!waitFor(app, [&] { return received.contains("MODE #room +o Friend\r\n") && received.contains("MODE #room +v Friend\r\n"); }))
+        return step("operator actions not sent");
+    window.memberAction("ignore", "Friend");
+    if (!window.menuIgnores.contains("friend")) return step("not ignored");
+    window.memberAction("ignore", "Friend");
+    if (window.menuIgnores.contains("friend")) return step("not unignored");
+    peer->write(":s 306 Guest :You have been marked as being away" "\r\n" ":s 730 Guest :Friend!f@h" "\r\n");
+    if (!waitFor(app, [&] { return window.awayAction->isChecked() && window.watchOnline.contains("friend"); }))
+        return step("away or online not noted");
+    QSettings().remove("notify/people");
     return true;
 }
 
@@ -1575,6 +1662,7 @@ int main(int argc, char **argv) {
     if (!scramFlow(app, true)) { std::cerr << "Onyx two-factor login test failed" << std::endl; return 36; }
     if (!dialogFlow(app, scriptFolder.path())) { std::cerr << "Flood and script dialog test failed" << std::endl; return 94; }
     if (!floodFlow(app)) { std::cerr << "Flood protection test failed" << std::endl; return 93; }
+    if (!roomToolsFlow(app)) { std::cerr << "Room tools test failed" << std::endl; return 89; }
     if (!backdropProfileFlow(app)) { std::cerr << "Backdrop and profile test failed" << std::endl; return 95; }
     if (!scriptFlow(app, scriptFolder.path())) { std::cerr << "Script test failed" << std::endl; return 91; }
     if (!messagingFlow(app)) { std::cerr << "Typing, reply, reaction and edit test failed" << std::endl; return 81; }

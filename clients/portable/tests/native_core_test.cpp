@@ -381,8 +381,80 @@ static void backdropProfileFlow() {
     CHECK(!session.isOperator() && (operatorChanges == std::vector<bool>{true, false}));
 }
 
+// Room tools the GTK window uses: room list, topic, modes, member actions,
+// private messages, away and MONITOR.
+static void roomToolsFlow() {
+    std::string sent, topic, modes;
+    std::vector<std::string> rooms, privates, watched;
+    bool listed = false, away = false;
+    IrcSession::Events events;
+    events.send = [&](std::string_view bytes) { sent.append(bytes); };
+    events.topic = [&](const std::string& setter, const std::string& text) { topic = setter + "|" + text; };
+    events.listBegin = [&] { rooms.clear(); };
+    events.listEntry = [&](const std::string& room, int people, const std::string& about) {
+        rooms.push_back(room + " " + std::to_string(people) + " " + about);
+    };
+    events.listEnd = [&] { listed = true; };
+    events.roomModes = [&](const std::string& room, const std::string& set, const std::vector<std::string>& arguments) {
+        modes = room + " " + set;
+        for (const auto& argument : arguments) modes += " " + argument;
+    };
+    events.privateMessage = [&](const std::string& from, const std::string& text, bool action) {
+        privates.push_back(from + (action ? " * " : ": ") + text);
+    };
+    events.away = [&](bool now) { away = now; };
+    events.watched = [&](const std::string& nick, bool online) { watched.push_back(nick + (online ? "+" : "-")); };
+    IrcSession::Options options{"irc.example", "Tester", "#room", false, false, {}};
+    options.watch = {"Friend", "Pal"};
+    IrcSession session(options, events);
+    session.receive(":srv 001 Tester :Welcome\r\n:srv 005 Tester MONITOR=100 :are supported\r\n");
+    session.tick();
+    CHECK(session.monitorSupported());
+    CHECK(sent.find("MONITOR + Friend,Pal\r\n") != std::string::npos);
+    session.receive(":Tester!u@h JOIN #room\r\n:srv 353 Tester = #room :@Tester Bolo\r\n:srv 366 Tester #room :End\r\n"
+                    ":srv 332 Tester #room :Welcome all\r\n");
+    CHECK(topic == "|Welcome all");
+    session.receive(":Bolo!b@h TOPIC #room :New one\r\n");
+    CHECK(topic == "Bolo|New one");
+    session.listRooms();
+    session.requestModes();
+    session.tick();
+    CHECK(sent.find("LIST\r\n") != std::string::npos && sent.find("MODE #room\r\n") != std::string::npos);
+    session.receive(":srv 321 Tester Channel :Users Name\r\n:srv 322 Tester #fun 12 :Fun room\r\n:srv 323 Tester :End\r\n"
+                    ":srv 324 Tester #room +ntk secret\r\n");
+    CHECK(listed && rooms == std::vector<std::string>{"#fun 12 Fun room"});
+    CHECK(modes == "#room +ntk secret");
+    CHECK(session.setModes("-t+l 10") && session.setTopic("Hi"));
+    CHECK(session.memberMode("Bolo", "+o") && !session.memberMode("Bolo", "+q"));
+    CHECK(session.kick("Bolo", "bye") && session.ban("Bolo"));
+    session.whois("Bolo");
+    session.invite("Pal");
+    session.sendPrivate("Pal", "psst");
+    session.setAway("lunch");
+    session.watch({"Extra"}, false);
+    session.tick();
+    for (const char* line : {"MODE #room -t+l 10\r\n", "TOPIC #room :Hi\r\n", "MODE #room +o Bolo\r\n",
+                             "KICK #room Bolo :bye\r\n", "MODE #room +b Bolo!*@*\r\n", "KICK #room Bolo\r\n",
+                             "WHOIS Bolo Bolo\r\n", "INVITE Pal #room\r\n", "PRIVMSG Pal :psst\r\n",
+                             "AWAY :lunch\r\n", "MONITOR - Extra\r\n"})
+        CHECK(sent.find(line) != std::string::npos);
+    session.receive(":Pal!p@h PRIVMSG Tester :hello you\r\n:Pal!p@h PRIVMSG Tester :\001ACTION waves\001\r\n"
+                    ":srv 306 Tester :You have been marked as being away\r\n"
+                    ":srv 730 Tester :Friend!f@h,Pal!p@h\r\n:srv 731 Tester :Friend\r\n");
+    CHECK((privates == std::vector<std::string>{"Pal: hello you", "Pal * waves"}));
+    CHECK(away);
+    CHECK((watched == std::vector<std::string>{"Friend+", "Pal+", "Friend-"}));
+    // Not an operator: nothing is sent.
+    session.receive(":Bolo!b@h MODE #room -o Tester\r\n");
+    sent.clear();
+    CHECK(!session.kick("Bolo") && !session.setModes("+m") && !session.memberMode("Bolo", "+v"));
+    session.tick();
+    CHECK(sent.empty());
+}
+
 int main(int argc, char** argv) {
     sessionFlow();
+    roomToolsFlow();
     comicDataFlow();
     backdropProfileFlow();
     serverFamilyFlow();

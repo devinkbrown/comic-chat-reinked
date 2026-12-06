@@ -252,6 +252,11 @@ void IrcSession::handle(const ircv3::Message& m) {
             }
             if (token == "CASEMAPPING=ascii" || token == "CASEMAPPING=rfc1459" || token == "CASEMAPPING=strict-rfc1459")
                 casemapping_ = token.substr(12);
+            if (token == "MONITOR" || token.rfind("MONITOR=", 0) == 0) monitorSupported_ = true;
+        }
+        if (monitorSupported_ && !watchSent_) {
+            watchSent_ = true;
+            watch(options_.watch, true);
         }
         return;
     }
@@ -337,6 +342,40 @@ void IrcSession::handle(const ircv3::Message& m) {
         if (events_.status) events_.status(who + " invites you to " + param(1));
         return;
     }
+    if (cmd == "TOPIC" && p.size() >= 2 && !channel_.empty() && fold(param(0)) == fold(channel_)) {
+        if (events_.topic) events_.topic(who, param(1));
+        else if (events_.status) events_.status(who + " changed the topic to: " + param(1));
+        return;
+    }
+    if (cmd == "332" && p.size() >= 3 && !channel_.empty() && fold(param(1)) == fold(channel_) && events_.topic) {
+        events_.topic({}, param(2));
+        return;
+    }
+    if (cmd == "321" && events_.listBegin) { events_.listBegin(); return; }
+    if (cmd == "322" && p.size() >= 3 && events_.listEntry) {
+        events_.listEntry(param(1), std::atoi(param(2).c_str()), param(3));
+        return;
+    }
+    if (cmd == "323" && events_.listEnd) { events_.listEnd(); return; }
+    if (cmd == "324" && p.size() >= 3 && events_.roomModes) {
+        events_.roomModes(param(1), param(2), std::vector<std::string>(p.begin() + 3, p.end()));
+        return;
+    }
+    if ((cmd == "305" || cmd == "306") && events_.away) events_.away(cmd == "306");
+    if ((cmd == "730" || cmd == "731") && p.size() >= 2) {
+        if (events_.watched) {
+            std::string_view list = p.back();
+            while (!list.empty()) {
+                const auto comma = list.find(',');
+                const std::string_view target = list.substr(0, comma);
+                const std::string nick(target.substr(0, target.find('!')));
+                if (!nick.empty()) events_.watched(nick, cmd == "730");
+                if (comma == std::string_view::npos) break;
+                list.remove_prefix(comma + 1);
+            }
+        }
+        return;
+    }
     if (cmd == "MODE" && p.size() >= 2 && syntax_.is_channel(param(0))) {
         std::string text;
         for (size_t i = 1; i < p.size(); ++i) text += (i > 1 ? " " : "") + p[i];
@@ -379,6 +418,9 @@ void IrcSession::handle(const ircv3::Message& m) {
         }
         if (cmd == "PRIVMSG" && !channel_.empty() && fold(target) == fold(channel_)) {
             if (events_.message) events_.message(who, text, action, false);
+        } else if (cmd == "PRIVMSG" && events_.privateMessage && fold(target) == fold(nick_) &&
+                   m.prefix.find('!') != std::string::npos) {
+            events_.privateMessage(who, text, action);
         } else if (events_.status) {
             const std::string from = who.empty() ? options_.host : who;
             events_.status((cmd == "NOTICE" ? "-" + from + "- " : "Private message from " + from + ": ") + text);
@@ -391,6 +433,85 @@ void IrcSession::handle(const ircv3::Message& m) {
         for (size_t i = 1; i < p.size(); ++i) text += (i > 1 ? " " : "") + p[i];
         events_.status(text);
     }
+}
+
+void IrcSession::listRooms() {
+    if (registered_) queue("LIST");
+}
+
+void IrcSession::requestModes() {
+    if (!channel_.empty()) queue("MODE " + channel_);
+}
+
+bool IrcSession::setTopic(const std::string& topic) {
+    if (channel_.empty() || topic.find_first_of("\r\n") != std::string::npos) return false;
+    queue("TOPIC " + channel_ + " :" + topic);
+    return true;
+}
+
+bool IrcSession::setModes(const std::string& change) {
+    if (channel_.empty() || !isOperator() || change.empty() || change.find_first_of("\r\n") != std::string::npos) return false;
+    queue("MODE " + channel_ + " " + change);
+    return true;
+}
+
+namespace {
+bool plainWord(const std::string& word) {
+    return !word.empty() && word.size() <= 64 && word.find_first_of(" \r\n,") == std::string::npos;
+}
+} // namespace
+
+void IrcSession::whois(const std::string& nick) {
+    if (registered_ && plainWord(nick)) queue("WHOIS " + nick + " " + nick);
+}
+
+void IrcSession::invite(const std::string& nick, const std::string& room) {
+    const std::string where = room.empty() ? channel_ : room;
+    if (registered_ && plainWord(nick) && plainWord(where)) queue("INVITE " + nick + " " + where);
+}
+
+bool IrcSession::memberMode(const std::string& nick, const std::string& mode) {
+    if (mode != "+o" && mode != "-o" && mode != "+v" && mode != "-v") return false;
+    if (channel_.empty() || !isOperator() || !plainWord(nick)) return false;
+    queue("MODE " + channel_ + " " + mode + " " + nick);
+    return true;
+}
+
+bool IrcSession::kick(const std::string& nick, const std::string& reason) {
+    if (channel_.empty() || !isOperator() || !plainWord(nick) || reason.find_first_of("\r\n") != std::string::npos) return false;
+    queue("KICK " + channel_ + " " + nick + (reason.empty() ? std::string() : " :" + reason));
+    return true;
+}
+
+bool IrcSession::ban(const std::string& nick, const std::string& reason) {
+    if (channel_.empty() || !isOperator() || !plainWord(nick)) return false;
+    queue("MODE " + channel_ + " +b " + nick + "!*@*");
+    return kick(nick, reason);
+}
+
+void IrcSession::sendPrivate(const std::string& nick, const std::string& text) {
+    if (!registered_ || !plainWord(nick) || text.empty() || text.find_first_of("\r\n") != std::string::npos) return;
+    queue("PRIVMSG " + nick + " :" + text);
+}
+
+void IrcSession::setAway(const std::string& message) {
+    if (!registered_ || message.find_first_of("\r\n") != std::string::npos) return;
+    queue(message.empty() ? std::string("AWAY") : "AWAY :" + message);
+}
+
+void IrcSession::watch(const std::vector<std::string>& nicks, bool add) {
+    if (!registered_ || !monitorSupported_) return;
+    std::string line;
+    auto flushLine = [&] {
+        if (!line.empty()) queue(std::string("MONITOR ") + (add ? "+ " : "- ") + line);
+        line.clear();
+    };
+    for (const auto& nick : nicks) {
+        if (!plainWord(nick)) continue;
+        if (line.size() + nick.size() > 400) flushLine();
+        line += (line.empty() ? "" : ",") + nick;
+    }
+    flushLine();
 }
 
 void IrcSession::say(const std::string& text, SpeechMode mode, const std::string& annotation,
