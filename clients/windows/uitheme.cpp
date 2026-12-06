@@ -227,7 +227,7 @@ void Save(const ThemeSettings& t)
 void Clamp(ThemeSettings& t)
 {
     if (static_cast<DWORD>(t.mode) > 3) t.mode = ThemeMode::System;
-    if (static_cast<DWORD>(t.titleBar) > 2) t.titleBar = TitleBar::Theme;
+    if (static_cast<DWORD>(t.titleBar) > 3) t.titleBar = TitleBar::Mica;
     if (static_cast<DWORD>(t.corners) > 3) t.corners = Corners::Default;
     if (static_cast<DWORD>(t.tabs) > 1) t.tabs = TabStyle::Underline;
     if (static_cast<DWORD>(t.bubbles) > 3) t.bubbles = BubbleStyle::Classic;
@@ -264,7 +264,7 @@ COLORREF GetColor(const char* path, const char* key, COLORREF fallback)
 }
 
 const char* const kModeNames[] = { "system", "light", "dark", "custom" };
-const char* const kTitleNames[] = { "theme", "accent", "windows" };
+const char* const kTitleNames[] = { "theme", "accent", "windows", "mica" };
 const char* const kCornerNames[] = { "default", "round", "small", "square" };
 const char* const kTabNames[] = { "underline", "filled" };
 const char* const kBubbleNames[] = { "classic", "rounded", "square", "soft" };
@@ -300,7 +300,7 @@ void LoadTheme()
     t.custom.border = ReadDword("Border", dark.border);
     t.link = ReadDword("Link", CLR_INVALID);
     t.selection = ReadDword("Selection", CLR_INVALID);
-    t.titleBar = static_cast<TitleBar>(ReadDword("TitleBar", 0));
+    t.titleBar = static_cast<TitleBar>(ReadDword("TitleBar", static_cast<DWORD>(TitleBar::Mica)));
     t.corners = static_cast<Corners>(ReadDword("Corners", 0));
     t.tabs = static_cast<TabStyle>(ReadDword("Tabs", 0));
     t.bubbles = static_cast<BubbleStyle>(ReadDword("Bubbles", 0));

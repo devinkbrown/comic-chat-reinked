@@ -56,7 +56,7 @@ BOOL CThemeDlg::OnInitDialog()
         presets->AddString(ui::kPresets[i].name);
     presets->AddString("Your own colors");
 
-    static const char* const titleBars[] = { "Theme colors", "Accent color", "Windows default" };
+    static const char* const titleBars[] = { "Theme colors", "Accent color", "Windows default", "Mica (Windows 11)" };
     static const char* const corners[] = { "Windows default", "Rounded", "Slightly rounded", "Square" };
     static const char* const tabs[] = { "Underline", "Filled" };
     static const char* const bubbles[] = { "Classic", "Rounded", "Square", "Soft" };

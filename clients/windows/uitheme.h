@@ -27,7 +27,9 @@ enum class Tone {
 // Light or dark as Windows has it, one of the two built-in palettes, or the
 // user's own colours (which may have started from a preset).
 enum class ThemeMode { System = 0, Light = 1, Dark = 2, Custom = 3 };
-enum class TitleBar { Theme = 0, Accent = 1, Windows = 2 };
+// Mica: Windows 11's backdrop, the desktop's colours faintly through the title
+// bar (Windows' own title bar where Windows can't draw it).
+enum class TitleBar { Theme = 0, Accent = 1, Windows = 2, Mica = 3 };
 enum class Corners { Default = 0, Round = 1, Small = 2, Square = 3 };
 enum class TabStyle { Underline = 0, Filled = 1 };
 // How speech balloons are drawn in the comic view.
@@ -49,7 +51,7 @@ struct ThemeSettings {
     char preset[32] = "";               // the preset the custom colours came from
     COLORREF link = CLR_INVALID;        // CLR_INVALID: worked out from the accent
     COLORREF selection = CLR_INVALID;   // likewise
-    TitleBar titleBar = TitleBar::Theme;
+    TitleBar titleBar = TitleBar::Mica;
     Corners corners = Corners::Default;
     TabStyle tabs = TabStyle::Underline;
     BubbleStyle bubbles = BubbleStyle::Classic;
@@ -147,6 +149,17 @@ void InstallThemeHooks();
 void ThemeWindowTree(HWND top);
 // The title bar and frame of a top-level window.
 void ThemeFrame(HWND top);
+// Whether title bars show Mica: the setting asks for it, Windows can draw it
+// (Windows 11 22H2 and later) and high contrast is off.
+bool MicaTitleBars();
+// The interface's typeface: Segoe UI Variable, Windows 11's, where it is
+// installed, otherwise Segoe UI.
+const char* UiFaceName();
+// Something for you arrived while the program is in the background: the
+// taskbar button lights up and gets a badge until you come back to it.
+void RequestAttention(HWND top, const char* why);
+// You are back: the badge goes.
+void ClearAttention(HWND top);
 // Text already in a rich edit control, coloured for the other palette,
 // recoloured for this one (links and formatting are kept).
 void RecolorRichText(HWND edit, bool madeForDark);

@@ -25,7 +25,7 @@ HFONT MakeFont(int height, int weight)
 	lf.lfWeight = weight;
 	lf.lfCharSet = DEFAULT_CHARSET;
 	lf.lfQuality = CLEARTYPE_QUALITY;
-	lstrcpynA(lf.lfFaceName, "Segoe UI", LF_FACESIZE);
+	lstrcpynA(lf.lfFaceName, ui::UiFaceName(), LF_FACESIZE);
 	return ::CreateFontIndirectA(&lf);
 }
 
@@ -469,7 +469,7 @@ void CSayFormatButton::OnPaint()
 	lf.lfUnderline = m_kind == Underline;
 	lf.lfCharSet = DEFAULT_CHARSET;
 	lf.lfQuality = CLEARTYPE_QUALITY;
-	lstrcpynA(lf.lfFaceName, m_kind == Italic ? "Georgia" : "Segoe UI", LF_FACESIZE);
+	lstrcpynA(lf.lfFaceName, m_kind == Italic ? "Georgia" : ui::UiFaceName(), LF_FACESIZE);
 	HFONT font = ::CreateFontIndirectA(&lf);
 	HGDIOBJ oldFont = dc.SelectObject(font);
 	dc.SetBkMode(TRANSPARENT);

@@ -72,6 +72,18 @@ properties.
   they no longer look blurry.
 - The Windows clients call themselves Comic Chat everywhere: the window
   title, About box and messages no longer say Microsoft Chat.
+- **Windows 11 in `CChat.exe`**:
+  - **Mica** behind the title bar, with the menus, title and caption buttons
+    drawn over it. Dialogs use Windows 11's lighter backdrop behind their
+    title bars. Mica is the new default title bar (Theme Settings > Title
+    bar). On Windows 10, and in high contrast, Windows' own title bar is used.
+  - **Segoe UI Variable**, Windows 11's typeface, in dialogs, menus, tabs and
+    the member list.
+  - Tooltips with Windows 11's rounded corners.
+  - When a whisper, or a message that names you, arrives while you are in
+    another window, the taskbar button lights up and gets a dot in your
+    accent colour until you come back.
+  - Snap layouts on the maximize button and dark title bars, as before.
 
 ### Networking and security
 

@@ -14,6 +14,8 @@
 #include <windowsx.h>
 #include <uxtheme.h>
 #include <dwmapi.h>
+#include <shobjidl.h>
+#include <cmath>
 #include <map>
 #include <string.h>
 #include <string>
@@ -94,6 +96,9 @@ HFONT FontOf(HWND hwnd)
     HFONT font = reinterpret_cast<HFONT>(SendMessage(hwnd, WM_GETFONT, 0, 0));
     return font ? font : static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
 }
+
+// The font in the interface typeface (UiFaceName), kept for the life of the program.
+HFONT InUiFace(HFONT base);
 
 // The font at another weight and size, kept for the life of the program.
 HFONT Derived(HFONT base, int weight, int percent)
@@ -1239,6 +1244,19 @@ void ThemeDialog(HWND dialog)
         SetPropA(dialog, kMessageBoxProp, reinterpret_cast<HANDLE>(1));
     if (GetWindowLong(dialog, GWL_STYLE) & WS_CAPTION)
         ThemeFrame(dialog);
+    // Windows 11's Segoe UI Variable for dialogs laid out in Segoe UI: the
+    // same metrics, drawn for the size it is shown at.
+    const HFONT dialogFont = FontOf(dialog);
+    const HFONT uiFont = InUiFace(dialogFont);
+    if (uiFont != dialogFont) {
+        SendMessage(dialog, WM_SETFONT, reinterpret_cast<WPARAM>(uiFont), FALSE);
+        EnumChildWindows(dialog, [](HWND child, LPARAM) -> BOOL {
+            const HFONT font = FontOf(child);
+            const HFONT to = InUiFace(font);
+            if (to != font) SendMessage(child, WM_SETFONT, reinterpret_cast<WPARAM>(to), FALSE);
+            return TRUE;
+        }, 0);
+    }
     ThemeWindowTree(dialog);
     if (HWND heading = GetDlgItem(dialog, kHeadingId))
         SendMessage(heading, WM_SETFONT, reinterpret_cast<WPARAM>(Derived(FontOf(dialog), FW_SEMIBOLD, 150)), TRUE);
@@ -1255,7 +1273,11 @@ LRESULT CALLBACK CallWndRetProc(int code, WPARAM wParam, LPARAM lParam)
         } else if (call->message == WM_CREATE && call->lResult != -1) {
             HWND root = GetAncestor(call->hwnd, GA_ROOT);
             if (root == call->hwnd) {
-                if (ClassOf(call->hwnd) == TOOLTIPS_CLASSA) ThemeControl(call->hwnd);
+                if (ClassOf(call->hwnd) == TOOLTIPS_CLASSA) {
+                    ThemeControl(call->hwnd);
+                    const DWORD corner = 3;     // DWMWCP_ROUNDSMALL, as Windows 11's own tooltips
+                    DwmSetWindowAttribute(call->hwnd, 33 /*DWMWA_WINDOW_CORNER_PREFERENCE*/, &corner, sizeof(corner));
+                }
                 else if (GetWindowLong(call->hwnd, GWL_STYLE) & WS_CAPTION) ThemeFrame(call->hwnd);
             } else if (ClassOf(root) != "#32770") {
                 // Dialog controls are styled with their dialog.
@@ -1268,19 +1290,83 @@ LRESULT CALLBACK CallWndRetProc(int code, WPARAM wParam, LPARAM lParam)
 
 } // namespace
 
+bool MicaTitleBars()
+{
+    // DWMWA_SYSTEMBACKDROP_TYPE arrived in Windows 11 22H2 (build 22621).
+    static const bool supported = [] {
+        using RtlGetVersionFn = LONG (WINAPI*)(OSVERSIONINFOW*);
+        auto get = reinterpret_cast<RtlGetVersionFn>(GetProcAddress(GetModuleHandleA("ntdll.dll"), "RtlGetVersion"));
+        OSVERSIONINFOW version = { sizeof(version) };
+        return get && get(&version) == 0 && version.dwMajorVersion >= 10 && version.dwBuildNumber >= 22621;
+    }();
+    return supported && Settings().titleBar == TitleBar::Mica && !HighContrast();
+}
+
+namespace {
+
+int CALLBACK NoteFont(const LOGFONTA*, const TEXTMETRICA*, DWORD, LPARAM found)
+{
+    *reinterpret_cast<bool*>(found) = true;
+    return 0;
+}
+
+bool FontInstalled(const char* face)
+{
+    LOGFONTA font = {};
+    font.lfCharSet = DEFAULT_CHARSET;
+    lstrcpynA(font.lfFaceName, face, LF_FACESIZE);
+    bool found = false;
+    HDC dc = GetDC(nullptr);
+    EnumFontFamiliesExA(dc, &font, NoteFont, reinterpret_cast<LPARAM>(&found), 0);
+    ReleaseDC(nullptr, dc);
+    return found;
+}
+
+// The dialog's font in the interface typeface, at the same size and weight.
+HFONT InUiFace(HFONT base)
+{
+    static std::map<HFONT, HFONT> cache;
+    auto found = cache.find(base);
+    if (found != cache.end()) return found->second;
+    LOGFONTA font = {};
+    HFONT made = base;
+    if (GetObjectA(base, sizeof(font), &font) && !_stricmp(font.lfFaceName, "Segoe UI") &&
+        _stricmp(UiFaceName(), "Segoe UI")) {
+        lstrcpynA(font.lfFaceName, UiFaceName(), LF_FACESIZE);
+        if (HFONT variable = CreateFontIndirectA(&font)) made = variable;
+    }
+    cache[base] = made;
+    return made;
+}
+
+} // namespace
+
+const char* UiFaceName()
+{
+    static const char* const face = FontInstalled("Segoe UI Variable Text") ? "Segoe UI Variable Text" : "Segoe UI";
+    return face;
+}
+
 void ThemeFrame(HWND top)
 {
+    // DWMWA_SYSTEMBACKDROP_TYPE: Mica for main windows, the lighter acrylic
+    // Windows 11 gives dialogs and other transient windows, or none.
+    const bool mica = MicaTitleBars();
+    const bool transient = GetWindow(top, GW_OWNER) != nullptr || ClassOf(top) == "#32770";
+    const DWORD backdrop = !mica ? 1 /*DWMSBT_NONE*/ : transient ? 3 /*DWMSBT_TRANSIENTWINDOW*/ : 2 /*DWMSBT_MAINWINDOW*/;
+    DwmSetWindowAttribute(top, 38 /*DWMWA_SYSTEMBACKDROP_TYPE*/, &backdrop, sizeof(backdrop));
     if (HighContrast()) return;
     const BOOL dark = DarkMode();
     if (FAILED(DwmSetWindowAttribute(top, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &dark, sizeof(dark))))
         DwmSetWindowAttribute(top, 19, &dark, sizeof(dark));
-    // Windows 11: a caption in the theme's colour, the accent, or Windows' own.
+    // Windows 11: a caption in the theme's colour, the accent, or Windows' own
+    // (Mica needs Windows' own, or the colour covers it).
     const COLORREF kDefault = 0xFFFFFFFF;   // DWMWA_COLOR_DEFAULT
     COLORREF caption = Face(), text = FaceText(), border = Shadow();
     if (Settings().titleBar == TitleBar::Accent) {
         caption = border = Highlight();
         text = HighlightText();
-    } else if (Settings().titleBar == TitleBar::Windows) {
+    } else if (Settings().titleBar == TitleBar::Windows || Settings().titleBar == TitleBar::Mica) {
         caption = text = border = kDefault;
     }
     DwmSetWindowAttribute(top, 35 /*DWMWA_CAPTION_COLOR*/, &caption, sizeof(caption));
@@ -1290,6 +1376,95 @@ void ThemeFrame(HWND top)
     static const DWORD kCorner[] = { 0, 2, 3, 1 };
     const DWORD corner = kCorner[static_cast<int>(Settings().corners)];
     DwmSetWindowAttribute(top, 33, &corner, sizeof(corner));
+}
+
+namespace {
+
+ITaskbarList3* Taskbar()
+{
+    static ITaskbarList3* const list = [] {
+        ITaskbarList3* made = nullptr;
+        if (FAILED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&made))))
+            return static_cast<ITaskbarList3*>(nullptr);
+        if (FAILED(made->HrInit())) { made->Release(); return static_cast<ITaskbarList3*>(nullptr); }
+        return made;
+    }();
+    return list;
+}
+
+// A dot in the accent colour, with smooth edges, for the taskbar button.
+HICON BadgeIcon()
+{
+    static HICON icon = nullptr;
+    static COLORREF made = CLR_INVALID;
+    const COLORREF color = Highlight();
+    if (icon && made == color) return icon;
+    if (icon) DestroyIcon(icon);
+    const int size = GetSystemMetrics(SM_CXSMICON);
+    BITMAPV5HEADER header = {};
+    header.bV5Size = sizeof(header);
+    header.bV5Width = size;
+    header.bV5Height = -size;
+    header.bV5Planes = 1;
+    header.bV5BitCount = 32;
+    header.bV5Compression = BI_BITFIELDS;
+    header.bV5RedMask = 0x00FF0000;
+    header.bV5GreenMask = 0x0000FF00;
+    header.bV5BlueMask = 0x000000FF;
+    header.bV5AlphaMask = 0xFF000000;
+    void* bits = nullptr;
+    HDC screen = GetDC(nullptr);
+    HBITMAP color32 = CreateDIBSection(screen, reinterpret_cast<BITMAPINFO*>(&header), DIB_RGB_COLORS, &bits, nullptr, 0);
+    ReleaseDC(nullptr, screen);
+    HBITMAP mask = CreateBitmap(size, size, 1, 1, nullptr);
+    if (color32 && bits && mask) {
+        const double centre = (size - 1) / 2.0, radius = size * 0.38;
+        DWORD* pixel = static_cast<DWORD*>(bits);
+        for (int y = 0; y < size; ++y)
+            for (int x = 0; x < size; ++x) {
+                const double d = sqrt((x - centre) * (x - centre) + (y - centre) * (y - centre));
+                // A white ring around the dot keeps it clear on any icon.
+                const double ring = d <= radius + 1.5 ? 1.0 : d >= radius + 2.5 ? 0.0 : radius + 2.5 - d;
+                const double dot = d <= radius - 0.5 ? 1.0 : d >= radius + 0.5 ? 0.0 : radius + 0.5 - d;
+                const int a = static_cast<int>(ring * 255 + 0.5);
+                const int r = static_cast<int>((GetRValue(color) * dot + 255 * (1 - dot)) * ring + 0.5);
+                const int g = static_cast<int>((GetGValue(color) * dot + 255 * (1 - dot)) * ring + 0.5);
+                const int b = static_cast<int>((GetBValue(color) * dot + 255 * (1 - dot)) * ring + 0.5);
+                pixel[y * size + x] = (DWORD(a) << 24) | (DWORD(r) << 16) | (DWORD(g) << 8) | DWORD(b);
+            }
+        ICONINFO info = { TRUE, 0, 0, mask, color32 };
+        icon = CreateIconIndirect(&info);
+        made = color;
+    }
+    if (color32) DeleteObject(color32);
+    if (mask) DeleteObject(mask);
+    return icon;
+}
+
+bool s_attention = false;
+
+} // namespace
+
+void RequestAttention(HWND top, const char* why)
+{
+    if (!top || !IsWindow(top)) return;
+    DWORD process = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &process);
+    if (process == GetCurrentProcessId()) return;     // you are here already
+    FLASHWINFO flash = { sizeof(flash), top, FLASHW_TRAY | FLASHW_TIMERNOFG, 3, 0 };
+    FlashWindowEx(&flash);
+    if (ITaskbarList3* taskbar = Taskbar()) {
+        wchar_t text[128] = L"";
+        MultiByteToWideChar(CP_ACP, 0, why ? why : "", -1, text, 128);
+        if (SUCCEEDED(taskbar->SetOverlayIcon(top, BadgeIcon(), text))) s_attention = true;
+    }
+}
+
+void ClearAttention(HWND top)
+{
+    if (!s_attention || !top) return;
+    s_attention = false;
+    if (ITaskbarList3* taskbar = Taskbar()) taskbar->SetOverlayIcon(top, nullptr, nullptr);
 }
 
 void ThemeWindowTree(HWND top)

@@ -10,6 +10,7 @@
 #include "chatbars.h"
 #include "resource.h"
 #include "ui.h"
+#include "uitheme.h"
 #include "protsupp.h"
 
 extern CChatApp theApp;
@@ -47,7 +48,7 @@ LRESULT CTabBar::OnChatDpiChanged(WPARAM, LPARAM)
     theApp.m_fontGui.GetLogFont(&font);
     font.lfHeight = -DpiScale(12);
     font.lfWeight = FW_NORMAL;
-    lstrcpyn(font.lfFaceName, _T("Segoe UI"), LF_FACESIZE);
+    lstrcpyn(font.lfFaceName, ui::UiFaceName(), LF_FACESIZE);
     CFont next;
     if (next.CreateFontIndirect(&font)) {
         m_tabCtrl.SetFont(&next);

@@ -5,6 +5,8 @@
 #include "uitheme.h"
 #include "dpiscale.h"
 #include "titlebar.h"
+#include <dwmapi.h>
+#include <uxtheme.h>
 #include <vector>
 
 CTitleBar* CTitleBar::s_pTracking = NULL;
@@ -66,7 +68,8 @@ CTitleBar::CTitleBar()
 	  m_bActive(true), m_bCues(false), m_bTrackingLeave(false), m_hwndRestoreFocus(NULL),
 	  m_hOpenPopup(NULL), m_nextItem(-1), m_bNextByKeyboard(false), m_bSelIsPopup(false),
 	  m_bInSubmenu(false), m_lastHookPoint(-1, -1), m_hHook(NULL),
-	  m_font(NULL), m_glyphFont(NULL), m_icon(NULL), m_fontDpi(0)
+	  m_font(NULL), m_glyphFont(NULL), m_icon(NULL), m_fontDpi(0),
+	  m_bFontMica(false), m_bMica(false), m_extended(0)
 {
 }
 
@@ -91,9 +94,13 @@ CSize CTitleBar::CalcFixedLayout(BOOL, BOOL)
 
 void CTitleBar::EnsureResources()
 {
-	if (m_fontDpi == g_screenDpi && m_font)
+	const bool mica = ui::MicaTitleBars();
+	if (m_fontDpi == g_screenDpi && m_font && m_bFontMica == mica)
 		return;
 	m_fontDpi = g_screenDpi;
+	m_bFontMica = mica;
+	static const bool buffered = SUCCEEDED(::BufferedPaintInit());
+	(void) buffered;
 	if (m_font) ::DeleteObject(m_font);
 	if (m_glyphFont) ::DeleteObject(m_glyphFont);
 	if (m_icon) ::DestroyIcon(m_icon);
@@ -102,8 +109,8 @@ void CTitleBar::EnsureResources()
 	lf.lfHeight = -DpiScale(12);
 	lf.lfWeight = FW_NORMAL;
 	lf.lfCharSet = DEFAULT_CHARSET;
-	lf.lfQuality = CLEARTYPE_QUALITY;
-	lstrcpynA(lf.lfFaceName, "Segoe UI", LF_FACESIZE);
+	lf.lfQuality = mica ? ANTIALIASED_QUALITY : CLEARTYPE_QUALITY;
+	lstrcpynA(lf.lfFaceName, ui::UiFaceName(), LF_FACESIZE);
 	m_font = ::CreateFontIndirectA(&lf);
 
 	// The caption glyphs Windows itself uses.
@@ -334,19 +341,102 @@ void CTitleBar::SetActive(bool bActive)
 /////////////////////////////////////////////////////////////////////////////
 // Painting
 
+// Mica: the frame is extended under the bar, and Windows draws its backdrop
+// there wherever the bar leaves pixels transparent.
+void CTitleBar::UpdateBackdrop()
+{
+	const bool mica = ui::MicaTitleBars();
+	CRect bar;
+	GetWindowRect(&bar);
+	GetParent()->ScreenToClient(&bar);
+	const int extended = mica ? max(0, (int) bar.bottom) : 0;
+	if (mica == m_bMica && extended == m_extended)
+		return;
+	m_bMica = mica;
+	m_extended = extended;
+	MARGINS margins = { 0, 0, extended, 0 };
+	::DwmExtendFrameIntoClientArea(GetParent()->GetSafeHwnd(), &margins);
+}
+
 void CTitleBar::OnPaint()
 {
 	CPaintDC paint(this);
 	EnsureResources();
+	UpdateBackdrop();
 	CRect client;
 	GetClientRect(&client);
+	if (client.IsRectEmpty())
+		return;
+	const int width = client.Width(), height = client.Height();
 	CDC dc;
 	dc.CreateCompatibleDC(&paint);
-	CBitmap bitmap;
-	bitmap.CreateCompatibleBitmap(&paint, client.Width(), client.Height());
-	CBitmap* oldBitmap = dc.SelectObject(&bitmap);
 
-	const COLORREF back = ui::Face();
+	if (!m_bMica)
+	{
+		CBitmap bitmap;
+		bitmap.CreateCompatibleBitmap(&paint, width, height);
+		CBitmap* oldBitmap = dc.SelectObject(&bitmap);
+		Render(dc, client, ui::Face());
+		paint.BitBlt(0, 0, width, height, &dc, 0, 0, SRCCOPY);
+		dc.SelectObject(oldBitmap);
+		return;
+	}
+
+	// Drawn once on black and once on white: where the two differ, the
+	// backdrop shows through, by as much as they differ. On black, the
+	// colours are already premultiplied by their opacity.
+	BITMAPINFO info = {};
+	info.bmiHeader.biSize = sizeof(info.bmiHeader);
+	info.bmiHeader.biWidth = width;
+	info.bmiHeader.biHeight = -height;		// top-down
+	info.bmiHeader.biPlanes = 1;
+	info.bmiHeader.biBitCount = 32;
+	info.bmiHeader.biCompression = BI_RGB;
+	void* onBlack = NULL;
+	void* onWhite = NULL;
+	HBITMAP black = ::CreateDIBSection(paint.m_hDC, &info, DIB_RGB_COLORS, &onBlack, NULL, 0);
+	HBITMAP white = ::CreateDIBSection(paint.m_hDC, &info, DIB_RGB_COLORS, &onWhite, NULL, 0);
+	if (black && white)
+	{
+		HGDIOBJ oldBitmap = dc.SelectObject(black);
+		Render(dc, client, RGB(0, 0, 0));
+		dc.SelectObject(white);
+		Render(dc, client, RGB(255, 255, 255));
+		dc.SelectObject(oldBitmap);
+		::GdiFlush();
+		BYTE* out = static_cast<BYTE*>(onBlack);
+		const BYTE* w = static_cast<const BYTE*>(onWhite);
+		for (int i = 0; i < width * height; i++, out += 4, w += 4)
+		{
+			int alpha = 0;
+			for (int c = 0; c < 3; c++)
+				alpha = max(alpha, 255 - (w[c] - out[c]));
+			alpha = min(255, max(0, alpha));
+			for (int c = 0; c < 3; c++)
+				out[c] = static_cast<BYTE>(min((int) out[c], alpha));
+			out[3] = static_cast<BYTE>(alpha);
+		}
+		// Buffered painting keeps the alpha when it reaches the window.
+		BP_PAINTPARAMS params = { sizeof(params) };
+		HDC target = NULL;
+		HPAINTBUFFER buffer = ::BeginBufferedPaint(paint.m_hDC, &client, BPBF_TOPDOWNDIB, &params, &target);
+		if (buffer)
+		{
+			RGBQUAD* bits = NULL;
+			int row = 0;
+			if (SUCCEEDED(::GetBufferedPaintBits(buffer, &bits, &row)) && bits && row >= width)
+				for (int y = 0; y < height; y++)
+					memcpy(bits + y * row, static_cast<const BYTE*>(onBlack) + y * width * 4, width * 4);
+			::EndBufferedPaint(buffer, TRUE);
+		}
+	}
+	if (black) ::DeleteObject(black);
+	if (white) ::DeleteObject(white);
+}
+
+// The bar on a background of this colour: the theme's, or black or white for Mica.
+void CTitleBar::Render(CDC& dc, const CRect& client, COLORREF back)
+{
 	const COLORREF text = ui::FaceText();
 	const COLORREF quiet = ui::Mix(text, back, m_bActive ? 35 : 55);
 	Fill(dc, client, back);
@@ -419,9 +509,6 @@ void CTitleBar::OnPaint()
 		::DrawTextW(dc.m_hDC, &symbol, 1, &rect, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
 	}
 	dc.SelectObject(oldFont);
-
-	paint.BitBlt(0, 0, client.Width(), client.Height(), &dc, 0, 0, SRCCOPY);
-	dc.SelectObject(oldBitmap);
 }
 
 /////////////////////////////////////////////////////////////////////////////

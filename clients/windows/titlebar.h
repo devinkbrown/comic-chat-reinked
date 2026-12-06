@@ -5,7 +5,8 @@
 // title and the minimize, maximize and close buttons in one row. Empty space
 // is the caption: it drags the window, double-clicks to maximize and shows
 // the window menu on a right-click, and the maximize button shows the
-// Windows 11 snap layouts.
+// Windows 11 snap layouts. With Mica (ui::MicaTitleBars) the frame's backdrop
+// shows through the bar: it is drawn with per-pixel transparency.
 #pragma once
 #include <vector>
 
@@ -65,8 +66,13 @@ protected:
 	HFONT		m_glyphFont;
 	HICON		m_icon;
 	int			m_fontDpi;
+	bool		m_bFontMica;		// fonts made for Mica (no ClearType: it needs an opaque background)
+	bool		m_bMica;			// the frame's Mica shows through the bar
+	int			m_extended;			// how far the frame is extended into its client area
 
 	void	EnsureResources();
+	void	UpdateBackdrop();
+	void	Render(CDC& dc, const CRect& client, COLORREF back);
 	int		ItemCount() const;
 	CString	ItemText(int i) const;
 	CRect	IconRect() const;

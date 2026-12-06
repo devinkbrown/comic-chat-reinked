@@ -94,7 +94,7 @@ LRESULT CMemberList::OnChatDpiChanged(WPARAM, LPARAM)
     LOGFONT font = {};
     theApp.m_fontGui.GetLogFont(&font);
     font.lfHeight = -DpiScale(13);
-    lstrcpyn(font.lfFaceName,_T("Segoe UI"),LF_FACESIZE);
+    lstrcpyn(font.lfFaceName,ui::UiFaceName(),LF_FACESIZE);
     CFont next;
     if (next.CreateFontIndirect(&font)) {
         m_MemberListBox.SetFont(&next);

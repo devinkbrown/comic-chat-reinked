@@ -12,6 +12,7 @@
 #include "avatar.h"
 #include "setupdlg.h"
 #include "ui.h"
+#include "uitheme.h"
 #include "memblst.h"
 #include "histent.h"
 #include <mmsystem.h>
@@ -1647,6 +1648,19 @@ void CheckForSelf(char *name, void *myName) {
 }
 
 // Check to see if it's directed especially at us
+// Whether text names someone as a word of its own ("hi Tiki!", not "Tikitiki").
+static bool MentionsName(const char* text, const char* name)
+{
+	const size_t length = name ? strlen(name) : 0;
+	if (!text || !length)
+		return false;
+	auto wordChar = [](char c) { return isalnum((unsigned char) c) || c == '_' || c == '-' || c == '[' || c == ']' || c == '\\' || c == '`' || c == '^' || c == '{' || c == '}' || c == '|'; };
+	for (const char* at = text; *at; at++)
+		if (!_strnicmp(at, name, length) && (at == text || !wordChar(at[-1])) && !wordChar(at[length]))
+			return true;
+	return false;
+}
+
 void IdentifyWhispers(CChatDoc *doc, CUserInfo *pui, BYTE msgType, USHORT &uModes, CPtrArray *talkTos) {
 	if (msgType & MT_PRIVATEMSG)
 	{
@@ -2132,6 +2146,15 @@ void ProcessSay(CChatDoc *doc, CUserInfo *pui, char *szMesg, BYTE msgType, CPtrA
 			}
 			theApp.m_dynaRules.bMatchAndApplyRules((msgType & MT_CHANNELSEND) ? eOnMessage : eOnWhisperInRoom, NULL, (enumActions*) rgaIDs, CString(GetMyServer()), strSenderIdent, CString(doc->m_proto->m_strChannel), CString(szMesg));
 			theApp.m_dynaRules.SetCachRecipients("");
+		}
+		// A whisper, or your name in the room, while you are elsewhere: the
+		// taskbar button says so, as Windows 11 apps do.
+		const char* me = GetMyNickName();
+		if (!(msgType & MT_CHANNELSEND) || MentionsName(szMesg, me))
+		{
+			CString why;
+			why.Format((msgType & MT_CHANNELSEND) ? "%s mentioned you" : "Whisper from %s", pui->GetName());
+			ui::RequestAttention(AfxGetMainWnd() ? AfxGetMainWnd()->GetSafeHwnd() : NULL, why);
 		}
 	}
 

@@ -18,6 +18,7 @@
 #include "avatar.h"
 #include "bodycam.h"
 #include "ui.h"
+#include "uitheme.h"
 #include <afxpriv.h>
 #include <afxstat_.h>
 #ifndef GET_X_LPARAM
@@ -319,7 +320,7 @@ void CMainFrame::RefreshStatusBar()
     font.lfHeight = -DpiScale(13);
     font.lfWeight = FW_NORMAL;
     font.lfCharSet = DEFAULT_CHARSET;
-    lstrcpyn(font.lfFaceName, _T("Segoe UI"), LF_FACESIZE);
+    lstrcpyn(font.lfFaceName, ui::UiFaceName(), LF_FACESIZE);
     CFont updated;
     if (updated.CreateFontIndirect(&font)) {
         m_wndStatusBar.SetFont(&updated);
@@ -352,6 +353,8 @@ LRESULT CMainFrame::WindowProc( UINT message, WPARAM wParam, LPARAM lParam )
 // for DEBUG builds. The rest of the time it just passes everything
 {
 
+    if (message == WM_ACTIVATEAPP && wParam)
+        ui::ClearAttention(m_hWnd);
     if (message == WM_DPICHANGED && LOWORD(wParam) && lParam) {
         const int oldDpi = g_screenDpi;
         g_screenDpi = LOWORD(wParam);
