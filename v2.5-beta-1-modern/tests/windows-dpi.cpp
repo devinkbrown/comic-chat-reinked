@@ -37,7 +37,7 @@ static BOOL CALLBACK findFrame(HWND window, LPARAM data) {
         return TRUE;
     wchar_t title[256]{};
     GetWindowTextW(window, title, 256);
-    if (wcsstr(title, L"Microsoft Chat") && wcsstr(title, L".ccc")) {
+    if (wcsstr(title, L"Comic Chat") && wcsstr(title, L".ccc")) {
         session.frame = window;
         return FALSE;
     }

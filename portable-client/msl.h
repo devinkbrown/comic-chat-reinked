@@ -40,6 +40,10 @@ public:
     std::string evaluate(const std::string& text);
     void tick(long long nowMs);
     void save();
+    // Popup menus from "menu" blocks; see Manager::menu.
+    std::vector<MenuItem> menu(const std::string& kind, const std::vector<std::string>& selection,
+                               const std::string& channel);
+    bool runMenu(int id);
 
     // The manager's part: aliases from Python, JavaScript, Java and Rust
     // scripts, and /load, /unload and /reload.

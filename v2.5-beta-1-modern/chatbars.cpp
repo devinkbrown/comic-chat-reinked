@@ -147,8 +147,11 @@ void PaintToolbarButton(CToolBar& toolbar, NMHDR* header, LRESULT* result, COLOR
     int cxArrow = dropdown ? DpiScale(10) : 0;
     const int x = rect.left + (rect.Width() - cxArrow - width) / 2;
     const int y = rect.top + (rect.Height() - height) / 2;
-    ::ImageList_DrawEx(images->GetSafeHandle(), button.iBitmap, item.hdc, x, y,
-        width, height, CLR_NONE, paper, enabled ? ILD_TRANSPARENT : ILD_BLEND50);
+    if (enabled)
+        ::ImageList_DrawEx(images->GetSafeHandle(), button.iBitmap, item.hdc, x, y,
+            width, height, CLR_NONE, paper, ILD_TRANSPARENT);
+    else
+        ui::DrawDisabledImage(item.hdc, images->GetSafeHandle(), button.iBitmap, x, y);
     if (dropdown) {
         const int ax = rect.right - cxArrow / 2 - 1;
         const int ay = rect.CenterPoint().y;

@@ -36,7 +36,7 @@ target_link_libraries(comic_chat_sysinfo PUBLIC comic_chat_flood)
 # Scripting: mIRC scripts run inside the client; Python, JavaScript, Java and
 # Rust scripts run as their own processes.
 find_package(Threads REQUIRED)
-add_library(comic_chat_script STATIC scripting.cpp msl.cpp script_process.cpp script_api.cpp)
+add_library(comic_chat_script STATIC scripting.cpp msl.cpp hashing.cpp script_process.cpp script_api.cpp)
 target_include_directories(comic_chat_script PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(comic_chat_script PUBLIC comic_chat_ircv3 Threads::Threads)
 # Linked wherever /sysinfo is: every client.

@@ -721,6 +721,20 @@ struct Manager::Impl {
             fireAll(e, suppressed, true);
             return suppressed;
         }
+        if (command == "PING" || command == "PONG" || command == "ERROR") {
+            Event x = base;
+            x.type = command;
+            x.text = p.empty() ? std::string() : p.back();
+            fireAll(x, suppressed, false);
+            return false;
+        }
+        if (command == "MODE" && p.size() >= 2 && !isChannel(p[0]) && same(p[0], me)) {
+            e.type = "USERMODE";
+            e.channel.clear();
+            for (size_t k = 1; k < p.size(); ++k) e.text += (k > 1 ? " " : "") + p[k];
+            fireAll(e, suppressed, false);
+            return false;
+        }
         if (command == "001") {
             Event connect;
             connect.type = "CONNECT";
@@ -740,6 +754,11 @@ struct Manager::Impl {
             e.channel = p[0];
             for (size_t k = 1; k < p.size(); ++k) e.text += (k > 1 ? " " : "") + p[k];
             fireAll(e, suppressed, false);
+            if (base.user.empty() && !base.nick.empty()) {  // set by the server itself
+                Event server = e;
+                server.type = "SERVERMODE";
+                fireAll(server, suppressed, false);
+            }
             // OP, DEOP, VOICE, DEVOICE, HELP, DEHELP, BAN and UNBAN for each change.
             char sign = '+';
             size_t next = 2;
@@ -1061,5 +1080,18 @@ void Manager::tick() {
 }
 
 bool Manager::command(const std::string& line) { return impl_->command(line); }
+
+std::vector<MenuItem> Manager::menu(const std::string& kind, const std::vector<std::string>& selection,
+                                    const std::string& channel) {
+    if (!impl_->started) return {};
+    return impl_->engine.menu(kind, selection, channel);
+}
+
+bool Manager::runMenu(int id) {
+    if (!impl_->started) return false;
+    const bool ran = impl_->engine.runMenu(id);
+    impl_->tick();
+    return ran;
+}
 
 } // namespace comic_script

@@ -512,6 +512,33 @@ COLORREF Mix(COLORREF a, COLORREF b, int percent)
     return RGB(blend(GetRValue(a), GetRValue(b)), blend(GetGValue(a), GetGValue(b)), blend(GetBValue(a), GetBValue(b)));
 }
 
+void DrawDisabledImage(HDC dc, HIMAGELIST list, int index, int x, int y)
+{
+    IMAGELISTDRAWPARAMS draw = { sizeof(draw) };
+    draw.himl = list;
+    draw.i = index;
+    draw.hdcDst = dc;
+    draw.x = x;
+    draw.y = y;
+    draw.rgbBk = CLR_NONE;
+    draw.rgbFg = CLR_NONE;
+    draw.fStyle = ILD_TRANSPARENT;
+    draw.fState = ILS_SATURATE | ILS_ALPHA;
+    draw.Frame = 110;   // about 43% opaque
+    if (!ImageList_DrawIndirect(&draw))
+        ImageList_DrawEx(list, index, dc, x, y, 0, 0, CLR_NONE, CLR_NONE, ILD_TRANSPARENT);
+}
+
+void DrawDisabledIcon(HDC dc, HICON icon, int x, int y, int width, int height)
+{
+    HIMAGELIST list = ImageList_Create(width, height, ILC_COLOR32, 1, 0);
+    if (list && ImageList_AddIcon(list, icon) == 0)
+        DrawDisabledImage(dc, list, 0, x, y);
+    else
+        DrawIconEx(dc, x, y, icon, width, height, 0, nullptr, DI_NORMAL);
+    if (list) ImageList_Destroy(list);
+}
+
 bool IsDark(COLORREF color) { return Luma(color) < 128; }
 
 bool RecolorNeeded(bool madeForDark)

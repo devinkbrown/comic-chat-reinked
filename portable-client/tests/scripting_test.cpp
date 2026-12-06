@@ -5,6 +5,7 @@
 #include "../script_process.h"
 #include "../scripting.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -352,6 +353,191 @@ static void convertedMacros(const fs::path& folder) {
     fs::remove(folder / "macros.mrc");
 }
 
+static const char* extrasScript = R"MRC(; identifiers, files, menus, notify and server events added with the full mIRC set
+alias hashes {
+  echo -a md5= $+ $md5(abc)
+  echo -a sha1= $+ $sha1(abc)
+  echo -a sha256= $+ $sha256(abc)
+  echo -a sha384= $+ $sha384(abc)
+  echo -a sha512= $+ $sha512(abc)
+  echo -a crc= $+ $crc(abc,0)
+  echo -a hmac= $+ $hmac(The quick brown fox jumps over the lazy dog,key,sha256)
+}
+alias strings {
+  echo -a qt= $+ $qt(a b) noqt= $+ $noqt("x")
+  echo -a bits= $+ $and(12,10) $+ / $+ $or(12,3) $+ / $+ $xor(5,1) $+ / $+ $biton(0,3) $+ / $+ $isbit(4,3)
+  echo -a rx= $+ $replacex(abc,a,b,b,a)
+  echo -a rtok= $+ $remtokcs(a.B.b.B,B,0,46) $+ / $+ $reptokcs(a.b.a,a,z,2,46) $+ / $+ $addtokcs(a.b,B,46) $+ / $+ $matchtokcs(one.Two.two,two,0,46)
+  echo -a sub= $+ $regsubex(abc123def,/(\d)/g,<\1>)
+  echo -a bytes= $+ $bytes(1234567,b) $+ / $+ $bytes(2048,k).suf
+  echo -a rgb= $+ $rgb(1,2,3) $+ / $+ $longip(1.2.3.4) $+ / $+ $longip(16909060)
+  echo -a wt= $+ $wildtok(apple.banana.avocado,a*,0,46) $+ / $+ $activecid $+ / $+ $isfile(nothing.txt)
+  echo -a server= $+ $prefix $+ / $+ $nickmode $+ / $+ $isupport(monitor) $+ / $+ $chantypes $+ / $+ $usermode
+}
+alias files {
+  fopen -n h1 notes.txt
+  fwrite -n h1 first line
+  fwrite -n h1 second line
+  fclose h1
+  fopen h2 notes.txt
+  echo -a read1= $+ $fread(h2)
+  echo -a read2= $+ $fread(h2)
+  echo -a eof= $+ $feof(h2)
+  fseek -l h2 2
+  echo -a again= $+ $fread(h2)
+  fclose h2
+  bset -t &b 1 hello
+  bset &b 6 33
+  echo -a bvar= $+ $bvar(&b,1,6).text $+ / $+ $bvar(&b,0) $+ / $+ $bfind(&b,1,llo).text
+  bwrite bin.dat 0 -1 &b
+  bread bin.dat 0 5 &c
+  echo -a bread= $+ $bvar(&c,1,5).text $+ / $+ $lof(bin.dat)
+  copy -o bin.dat copy.dat
+  rename copy.dat moved.dat
+  echo -a moved= $+ $isfile(moved.dat) $+ / $+ $isfile(copy.dat)
+  mkdir sub
+  echo -a dir= $+ $isdir(sub)
+  write -c list.txt apple
+  write list.txt banana
+  write list.txt avocado
+  filter -ff list.txt out.txt a*
+  echo -a filtered= $+ $filtered $+ / $+ $read(out.txt,2)
+  fopen h3 ../escape.txt
+}
+alias defalias {
+  alias greet2 say hi $!1
+}
+alias addnotify {
+  notify Lyn
+  notify Kai
+}
+alias playit {
+  write -c play.txt line one
+  write play.txt line two
+  play #room play.txt 5000
+}
+menu nicklist {
+  Whois:whois $$1
+  Slap $1:me slaps $1 around
+  -
+  Modes
+  .Op:mode # +o $$1
+  $iif($1 == Nobody,Hidden):noop
+  $iif($1 == Bolo,Bolo only):say just for Bolo
+}
+menu channel,status {
+  Room $chan:{
+    say in $chan
+    say twice
+  }
+}
+on *:NOTIFY:echo -a online= $+ $nick
+on *:UNOTIFY:echo -a offline= $+ $nick
+on *:PING:echo -a pinged= $+ $1
+on *:USERMODE:echo -a umode= $+ $1-
+on *:SERVERMODE:#:echo -a smode= $+ $1-
+)MRC";
+
+static const MenuItem* findItem(const std::vector<MenuItem>& items, const std::string& label) {
+    for (const auto& item : items) {
+        if (item.label == label) return &item;
+        if (const MenuItem* inner = findItem(item.children, label)) return inner;
+    }
+    return nullptr;
+}
+
+static void mircExtras(const fs::path& folder) {
+    FakeHost host;
+    {
+        std::ofstream out(folder / "extras.mrc", std::ios::binary);
+        out << extrasScript;
+    }
+    Manager scripts(host, utf8(folder));
+    scripts.start();
+    for (const auto& line : scripts.log()) std::fprintf(stderr, "log: %s\n", line.c_str());
+
+    CHECK(scripts.alias("hashes"));
+    CHECK(host.echoed("md5=900150983cd24fb0d6963f7d28e17f72"));
+    CHECK(host.echoed("sha1=a9993e364706816aba3e25717850c26c9cd0d89d"));
+    CHECK(host.echoed("sha256=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+    CHECK(host.echoed("sha384=cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"));
+    CHECK(host.echoed("sha512=ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"));
+    CHECK(host.echoed("crc=352441C2"));
+    CHECK(host.echoed("hmac=f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"));
+
+    feed(scripts, ":irc.example 005 Tester MONITOR=100 PREFIX=(qaohv)~&@%+ CHANTYPES=# :are supported by this server\r\n");
+    feed(scripts, ":Tester MODE Tester :+iw\r\n");
+    CHECK(host.echoed("umode=+iw"));
+    CHECK(scripts.alias("strings"));
+    CHECK(host.echoed("qt=\"a b\" noqt=x"));
+    CHECK(host.echoed("bits=8/15/4/4/$true"));
+    CHECK(host.echoed("rx=bac"));
+    CHECK(host.echoed("rtok=a.b/a.b.z/a.b.B/1"));
+    CHECK(host.echoed("sub=abc<1><2><3>def"));
+    CHECK(host.echoed("bytes=1,234,567/2.00KB"));
+    CHECK(host.echoed("rgb=197121/16909060/1.2.3.4"));
+    CHECK(host.echoed("wt=2/1/$false"));
+    CHECK(host.echoed("server=(qaohv)~&@%+/~&@%+/100/#/+iw"));
+
+    CHECK(scripts.alias("files"));
+    CHECK(host.echoed("read1=first line"));
+    CHECK(host.echoed("read2=second line"));
+    CHECK(host.echoed("eof=$true"));
+    CHECK(host.echoed("again=second line"));
+    CHECK(host.echoed("bvar=hello!/6/3"));
+    CHECK(host.echoed("bread=hello/6"));
+    CHECK(host.echoed("moved=$true/$false"));
+    CHECK(host.echoed("dir=$true"));
+    CHECK(host.echoed("filtered=2/avocado"));
+    CHECK(host.echoed("data folder") && !fs::exists(folder / "escape.txt"));  // fopen stays in the data folder
+
+    CHECK(scripts.alias("defalias"));
+    CHECK(scripts.alias("greet2 Bolo"));
+    CHECK_EQ(host.last(), "#room hi Bolo");
+
+    // Popup menus.
+    const auto nicklist = scripts.menu("nicklist", {"Bolo"}, "#room");
+    CHECK(findItem(nicklist, "Whois") && findItem(nicklist, "Slap Bolo") && findItem(nicklist, "Bolo only"));
+    CHECK(!findItem(nicklist, "Hidden"));
+    const MenuItem* modes = findItem(nicklist, "Modes");
+    CHECK(modes && modes->id == 0 && modes->children.size() == 1 && modes->children[0].label == "Op");
+    CHECK(nicklist.size() > 2 && nicklist[2].separator);
+    if (const MenuItem* slap = findItem(nicklist, "Slap Bolo")) CHECK(scripts.runMenu(slap->id));
+    CHECK(host.saw("#room * slaps Bolo around"));
+    if (const MenuItem* op = findItem(nicklist, "Op")) CHECK(scripts.runMenu(op->id));
+    CHECK(!host.raws.empty() && host.raws.back() == "MODE #room +o Bolo");
+    CHECK(!findItem(scripts.menu("nicklist", {"Lynnea"}, "#room"), "Bolo only"));
+    const auto channel = scripts.menu("channel", {}, "#room");
+    const MenuItem* room = findItem(channel, "Room #room");
+    CHECK(room != nullptr);
+    if (room) CHECK(scripts.runMenu(room->id));
+    CHECK(host.saw("#room in #room") && host.saw("#room twice"));
+    CHECK(scripts.menu("query").empty());
+
+    // Notify, with MONITOR from the 005 line.
+    CHECK(scripts.alias("addnotify"));
+    feed(scripts, ":irc.example 376 Tester :End of /MOTD command.\r\n");
+    CHECK(std::find(host.raws.begin(), host.raws.end(), "MONITOR + Lyn,Kai") != host.raws.end());
+    feed(scripts, ":irc.example 730 Tester :Lyn!l@lyn.example\r\n");
+    CHECK(host.echoed("online=Lyn"));
+    feed(scripts, ":irc.example 731 Tester :Lyn\r\n");
+    CHECK(host.echoed("offline=Lyn"));
+    CHECK(fs::exists(folder / "data" / "notify.txt"));
+
+    feed(scripts, "PING :token123\r\n");
+    CHECK(host.echoed("pinged=token123"));
+    feed(scripts, ":irc.example MODE #room +nt\r\n");
+    CHECK(host.echoed("smode=+nt"));
+
+    CHECK(scripts.alias("playit"));
+    scripts.tick();
+    CHECK(host.saw("#room line one"));
+    CHECK(!host.saw("#room line two"));  // the next one waits five seconds
+
+    scripts.stop();
+    fs::remove(folder / "extras.mrc");
+}
+
 int main() {
     std::mt19937_64 random{std::random_device{}()};
     const fs::path folder = fs::temp_directory_path() / ("comic-scripts-" + std::to_string(random()));
@@ -360,6 +546,7 @@ int main() {
     mircFlow(folder);
     fs::remove(folder / "test.mrc");
     convertedMacros(folder);
+    mircExtras(folder);
 #ifdef _WIN32
     processFlow(folder, "Python", "python", 30);
 #else

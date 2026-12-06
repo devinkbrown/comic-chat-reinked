@@ -61,6 +61,14 @@ struct Event {
     std::vector<std::string> params;
 };
 
+// One entry of a script's popup menu ("menu nicklist { ... }").
+struct MenuItem {
+    std::string label;      // may hold & before the access key
+    int id = 0;             // pass to runMenu(); 0 for a submenu or separator
+    bool separator = false;
+    std::vector<MenuItem> children;  // a submenu's entries
+};
+
 struct ScriptInfo {
     std::string name;      // file name, such as "greet.mrc"
     std::string language;  // mIRC, Python, JavaScript, Java or Rust
@@ -112,6 +120,12 @@ public:
     bool alias(const std::string& line);
     // Call every 50-100 ms: timers, script output and process state.
     void tick();
+    // Scripts' popup menus: kind is "nicklist" (selection: the chosen nicks),
+    // "channel" (the open room), "query", "status" or "menubar". The ids are
+    // good until the next call.
+    std::vector<MenuItem> menu(const std::string& kind, const std::vector<std::string>& selection = {},
+                               const std::string& channel = {});
+    bool runMenu(int id);
     // /script [list|load|unload|reload|new|edit]: true when handled.
     bool command(const std::string& line);
 

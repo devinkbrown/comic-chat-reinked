@@ -2,6 +2,7 @@
 //
 
 #include "stdafx.h"
+#include "mfcscript.h"
 #include "uitheme.h"
 #include "saywnd.h"
 #include "chat.h"
@@ -173,6 +174,7 @@ void ShowMemberContext(int x, int y) {
 			menu.LoadMenu(IDR_IRC_MEMBER);
 	   #endif // CB32SUPPORT
 		GetChatDoc()->UpdateComicCharacterMenu (menu.GetSubMenu (0));
+		ScriptsAppendMenu(menu.GetSubMenu(0), "nicklist", mousedPui->GetName());
 		menu.GetSubMenu(0)->TrackPopupMenu(TPM_LEFTALIGN | TPM_LEFTBUTTON | TPM_RIGHTBUTTON,
 										   x, y, AfxGetMainWnd()/*(CWnd *)cui.m_pvChatView*/);
 	}

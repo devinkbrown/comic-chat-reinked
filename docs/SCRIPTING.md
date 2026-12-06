@@ -49,7 +49,8 @@ The interpreter follows mIRC's language:
   `KICK`, `TOPIC`, `INVITE`, `MODE`/`RAWMODE`, `OP`, `DEOP`, `VOICE`,
   `DEVOICE`, `HELP`, `DEHELP`, `BAN`, `UNBAN`, `SNOTICE`, `WALLOPS`,
   `CONNECT`, `DISCONNECT`, `INPUT`, `START`, `EXIT`, `LOAD`, `UNLOAD`,
-  `SIGNAL`, `ctcp` and `raw` handlers. User levels, `!` (not me), `@` (when
+  `SIGNAL`, `PING`, `PONG`, `ERROR`, `USERMODE`, `SERVERMODE`, `NOTIFY`,
+  `UNOTIFY`, `ctcp` and `raw` handlers. User levels, `!` (not me), `@` (when
   I'm an operator), `^` (before the client shows it) and `$` (regular
   expression matches, read with `$regml`) prefixes work as in mIRC.
 - **`#groups`** with `/enable` and `/disable`.
@@ -69,6 +70,27 @@ The interpreter follows mIRC's language:
   `$duration`, `$asctime`, `$rand`, `$chr`, `$asc`, `$upper`, `$lower`,
   `$strip`, `$encode`/`$decode` (base64), `$nick(#,N)`, `$comchan`, `$ial`
   and many more.
+- **Popup menus**: `menu nicklist`, `channel`, `status` and
+  `menubar` blocks, with `.` for submenus, `-` for separators, `$iif` labels
+  that hide an item when empty, and `Label:{ ... }` blocks. They appear when
+  you right-click a member or the conversation, and under Script Commands
+  (Tools in the Qt, GTK and Mac clients, View in the Windows client).
+- **Files**: `fopen`, `fwrite`, `fseek`, `fclose`, `$fread`, `$feof`,
+  `$fopen()`, binary variables (`bset`, `bread`, `bwrite`, `bcopy`,
+  `breplace`, `btrunc`, `$bvar`, `$bfind`), `copy`, `rename`, `mkdir`,
+  `rmdir`, `$isdir`, `$lof`, `$file()`, `/filter` and `/play`. Every path stays
+  inside the scripts' `data` folder.
+- **Hashes**: `$md5`, `$sha1`, `$sha256`, `$sha384`, `$sha512`, `$crc` and
+  `$hmac`, of text, a binary variable or a file.
+- **Server details**: `$isupport`, `$prefix`, `$chantypes`, `$chanmodes`,
+  `$modespl`, `$nickmode`, `$usermode`, `$msgtags` and `$msgstamp` (IRCv3
+  tags), and a **notify list** (`/notify`, `$notify`) that uses MONITOR when
+  the server has it and ISON otherwise.
+- **More identifiers**: `$and`, `$or`, `$xor`, `$not`, `$biton`, `$bitoff`,
+  `$isbit`, `$bytes`, `$rgb`, `$longip`, `$qt`, `$noqt`, `$replacex`,
+  `$regsubex`, `$utfencode`, `$utfdecode`, the trigonometry and logarithm
+  set, `$gmt`, `$timezone`, the case-sensitive token identifiers
+  (`$addtokcs`, `$remtokcs`...), and `/alias` to define aliases while running.
 
 ```mirc
 on *:TEXT:!hello*:#:{ msg # Hello $nick $+ ! }
@@ -77,7 +99,9 @@ alias slap { describe $active slaps $1 with a large trout }
 ```
 
 Scripts cannot run programs, open sockets or load DLLs: `/run`, `$dll`,
-`/sockopen` and the like do nothing.
+`/sockopen` and the like do nothing. Custom dialogs (`dialog` blocks,
+`$dialog`, `$did`), `$input`, DCC and `PARSELINE` are not supported either; a
+`dialog` block is skipped with a note in the Scripts dialog's log.
 
 ## Python, JavaScript, Java and Rust scripts
 

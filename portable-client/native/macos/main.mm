@@ -149,7 +149,7 @@ static void ApplyTheme(NSString* theme) {
 @property(nonatomic, weak) CCChatWindow* owner;
 @end
 
-@interface CCChatWindow : NSWindowController <NSWindowDelegate, NSToolbarDelegate, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate>
+@interface CCChatWindow : NSWindowController <NSWindowDelegate, NSToolbarDelegate, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate, NSMenuDelegate>
 - (void)showConnectSheet:(const SavedServer*)preset;
 - (void)connectTo:(const SavedServer&)server nick:(const std::string&)nick;
 - (void)drawWheelIn:(NSRect)bounds;
@@ -162,6 +162,7 @@ static void ApplyTheme(NSString* theme) {
 - (comic_flood::Guard*)floodGuard;
 - (void)saveFlood;
 - (comic_script::Manager*)scriptManager;
+- (void)fillScriptCommands:(NSMenu*)menu;
 @property(nonatomic, strong) id sheetController;  // the open Flood Protection or Scripts sheet
 @end
 
@@ -1099,6 +1100,8 @@ static NSString* const kToolItems[][3] = {
     _members.backgroundColor = NSColor.clearColor;
     _members.dataSource = self;
     _members.delegate = self;
+    _members.menu = [[NSMenu alloc] initWithTitle:@"Member"];
+    _members.menu.delegate = self;  // filled from the scripts' nicklist menu as it opens
     NSScrollView* memberScroll = [[NSScrollView alloc] init];
     memberScroll.documentView = _members;
     memberScroll.drawsBackground = NO;
@@ -1656,6 +1659,45 @@ static NSString* const kToolItems[][3] = {
 }
 - (comic_flood::Guard*)floodGuard { return &_flood; }
 - (comic_script::Manager*)scriptManager { return _scripts.get(); }
+
+// --- script menus (mIRC "menu" blocks)
+- (void)addScriptItems:(const std::vector<comic_script::MenuItem>&)items to:(NSMenu*)menu {
+    for (const auto& entry : items) {
+        if (entry.separator) { [menu addItem:NSMenuItem.separatorItem]; continue; }
+        NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:NS(entry.label) action:nil keyEquivalent:@""];
+        if (entry.id == 0) {
+            item.submenu = [[NSMenu alloc] initWithTitle:item.title];
+            [self addScriptItems:entry.children to:item.submenu];
+        } else {
+            item.action = @selector(scriptMenuAction:);
+            item.target = self;
+            item.tag = entry.id;
+        }
+        [menu addItem:item];
+    }
+}
+- (BOOL)fillMenu:(NSMenu*)menu kind:(const char*)kind selection:(const std::vector<std::string>&)selection {
+    if (!_scripts) return NO;
+    const auto items = _scripts->menu(kind, selection, _session ? _session->channel() : std::string());
+    if (items.empty()) return NO;
+    [self addScriptItems:items to:menu];
+    return YES;
+}
+- (void)fillScriptCommands:(NSMenu*)menu {
+    [menu removeAllItems];
+    if (![self fillMenu:menu kind:"menubar" selection:std::vector<std::string>()])
+        [menu addItem:[[NSMenuItem alloc] initWithTitle:@"(No script commands)" action:nil keyEquivalent:@""]];
+}
+- (void)menuNeedsUpdate:(NSMenu*)menu {
+    if (menu != _members.menu) return;
+    [menu removeAllItems];
+    const NSInteger row = _members.clickedRow;
+    if (row < 0 || size_t(row) >= _memberNames.size()) return;
+    [self fillMenu:menu kind:"nicklist" selection:std::vector<std::string>(1, _memberNames[size_t(row)])];
+}
+- (IBAction)scriptMenuAction:(id)sender {
+    if (_scripts) _scripts->runMenu(int([sender tag]));
+}
 - (void)presentSheetOf:(id)controller panel:(NSPanel*)panel {
     if (self.sheetController || self.window.attachedSheet) return;
     self.sheetController = controller;
@@ -1789,7 +1831,7 @@ static NSString* const kToolItems[][3] = {
 @end
 
 // ---------------------------------------------------------------- application
-@interface CCAppDelegate : NSObject <NSApplicationDelegate>
+@interface CCAppDelegate : NSObject <NSApplicationDelegate, NSMenuDelegate>
 @end
 
 static NSMenuItem* Chosen(id sender) {
@@ -1797,6 +1839,12 @@ static NSMenuItem* Chosen(id sender) {
 }
 
 @implementation CCAppDelegate
+- (void)menuNeedsUpdate:(NSMenu*)menu {
+    CCChatWindow* window = [self active];
+    if (window) { [window fillScriptCommands:menu]; return; }
+    [menu removeAllItems];
+    [menu addItem:[[NSMenuItem alloc] initWithTitle:@"(No script commands)" action:nil keyEquivalent:@""]];
+}
 - (CCChatWindow*)active {
     for (CCChatWindow* w in gWindows)
         if (w.window.isKeyWindow || w.window.isMainWindow) return w;
@@ -1885,9 +1933,12 @@ static NSMenuItem* Chosen(id sender) {
     top([self menu:@"Room" items:@[
         [self item:@"Join Room…" action:@selector(joinAction:) key:@"j"],
         [self item:@"Leave Room" action:@selector(leaveAction:) key:nil]]]);
+    NSMenuItem* commandsItem = [self item:@"Script Commands" action:nil key:nil];
+    commandsItem.submenu = [[NSMenu alloc] initWithTitle:@"Script Commands"];
+    commandsItem.submenu.delegate = self;  // the scripts' menubar menu, as it opens
     top([self menu:@"Tools" items:@[
         [self item:@"Flood Protection…" action:@selector(floodAction:) key:nil],
-        [self item:@"Scripts…" action:@selector(scriptsAction:) key:nil]]]);
+        [self item:@"Scripts…" action:@selector(scriptsAction:) key:nil], commandsItem]]);
     top([self menu:@"Favorites" items:@[
         [self item:@"Add to Favorites" action:@selector(favoriteAction:) key:@"d"],
         [self item:@"Open Favorites…" action:@selector(openFavoritesAction:) key:nil]]]);

@@ -342,13 +342,13 @@ public:
             const QString stamp=QLocale().toString(now.time(),QLocale::ShortFormat)
                               +"   "+QLocale().toString(now.date(),QLocale::ShortFormat);
             const QFontMetricsF footerMetrics(footer,&device);
-            const qreal span=2*std::max(footerMetrics.horizontalAdvance("Microsoft Chat"),footerMetrics.horizontalAdvance(stamp))
+            const qreal span=2*std::max(footerMetrics.horizontalAdvance("Comic Chat"),footerMetrics.horizontalAdvance(stamp))
                             +footerMetrics.horizontalAdvance(number)+160;
             if (span>band.width()) {
                 footer.setPixelSize(std::max(1,int(250*band.width()/span)));
                 printer.setFont(footer);
             }
-            printer.drawText(band,Qt::AlignLeft|Qt::AlignBottom,"Microsoft Chat");
+            printer.drawText(band,Qt::AlignLeft|Qt::AlignBottom,"Comic Chat");
             printer.drawText(band,Qt::AlignHCenter|Qt::AlignBottom,number);
             printer.drawText(band,Qt::AlignRight|Qt::AlignBottom,stamp);
             printer.restore();

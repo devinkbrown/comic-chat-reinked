@@ -28,3 +28,13 @@ comic_flood::Settings& FloodSettings();
 void FloodSettingsChanged();  // after /flood or the Automation page changed them
 void ShowFloodDialog(CWnd* parent);
 void ShowScriptsDialog(CWnd* parent);
+
+// Script popup menus (mIRC "menu" blocks). Their items take command ids
+// ID_SCRIPT_MENU_FIRST to _LAST (resource.h); View > Script Commands holds
+// ID_SCRIPT_MENU_HOLDER until it opens.
+// Adds the scripts' menu of this kind ("nicklist", "channel", "status",
+// "menubar") to the end of popup. nick is the selected member, or null.
+void ScriptsAppendMenu(CMenu* popup, const char* kind, const char* nick);
+// Before a popup opens: refills it when it is the Script Commands menu.
+void ScriptsInitMenuPopup(CMenu* popup);
+void ScriptsRunMenuCommand(UINT id);

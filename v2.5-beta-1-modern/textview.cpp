@@ -2,6 +2,7 @@
 //
 
 #include "stdafx.h"
+#include "mfcscript.h"
 #include "chat.h"
 #include "userinfo.h"
 #include "chatprot.h"
@@ -702,6 +703,7 @@ void CTextView::OnContextMenu(CWnd* pWnd, CPoint screenPoint)
 	}
 
 	int nPopup = LoadContextMenu (menu);
+	ScriptsAppendMenu(menu.GetSubMenu(nPopup), "channel", NULL);
 	menu.GetSubMenu(nPopup)->TrackPopupMenu(TPM_LEFTALIGN | TPM_LEFTBUTTON,
 										   screenPoint.x, screenPoint.y, AfxGetMainWnd());
 }

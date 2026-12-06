@@ -143,6 +143,7 @@ bool darkTheme() {
 }
 
 class ChatWindow;
+GMenu* g_scriptCommands = nullptr;  // Tools > Script Commands in the menu bar
 std::vector<ChatWindow*> g_windows;
 
 // ---------------------------------------------------------------- window
@@ -245,6 +246,7 @@ private:
         scripts = std::make_unique<comic_script::Manager>(
             scriptHost, folder && *folder ? std::string(folder) : std::string(g_get_user_data_dir()) + "/comic-chat/scripts");
         scripts->start();
+        refreshScriptCommands();
     }
     // Flood settings are one line in gtk.ini; before there was one, only on or off.
     void loadFlood() {
@@ -398,6 +400,12 @@ private:
         gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(memberList), 8);
         gtk_flow_box_set_homogeneous(GTK_FLOW_BOX(memberList), TRUE);
         gtk_widget_set_valign(memberList, GTK_ALIGN_START);
+        GtkGesture* secondary = gtk_gesture_click_new();
+        gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(secondary), GDK_BUTTON_SECONDARY);
+        g_signal_connect(secondary, "pressed", G_CALLBACK(+[](GtkGestureClick*, int, double x, double y, gpointer self) {
+            static_cast<ChatWindow*>(self)->memberMenu(x, y);
+        }), this);
+        gtk_widget_add_controller(memberList, GTK_EVENT_CONTROLLER(secondary));
         GtkWidget* memberScroll = gtk_scrolled_window_new();
         gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(memberScroll), memberList);
         gtk_widget_set_size_request(memberScroll, -1, 220);
@@ -483,6 +491,71 @@ private:
         refreshPreview();
     }
 
+    // --- script menus (mIRC "menu" blocks)
+    static std::string menuLabel(const std::string& text) {  // "_" would be a mnemonic
+        std::string out;
+        for (char c : text) { if (c == '_') out += '_'; out += c; }
+        return out;
+    }
+    static void fillMenu(GMenu* into, const std::vector<comic_script::MenuItem>& items) {
+        GMenu* part = g_menu_new();
+        auto flush = [&] {
+            if (g_menu_model_get_n_items(G_MENU_MODEL(part)) > 0) g_menu_append_section(into, nullptr, G_MENU_MODEL(part));
+            g_object_unref(part);
+            part = g_menu_new();
+        };
+        for (const auto& item : items) {
+            if (item.separator) { flush(); continue; }
+            if (item.id == 0) {
+                GMenu* sub = g_menu_new();
+                fillMenu(sub, item.children);
+                g_menu_append_submenu(part, menuLabel(item.label).c_str(), G_MENU_MODEL(sub));
+                g_object_unref(sub);
+                continue;
+            }
+            GMenuItem* entry = g_menu_item_new(menuLabel(item.label).c_str(), nullptr);
+            g_menu_item_set_action_and_target_value(entry, "win.script-menu", g_variant_new_int32(item.id));
+            g_menu_append_item(part, entry);
+            g_object_unref(entry);
+        }
+        flush();
+        g_object_unref(part);
+    }
+    std::vector<comic_script::MenuItem> scriptMenu(const char* kind, const std::vector<std::string>& selection = {}) {
+        if (!scripts) return {};
+        return scripts->menu(kind, selection, session ? session->channel() : std::string());
+    }
+    // Tools > Script Commands: refilled when the room or its members change.
+    void refreshScriptCommands() {
+        if (!g_scriptCommands) return;
+        g_menu_remove_all(g_scriptCommands);
+        const auto items = scriptMenu("menubar");
+        if (items.empty()) g_menu_append(g_scriptCommands, "(No script commands)", "win.no-script-commands");
+        else fillMenu(g_scriptCommands, items);
+    }
+    void memberMenu(double x, double y) {
+        GtkFlowBoxChild* child = gtk_flow_box_get_child_at_pos(GTK_FLOW_BOX(memberList), int(x), int(y));
+        if (!child) return;
+        GtkWidget* cell = gtk_flow_box_child_get_child(child);
+        const char* nick = cell ? gtk_widget_get_tooltip_text(cell) : nullptr;
+        if (!nick) return;
+        gtk_flow_box_select_child(GTK_FLOW_BOX(memberList), child);
+        const auto items = scriptMenu("nicklist", {nick});
+        if (items.empty()) return;
+        GMenu* model = g_menu_new();
+        fillMenu(model, items);
+        GtkWidget* popover = gtk_popover_menu_new_from_model(G_MENU_MODEL(model));
+        g_object_unref(model);
+        gtk_widget_set_parent(popover, memberList);
+        const GdkRectangle at = {int(x), int(y), 1, 1};
+        gtk_popover_set_pointing_to(GTK_POPOVER(popover), &at);
+        gtk_popover_set_has_arrow(GTK_POPOVER(popover), FALSE);
+        g_signal_connect(popover, "closed", G_CALLBACK(+[](GtkPopover* self, gpointer) {
+            g_idle_add(+[](gpointer widget) -> gboolean { gtk_widget_unparent(GTK_WIDGET(widget)); return G_SOURCE_REMOVE; }, self);
+        }), nullptr);
+        gtk_popover_popup(GTK_POPOVER(popover));
+    }
+
     // --- members and preview
     void refreshMembers() {
         while (GtkWidget* child = gtk_widget_get_first_child(memberList))
@@ -505,6 +578,7 @@ private:
             gtk_flow_box_append(GTK_FLOW_BOX(memberList), cell);
         }
         gtk_label_set_text(GTK_LABEL(membersLabel), members.empty() ? "" : (std::to_string(members.size()) + " member(s)").c_str());
+        refreshScriptCommands();
         refreshPreview();
     }
     void refreshPreview() {
@@ -835,6 +909,10 @@ void ChatWindow::addActions() {
         {"connect", +[](GSimpleAction*, GVariant*, gpointer self) { static_cast<ChatWindow*>(self)->showConnectDialog(); }, nullptr, nullptr, nullptr, {}},
         {"flood", +[](GSimpleAction*, GVariant*, gpointer self) { static_cast<ChatWindow*>(self)->showFloodDialog(); }, nullptr, nullptr, nullptr, {}},
         {"scripts", +[](GSimpleAction*, GVariant*, gpointer self) { static_cast<ChatWindow*>(self)->showScriptsDialog(); }, nullptr, nullptr, nullptr, {}},
+        {"script-menu", +[](GSimpleAction*, GVariant* id, gpointer self) {
+            auto* w = static_cast<ChatWindow*>(self);
+            if (w->scripts) w->scripts->runMenu(g_variant_get_int32(id));
+        }, "i", nullptr, nullptr, {}},
         {"disconnect", +[](GSimpleAction*, GVariant*, gpointer self) {
             auto* w = static_cast<ChatWindow*>(self);
             if (w->session) { w->session->quit(); w->lost("Disconnected"); }
@@ -1845,6 +1923,8 @@ GMenu* buildMenu() {
     submenu("_Room", room);
     GMenu* tools = g_menu_new();
     section(tools, {{"_Flood Protection…", "win.flood"}, {"_Scripts…", "win.scripts"}});
+    g_scriptCommands = g_menu_new();
+    g_menu_append_submenu(tools, "Script _Commands", G_MENU_MODEL(g_scriptCommands));
     submenu("_Tools", tools);
     GMenu* favorites = g_menu_new();
     section(favorites, {{"_Add to Favorites", "win.add-favorite"}, {"_Open Favorites…", "app.favorites"}});

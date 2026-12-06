@@ -78,6 +78,7 @@ public:  // control bar embedded members
 protected:
 	//{{AFX_MSG(CMainFrame)
 	afx_msg int OnCreate(LPCREATESTRUCT lpCreateStruct);
+	afx_msg void OnInitMenuPopup(CMenu* pPopupMenu, UINT nIndex, BOOL bSysMenu);
 	afx_msg void OnViewStatusBar();
     afx_msg void OnOnyxDeviceReview();
     afx_msg void OnOnyxProtectedRoom();

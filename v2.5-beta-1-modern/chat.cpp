@@ -110,6 +110,8 @@ BEGIN_MESSAGE_MAP(CChatApp, CWinApp)
 	ON_COMMAND(ID_VIEW_AUTOMATIONS, OnViewAutomations)
 	ON_COMMAND(ID_VIEW_FLOOD, OnViewFlood)
 	ON_COMMAND(ID_VIEW_SCRIPTS, OnViewScripts)
+	ON_COMMAND_RANGE(ID_SCRIPT_MENU_FIRST, ID_SCRIPT_MENU_LAST, OnScriptMenu)
+	ON_UPDATE_COMMAND_UI_RANGE(ID_SCRIPT_MENU_FIRST, ID_SCRIPT_MENU_LAST, OnUpdateScriptMenu)
 	ON_COMMAND(ID_VIEW_OPTIONS, OnViewOptions)
 	ON_UPDATE_COMMAND_UI(ID_VIEW_AUTOMATIONS, OnUpdateViewAutomations)
 	ON_UPDATE_COMMAND_UI(ID_VIEW_OPTIONS, OnUpdateViewOptions)
@@ -1738,6 +1740,16 @@ void CChatApp::OnViewScripts()
 	ShowScriptsDialog(AfxGetMainWnd());
 }
 
+void CChatApp::OnScriptMenu(UINT id)
+{
+	ScriptsRunMenuCommand(id);
+}
+
+void CChatApp::OnUpdateScriptMenu(CCmdUI* pCmdUI)
+{
+	pCmdUI->Enable(TRUE);
+}
+
 void CChatApp::OnViewAutomations() 
 {
 	CCSPropertySheet	psAutomations(IDS_AUTOMATIONS);
@@ -2639,7 +2651,7 @@ LPCSTR pszURL)
 	{
 		// May have to create the requestor.
 		if (m_pNetRequestor == NULL) {
-			m_pNetRequestor = new CInternetRequestor ("MS Chat");
+			m_pNetRequestor = new CInternetRequestor (WEBREQ_USERAGENT_MSCHAT);
 			m_pNetRequestor->SetMaxReasonableFileLimit (WEBREQ_MAXFILESIZE);
 		}
 

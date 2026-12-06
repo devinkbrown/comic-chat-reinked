@@ -277,8 +277,11 @@ void PaintPush(HWND hwnd, HDC dc, const RECT& rc)
                 h = bm.bmHeight;
             }
             const int x = (rc.left + rc.right - w) / 2, y = (rc.top + rc.bottom - h) / 2;
-            DrawState(dc, nullptr, nullptr, reinterpret_cast<LPARAM>(image), 0, x, y, w, h,
-                      (icon ? DST_ICON : DST_BITMAP) | (enabled ? 0 : DSS_DISABLED));
+            if (icon && !enabled)
+                DrawDisabledIcon(dc, static_cast<HICON>(image), x, y, w, h);
+            else
+                DrawState(dc, nullptr, nullptr, reinterpret_cast<LPARAM>(image), 0, x, y, w, h,
+                          (icon ? DST_ICON : DST_BITMAP) | (enabled ? 0 : DSS_DISABLED));
             return;
         }
     }

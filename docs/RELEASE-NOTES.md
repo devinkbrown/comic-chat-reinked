@@ -60,6 +60,10 @@ properties.
 - Modernized dialogs, a redesigned Connect dialog with saved servers, and one
   window per server, titled *Network - Room*.
 - Remastered toolbar glyphs, emotion wheel and app icons in every interface.
+- Disabled toolbar buttons are drawn faded and greyed instead of dithered, so
+  they no longer look blurry.
+- The Windows clients call themselves Comic Chat everywhere: the window
+  title, About box and messages no longer say Microsoft Chat.
 
 ### Networking and security
 
@@ -115,8 +119,16 @@ See the [scripting guide](SCRIPTING.md).
 - **mIRC scripts** (`.mrc`) run in every client with a built-in interpreter:
   aliases, remote events, `ctcp` and `raw` handlers, groups, `if`/`while`,
   global and local variables, timers, hash tables, ini and text files, user
-  levels, `/signal`, `$regex` and more than 150 identifiers. Scripts cannot
+  levels, `/signal`, `$regex` and more than 200 identifiers. Scripts cannot
   run programs, open sockets or load DLLs.
+- mIRC **popup menus** (`menu nicklist`, `channel`, `status`, `menubar`)
+  appear when you right-click a member or the conversation and under
+  **Script Commands**.
+- mIRC **file and binary commands** (`fopen`, `fwrite`, `bset`, `bread`,
+  `/filter`, `/play`...), **hashes** (`$md5`, `$sha256`, `$crc`, `$hmac`...),
+  the **notify list** over MONITOR or ISON, server details from `005`
+  (`$isupport`, `$prefix`, `$chanmodes`...), IRCv3 tags (`$msgtags`), and
+  `PING`, `USERMODE`, `SERVERMODE`, `NOTIFY` and `UNOTIFY` events.
 - **Python, JavaScript, Java and Rust** scripts run as their own processes,
   with a small library for each language that the client writes into the
   scripts folder. Java and Rust scripts are compiled when they change.

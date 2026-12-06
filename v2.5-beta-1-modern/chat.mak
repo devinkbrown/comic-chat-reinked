@@ -243,6 +243,7 @@ OBJS= $(VIEW_OBJ) $(NAV_OBJ) $(PAIR_OBJ) \
 	"$(INTDIR)\floodguard.obj" \
 	"$(INTDIR)\scripting.obj" \
 	"$(INTDIR)\msl.obj" \
+	"$(INTDIR)\hashing.obj" \
 	"$(INTDIR)\script_process.obj" \
 	"$(INTDIR)\script_api.obj" \
 	"$(INTDIR)\MainFrm.obj" \
@@ -390,8 +391,11 @@ icchat_i.c icchat.h : base\icchat.idl
 "$(INTDIR)\scripting.obj" : ..\portable-client\scripting.cpp ..\portable-client\scripting.h ..\portable-client\msl.h ..\portable-client\script_api.h ..\portable-client\script_process.h ..\portable-client\ircv3.h
 	$(CPP) $(SCRIPT_PROJ) ..\portable-client\scripting.cpp
 
-"$(INTDIR)\msl.obj" : ..\portable-client\msl.cpp ..\portable-client\msl.h ..\portable-client\scripting.h
+"$(INTDIR)\msl.obj" : ..\portable-client\msl.cpp ..\portable-client\msl.h ..\portable-client\scripting.h ..\portable-client\hashing.h
 	$(CPP) $(SCRIPT_PROJ) ..\portable-client\msl.cpp
+
+"$(INTDIR)\hashing.obj" : ..\portable-client\hashing.cpp ..\portable-client\hashing.h
+	$(CPP) $(SCRIPT_PROJ) ..\portable-client\hashing.cpp
 
 "$(INTDIR)\script_process.obj" : ..\portable-client\script_process.cpp ..\portable-client\script_process.h
 	$(CPP) $(SCRIPT_PROJ) ..\portable-client\script_process.cpp

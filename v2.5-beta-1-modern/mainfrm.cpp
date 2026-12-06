@@ -43,9 +43,17 @@ extern CChatApp theApp;
 
 IMPLEMENT_DYNAMIC(CMainFrame, CMDIFrameWnd)
 
+// View > Script Commands fills itself from the scripts as it opens.
+void CMainFrame::OnInitMenuPopup(CMenu* pPopupMenu, UINT nIndex, BOOL bSysMenu)
+{
+	if (!bSysMenu) ScriptsInitMenuPopup(pPopupMenu);
+	CMDIFrameWnd::OnInitMenuPopup(pPopupMenu, nIndex, bSysMenu);
+}
+
 BEGIN_MESSAGE_MAP(CMainFrame, CMDIFrameWnd)
 	//{{AFX_MSG_MAP(CMainFrame)
 	ON_WM_CREATE()
+	ON_WM_INITMENUPOPUP()
 	ON_COMMAND_EX(ID_VIEW_TOOLBAR, OnBarCheck)
 	ON_COMMAND(ID_VIEW_STATUS_BAR, OnViewStatusBar)
     ON_COMMAND(ID_ONYX_DEVICE_REVIEW, OnOnyxDeviceReview)

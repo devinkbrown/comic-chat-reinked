@@ -88,7 +88,7 @@ def run(package, document):
                 if title.value:
                     found.add(title.value)
                 menu=get_menu(hwnd)
-                if menu and {42837,42838}.issubset(command_ids(menu)) and "Microsoft Chat" in title.value:
+                if menu and {42837,42838}.issubset(command_ids(menu)) and "Comic Chat" in title.value:
                     window=hwnd
             return True
         for _ in range(160):

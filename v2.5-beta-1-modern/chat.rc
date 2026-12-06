@@ -259,6 +259,10 @@ BEGIN
         MENUITEM SEPARATOR
         MENUITEM "&Logon Notifications...",     ID_VIEW_LOGINNOTIFS
         MENUITEM "&Scripts...",                 ID_VIEW_SCRIPTS
+        POPUP "Script &Commands"
+        BEGIN
+            MENUITEM "(No script commands)",    ID_SCRIPT_MENU_HOLDER, GRAYED
+        END
         MENUITEM "&Flood Protection...",        ID_VIEW_FLOOD
         MENUITEM "A&utomation...\tCtrl+L",      ID_VIEW_AUTOMATIONS
         MENUITEM "&Options...\tCtrl+Q",         ID_VIEW_OPTIONS
@@ -432,6 +436,10 @@ BEGIN
         MENUITEM SEPARATOR
         MENUITEM "&Logon Notifications...",     ID_VIEW_LOGINNOTIFS
         MENUITEM "&Scripts...",                 ID_VIEW_SCRIPTS
+        POPUP "Script &Commands"
+        BEGIN
+            MENUITEM "(No script commands)",    ID_SCRIPT_MENU_HOLDER, GRAYED
+        END
         MENUITEM "&Flood Protection...",        ID_VIEW_FLOOD
         MENUITEM "A&utomation...\tCtrl+L",      ID_VIEW_AUTOMATIONS
         MENUITEM "&Options...\tCtrl+Q",         ID_VIEW_OPTIONS
@@ -815,9 +823,9 @@ CAPTION "Settings"
 FONT 9, "Segoe UI"
 BEGIN
     GROUPBOX        "Connection",IDC_GROUP0,7,7,236,45
-    LTEXT           "If you are speaking mostly to people who are not using Microsoft Chat, check the box below:",
+    LTEXT           "If you are speaking mostly to people who are not using Comic Chat, check the box below:",
                     IDC_STATIC,15,18,222,17
-    CONTROL         "Don't send &Microsoft Chat specific information",
+    CONTROL         "Don't send &Comic Chat specific information",
                     IDC_COMICSDATA,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,14,37,222,10
     GROUPBOX        "Content Advisor",IDC_ADVANCED_RATINGS_GROUPBOX,7,58,236,
                     54
@@ -1130,12 +1138,12 @@ BEGIN
     CONTROL         "&Show rich text formatting",IDC_SHOWCOMICRTF,"Button",
                     BS_AUTOCHECKBOX | WS_TABSTOP,16,57,206,9
     GROUPBOX        "&Page layout",IDC_GROUP1,7,76,238,59
-    LTEXT           "You may change how many panels Microsoft Chat uses horizontally to display the comic strip.  On some computers this may cause the window to scroll horizontally.",
+    LTEXT           "You may change how many panels Comic Chat uses horizontally to display the comic strip.  On some computers this may cause the window to scroll horizontally.",
                     IDC_STATIC,15,87,214,25
     COMBOBOX        IDC_PANELS,16,116,91,60,CBS_DROPDOWNLIST | CBS_SORT | 
                     WS_VSCROLL | WS_TABSTOP
     GROUPBOX        "Characters and backgrounds",IDC_GROUP2,7,140,238,62
-    LTEXT           "Choose what you want Microsoft Chat to do with characters and backgrounds not installed on your computer.",
+    LTEXT           "Choose what you want Comic Chat to do with characters and backgrounds not installed on your computer.",
                     IDC_STATIC,15,152,214,16
     CONTROL         "Automatically &download characters you don't have",
                     IDC_AUTODOWNLOAD_CHARS,"Button",BS_AUTOCHECKBOX | 
@@ -2216,7 +2224,7 @@ END
 
 STRINGTABLE PRELOAD DISCARDABLE 
 BEGIN
-    IDR_MAINFRAME           "Microsoft Chat\nRoom\nRoom\nMicrosoft Chat Room (*.ccr)\n.ccr\nComicChat.Room.2\nMicrosoft Chat Room\nCCHI\ncchi Files"
+    IDR_MAINFRAME           "Comic Chat\nRoom\nRoom\nComic Chat Room (*.ccr)\n.ccr\nComicChat.Room.2\nComic Chat Room\nCCHI\ncchi Files"
     IDS_NOTINROOM           "You are not in room: %1."
     IDS_ERR_TOOMANYCHANNELS "You cannot enter any more rooms without exiting a current room."
     IDS_BANMESG             "&People banned from %1.\n(Format: nickname!username@netaddress)"
@@ -2261,7 +2269,7 @@ END
 
 STRINGTABLE PRELOAD DISCARDABLE 
 BEGIN
-    AFX_IDS_APP_TITLE       "Microsoft Chat"
+    AFX_IDS_APP_TITLE       "Comic Chat"
     AFX_IDS_IDLEMESSAGE     " "
 END
 
@@ -2277,8 +2285,8 @@ END
 
 STRINGTABLE DISCARDABLE 
 BEGIN
-    ID_FILE_NEW             "Creates or connects to a Microsoft Chat room.\nNew"
-    ID_FILE_OPEN            "Opens a previously saved Microsoft Chat conversation.\nOpen"
+    ID_FILE_NEW             "Creates or connects to a Comic Chat room.\nNew"
+    ID_FILE_OPEN            "Opens a previously saved Comic Chat conversation.\nOpen"
     ID_FILE_CLOSE           "Closes the active document.\nClose"
     ID_FILE_SAVE            "Saves the current chat conversation.\nSave"
     ID_FILE_SAVE_AS         "Saves the current chat conversation with a new name.\nSave As"
@@ -2293,7 +2301,7 @@ END
 STRINGTABLE DISCARDABLE 
 BEGIN
     ID_APP_ABOUT            "Displays the program information and copyright.\nAbout"
-    ID_APP_EXIT             "Quits Microsoft Chat.\nExit"
+    ID_APP_EXIT             "Quits Comic Chat.\nExit"
 END
 
 STRINGTABLE DISCARDABLE 
@@ -2427,7 +2435,7 @@ END
 
 STRINGTABLE DISCARDABLE 
 BEGIN
-    ID_HELP_TOPICS          "Displays help for Microsoft Chat."
+    ID_HELP_TOPICS          "Displays help for Comic Chat."
     ID_VIEW_LIST            "Views the Members window as a list."
     ID_VIEW_ICON            "Views the Members window as icons."
     ID_VIEW_STATUSBAR       "Shows or hides the status bar.\nToggle StatusBar"
@@ -2452,7 +2460,7 @@ BEGIN
     IDS_RTF_FILTER          "Rich Text Format (*.rtf)|*.rtf|"
     ID_RTF_NO_COMICS        ".RTF files can be saved only in text mode."
     IDS_NETMEETING_URL      "prd=chat&sbp=&plcid=0x0409&pver=2.0&os=win&over=4&olcid=0x0409&clcid=0x0409&ar=netmtg&sba=&o1=&o2=&o3="
-    IDS_INSTALL_NETMEETING  "From Microsoft Chat you can send voice, video, and share applications over the network using Microsoft NetMeeting simply by selecting a user and clicking on the NetMeeting toolbar icon. Do you wish to learn how to install NetMeeting?"
+    IDS_INSTALL_NETMEETING  "From Comic Chat you can send voice, video, and share applications over the network using Microsoft NetMeeting simply by selecting a user and clicking on the NetMeeting toolbar icon. Do you wish to learn how to install NetMeeting?"
     IDS_ACCEPT_FILE_MESG    "%1 would like to send you file ""%2"" (%3).\n\nSome files can contain viruses or otherwise be harmful to your computer.\nIt is important to be certain that this file is from a trustworthy source.\n\nDo you accept this file?"
     IDS_FILESIZE_FORMAT     "%1 bytes"
     IDS_FILESIZE_UNKNOWN    "File size unknown"
@@ -2531,7 +2539,7 @@ BEGIN
     ID_ERR_DUPED_NICK       "Your requested nickname is already in use.  Chat nicknames must be unique.  Please choose another."
     ID_ERR_OPEN             "%1: Unable to open file."
     ID_ERR_SAVE             "%1: Unable to save file."
-    ID_ERR_NOT_CHATCONV     "Not a Microsoft Chat Conversation file."
+    ID_ERR_NOT_CHATCONV     "Not a Comic Chat Conversation file."
     ID_ERR_BAD_CONV_FIELD   "%1: Unknown conversation file field."
     ID_ERR_WHERE_SERVER     "Cannot find a server named %1."
     ID_DEFAULT_PROFILE      "This person is too lazy to create a profile entry."
@@ -2542,7 +2550,7 @@ BEGIN
     ID_CONNECTED            "Now chatting in room %1 on %2."
     ID_USER_SINGULAR        "%1 member"
     ID_USER_PLURAL          "%1 members"
-    ID_MESSAGE_BOX_TITLE    "Microsoft Chat"
+    ID_MESSAGE_BOX_TITLE    "Comic Chat"
     IDS_SHORTCUT            "A shortcut to this chat room will be placed on your Desktop."
 END
 
@@ -2578,7 +2586,7 @@ BEGIN
     ID_RL_DESCR_WIDTH       "500"
     IDS_SENDENABLED         "You must enter some text before sending a message."
     IDS_WHISPERENABLED      "Please select someone other than yourself and type some text before you press the whisper button."
-    IDS_OPTIONS             "Microsoft Chat Options"
+    IDS_OPTIONS             "Comic Chat Options"
     ID_SAY_PREFIX           "%1:   "
 END
 
@@ -2599,12 +2607,12 @@ BEGIN
     IDS_KICKREASON          "Why are you kicking %1?"
     IDS_ILLEGAL_TO_SEND     "To enter text or graphics, you must either be connected to a chat room or be working offline."
     IDS_DFLT_COMICSPNTSIZE  "12"
-    IDS_AUTOMATIONS         "Microsoft Chat Automations"
+    IDS_AUTOMATIONS         "Comic Chat Automations"
 END
 
 STRINGTABLE DISCARDABLE 
 BEGIN
-    ID_VIEW_OPTIONS         "Changes the options for Microsoft Chat. \nOptions"
+    ID_VIEW_OPTIONS         "Changes the options for Comic Chat. \nOptions"
     ID_VIEW_AUTOMATIONS     "Brings up the automation dialog. \nAutomation"
     ID_ADMINISTRATOR_KICK   "Removes member from chat room.\nKick"
     ID_ADMINISTRATOR_MAKEOPERATOR 
@@ -2695,22 +2703,22 @@ BEGIN
 
 Free software under the MIT license."
     IDS_SPECTATEONLY        "You are a spectator in this room, and not allowed to communicate."
-    IDS_DEFAULT_CHANNEL     "#Microsoft_Chat"
+    IDS_DEFAULT_CHANNEL     "#Comic_Chat"
     IDS_DEFAULT_REALNAME    "Your Full Name"
     IDS_DEFAULT_SERVER      "eshmaki.me"
     IDS_CHANPROP_ADMIN      "You are a host, and can change these room properties."
     IDS_CHANPROP_NOTADMIN   "You are not a host in this room, and you cannot change any properties."
     IDS_CHANPROP_TOPICONLY  "You are not a host in this room, and can only change the topic."
     IDS_MUSTBE_CONNECTED    "You must be connected to a server to perform this command."
-    IDS_NOSLASH_COMMANDS    "Microsoft Chat does not support this ""/"" command yet."
+    IDS_NOSLASH_COMMANDS    "Comic Chat does not support this ""/"" command yet."
     IDS_REPORT_IDENT        "The identity of %1 is:\nuser: %2\nsource: %3"
     IDS_UNAVAILABLE_IDENT   "The identity of %1 is unavailable."
 END
 
 STRINGTABLE DISCARDABLE 
 BEGIN
-    IDS_CCC_FILTER          "Microsoft Chat Conversation (*.ccc)|*.ccc||"
-    IDS_CCR_FILTER          "Microsoft Chat Room (*.ccr)|*.ccr||"
+    IDS_CCC_FILTER          "Comic Chat Conversation (*.ccc)|*.ccc||"
+    IDS_CCR_FILTER          "Comic Chat Room (*.ccr)|*.ccr||"
     IDS_COMICS_BOLD_DFLT    "700"
     IDS_REPORT_IDENT2       "%1's identity:  %2@%3"
     IDS_ROOM_EXISTS         "A room by this name already exists.  Enter this room?"
@@ -3111,7 +3119,7 @@ BEGIN
     IDS_SAMPLES_RULESET     "0|Samples"
     IDS_GENERAL_RULESET     "1|General"
     IDS_SAMPLES_RULE1       "1|3|15|*!~socks@whitehouse.gov|$5"
-    IDS_SAMPLES_RULE2       "1|0|11|*@TheChatTeam.com|Microsoft Chat Servers|$0"
+    IDS_SAMPLES_RULE2       "1|0|11|*@TheChatTeam.com|Comic Chat Servers|$0"
     IDS_SAMPLES_RULE3       "0|2|25|$3|$0|$3|Thank you for the invitation #EventNickname# but I'm busy in #MyActivatedRoom# already..."
 END
 
@@ -3130,17 +3138,17 @@ BEGIN
     IDS_NMCALL_REFUSED      "%1 has refused your NetMeeting call."
     IDS_NMCALL_NOHAVE       "%1 does not have NetMeeting."
     ID_SEND_FILE            "Sends file to another user.\nSend File"
-    ID_HELP_FREESTUFF       "Opens the Microsoft Chat free stuff page.\nFree Stuff"
-    ID_HELP_PRODUCTNEWS     "Opens the Microsoft Chat product news page.\nProduct News"
-    ID_HELP_FAQ             "Opens the Microsoft Chat FAQ page.\nFrequently Asked Questions"
-    ID_HELP_ONLINESUPPORT   "Opens the Microsoft Chat online support page.\nOnline Support"
+    ID_HELP_FREESTUFF       "Opens the Comic Chat free stuff page.\nFree Stuff"
+    ID_HELP_PRODUCTNEWS     "Opens the Comic Chat product news page.\nProduct News"
+    ID_HELP_FAQ             "Opens the Comic Chat FAQ page.\nFrequently Asked Questions"
+    ID_HELP_ONLINESUPPORT   "Opens the Comic Chat online support page.\nOnline Support"
     ID_HELP_BESTOFWEB       "Opens the Best of the Web page.\nBest of the Web"
     ID_HELP_MICROSOFTONTHEWEB_SEARCHTHEWEB 
                             "Opens the search page.\nSearch the Web"
     ID_HELP_SEARCHTHEWEB    "Opens the search page.\nSearch the Web"
     ID_HELP_MSHOMEPAGE      "Opens the Microsoft home page.\nMicrosoft Home Page"
-    IDS_NM_BAD_RATINGS      "The current Content Advisor settings prevent you from starting NetMeeting from Microsoft Chat."
-    ID_HELP_RELEASENOTES    "Opens up the Microsoft Chat Release Notes.\nRelease Notes"
+    IDS_NM_BAD_RATINGS      "The current Content Advisor settings prevent you from starting NetMeeting from Comic Chat."
+    ID_HELP_RELEASENOTES    "Opens up the Comic Chat Release Notes.\nRelease Notes"
     IDS_SAMPLE_ACTION       "performs an action"
 END
 
@@ -3180,7 +3188,7 @@ END
 
 STRINGTABLE DISCARDABLE 
 BEGIN
-    IDR_NM_MAIN             "Microsoft Chat\nRoom\nRoom\nMicrosoft Chat Room (*.ccr)\n.ccr\nComicChat.Room.2\nMicrosoft Chat Room\nCCHI\ncchi Files"
+    IDR_NM_MAIN             "Comic Chat\nRoom\nRoom\nComic Chat Room (*.ccr)\n.ccr\nComicChat.Room.2\nComic Chat Room\nCCHI\ncchi Files"
     IDS_COMICSTABWELCOME    "Two additional tabs allow you to choose your comics mode character and background."
     IDS_IRCWELCOME          "IRC Chat allows you to visit many Internet Chat Rooms, populated\nby people who are not in your current NetMeeting conference.\n\nDo you want to start an IRC Chat window?"
     IDS_NEEDART             "Comics mode adds spice to traditional text chat, by illustrating the conversation.\nHowever, in order to switch to comics mode, you must first download comic art\nto your machine.\n\nDo you wish to do this now?"
@@ -3197,7 +3205,7 @@ BEGIN
     IDS_NO_CHAR_INFO        "%1 is using a comic character you don't have. Click %2 to download it."
     IDS_NO_CHAR_HOTLINK     "here"
     IDS_TRANSFER_AVATAR_ERROR "Could not download the character %s."
-    IDS_PREDEFGROUP_MS      "Microsoft Chat Servers"
+    IDS_PREDEFGROUP_MS      "Comic Chat Servers"
     IDS_PREDEFGROUP_MSN     "MSN Chat"
     IDS_UNASSOCIATED_GROUP  "<None>"
     IDS_DELETEGROUP_WARNING "The network '%1' contains one or more servers. Removing it will remove all the servers in the network. Are you sure you want to remove this network?"

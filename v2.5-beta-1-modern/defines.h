@@ -216,7 +216,7 @@
 
 
 // User agent name for the net requestor
-#define WEBREQ_USERAGENT_MSCHAT	"MS Chat"
+#define WEBREQ_USERAGENT_MSCHAT	"Comic Chat"
 #define STATUS_WINDOW_NAME		": Status"							 
 
 #endif __DEFINES_H__

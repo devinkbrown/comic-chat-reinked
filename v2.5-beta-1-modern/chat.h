@@ -189,6 +189,8 @@ public:
 	afx_msg void OnViewAutomations();
 	afx_msg void OnViewFlood();
 	afx_msg void OnViewScripts();
+	afx_msg void OnScriptMenu(UINT id);
+	afx_msg void OnUpdateScriptMenu(CCmdUI* pCmdUI);
 	afx_msg void OnViewOptions();
 	afx_msg void OnUpdateViewAutomations(CCmdUI* pCmdUI);
 	afx_msg void OnUpdateViewOptions(CCmdUI* pCmdUI);

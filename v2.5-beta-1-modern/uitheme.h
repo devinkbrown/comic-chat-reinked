@@ -117,6 +117,10 @@ HBRUSH SysBrush(int index);
 
 // Blend b into a by percent (0 keeps a, 100 gives b).
 COLORREF Mix(COLORREF a, COLORREF b, int percent);
+// A disabled picture: grey and partly transparent, with smooth edges. (The
+// old ILD_BLEND50 dither and DSS_DISABLED emboss made round icons look fuzzy.)
+void DrawDisabledImage(HDC dc, HIMAGELIST list, int index, int x, int y);
+void DrawDisabledIcon(HDC dc, HICON icon, int x, int y, int width, int height);
 bool IsDark(COLORREF color);
 // A colour picked for the previous palette, made to read the same in this
 // one: its own colours map exactly, others swap light for dark if needed.

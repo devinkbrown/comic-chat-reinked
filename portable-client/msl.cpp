@@ -5,6 +5,8 @@
 // read as script unless a script asks for it with $eval or a timer.
 #include "msl.h"
 
+#include "hashing.h"
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -14,6 +16,9 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <iomanip>
+#include <iterator>
 #include <map>
 #include <random>
 #include <regex>
@@ -560,8 +565,24 @@ struct Handler {
     mutable std::shared_ptr<const Compiled> compiled;
 };
 
+// One line of a "menu nicklist { ... }" block: ".Label:command", "-" or a
+// submenu's "Label".
+struct MenuLine {
+    int depth = 0;
+    bool separator = false;
+    std::string label;
+    std::string command;  // empty for a submenu
+    int line = 0;
+};
+
+struct MenuDef {
+    std::vector<std::string> kinds;  // status, channel, query, nicklist, menubar
+    std::vector<MenuLine> lines;
+};
+
 struct Script {
     std::string name;
+    std::vector<MenuDef> menus;
     std::vector<Alias> aliases;
     std::vector<Handler> handlers;
     std::vector<std::pair<std::string, bool>> groups;
@@ -714,7 +735,8 @@ Body parseBody(const std::string& text, int firstLine) {
 int fieldsAfter(const std::string& event) {
     static const std::set<std::string> two = {"TEXT", "ACTION", "NOTICE"};
     static const std::set<std::string> none = {"QUIT", "NICK", "CONNECT", "DISCONNECT", "START", "EXIT", "LOAD",
-                                               "UNLOAD", "LOGON", "CONNECTFAIL", "ACTIVE", "APPACTIVE", "BACK"};
+                                               "UNLOAD", "LOGON", "CONNECTFAIL", "ACTIVE", "APPACTIVE", "BACK",
+                                               "PING", "PONG", "USERMODE", "NOTIFY", "UNOTIFY"};
     if (two.count(event)) return 2;
     if (none.count(event)) return 0;
     return 1;
@@ -869,7 +891,7 @@ std::vector<std::string> parseScript(const std::string& name, const std::string&
                 if (ok && count == 2) ok = field(handler.match) && field(handler.target);
                 else if (ok && count == 1) {
                     static const std::set<std::string> matchEvents = {"SNOTICE", "CTCPREPLY", "SIGNAL", "WALLOPS", "ERROR",
-                                                                      "NOTIFY", "UNOTIFY", "HOTLINK"};
+                                                                      "HOTLINK"};
                     ok = field(matchEvents.count(handler.event) ? handler.match : handler.target);
                 }
             } else if (keyword == "ctcp") {
@@ -888,10 +910,69 @@ std::vector<std::string> parseScript(const std::string& name, const std::string&
             script.handlers.push_back(std::move(handler));
             continue;
         }
-        if (keyword == "menu" || keyword == "dialog") {
+        if (keyword == "menu") {
+            MenuDef def;
+            for (const auto& kind : splitChar(firstWord(afterFirstWord(line)), ','))
+                if (!trim(kind).empty()) def.kinds.push_back(lowerOf(trim(kind)));
+            std::string open = trim(afterFirstWord(afterFirstWord(line)));
+            if (open.empty() && index + 1 < lines.size() && trim(lines[index + 1]) == "{") { ++index; open = "{"; }
+            if (open != "{") { problems.push_back("line " + std::to_string(lineNumber) + ": a menu needs { on its line"); continue; }
+            // The menu's lines, to its closing brace. A line ending in { opens a
+            // command block, and a line starting with } closes one.
+            std::vector<std::pair<std::string, int>> body;
+            int depth = 1;
+            while (++index < lines.size()) {
+                const std::string t = trim(lines[index]);
+                if (t.empty()) continue;
+                if (t[0] == '}' && --depth == 0) break;
+                body.emplace_back(t, int(index) + 1);
+                if (t.back() == '{') ++depth;
+            }
+            if (depth != 0) problems.push_back("line " + std::to_string(lineNumber) + ": the menu has no closing }");
+            for (size_t k = 0; k < body.size(); ++k) {
+                std::string t = body[k].first;
+                MenuLine item;
+                item.line = body[k].second;
+                while (item.depth < int(t.size()) && t[size_t(item.depth)] == '.') ++item.depth;
+                t = trim(t.substr(size_t(item.depth)));
+                if (t == "-") { item.separator = true; def.lines.push_back(item); continue; }
+                // The label ends at the first colon outside parentheses.
+                size_t colon = std::string::npos;
+                int paren = 0;
+                for (size_t c = 0; c < t.size(); ++c) {
+                    if (t[c] == '(') ++paren;
+                    else if (t[c] == ')') --paren;
+                    else if (t[c] == ':' && paren == 0) { colon = c; break; }
+                }
+                if (colon == std::string::npos) { item.label = t; def.lines.push_back(item); continue; }
+                item.label = trim(t.substr(0, colon));
+                std::string command = trim(t.substr(colon + 1));
+                if (!command.empty() && command.back() == '{') {  // "Label:{" then lines, then "}"
+                    command.pop_back();
+                    std::string block = trim(command);
+                    int nest = 1;
+                    while (++k < body.size()) {
+                        const std::string& inner = body[k].first;
+                        const bool closes = inner[0] == '}', opens = inner.back() == '{';
+                        if (closes && !opens && --nest == 0) break;  // "} else {" stays inside
+                        if (opens && !closes) ++nest;
+                        block += "\n" + inner;
+                    }
+                    command = block;
+                } else if (command.size() >= 2 && command.front() == '{' && command.back() == '}') {
+                    command = trim(command.substr(1, command.size() - 2));
+                }
+                item.command = command.empty() ? std::string("noop") : command;
+                def.lines.push_back(item);
+            }
+            script.menus.push_back(std::move(def));
+            continue;
+        }
+        if (keyword == "dialog") {
             int first = lineNumber;
             collect(index, afterFirstWord(afterFirstWord(line)), first);
-            continue;  // menus and dialogs belong to mIRC's own windows
+            problems.push_back("line " + std::to_string(lineNumber) + ": dialog tables are not supported; use menus or echo");
+            continue;
         }
         if (line == "}") continue;
         problems.push_back("line " + std::to_string(lineNumber) + ": not understood: " + line.substr(0, 60));
@@ -1417,6 +1498,7 @@ struct MircEngine::Impl {
     }
 
     bool builtin(const std::string& name, Call& c, std::string& out);
+    bool moreBuiltin(const std::string& name, Call& c, std::string& out);
 
     // ------------------------------------------------------------ commands
     std::string callAlias(const Alias& alias, const std::vector<std::string>& args, Frame& caller, bool isid, const std::string& prop) {
@@ -2044,11 +2126,25 @@ struct MircEngine::Impl {
             }
             return true;
         }
+        if (storageCommand(cmd, args)) return true;
+        if (cmd == "notify") { notifyCommand(args); return true; }
+        if (cmd == "play") { playCommand(args, f); return true; }
+        if (cmd == "filter") { filterCommand(args); return true; }
+        if (cmd == "alias") { aliasCommand(args); return true; }
+        if (cmd == "ialclear") { ial.clear(); return true; }
+        if (cmd == "ialfill") {
+            if (list.empty()) throw ScriptError("/ialfill: #room");
+            host.raw("WHO " + list.back());
+            return true;
+        }
+        if (cmd == "server") {
+            if (!host.command("/server " + args)) throw ScriptError("/server: this client cannot change servers from a script");
+            return true;
+        }
         static const std::set<std::string> unavailable = {
             "run", "dll", "dde", "sockopen", "sockwrite", "sockread", "sockclose", "socklisten", "sockaccept", "sockudp",
-            "sockrename", "sockmark", "sockpause", "dialog", "did", "didtok", "comopen", "comclose", "comreg", "fopen",
-            "fwrite", "fclose", "fseek", "fflush", "bread", "bwrite", "bset", "bunset", "bcopy", "breplace", "btrunc",
-            "copy", "rename", "mkdir", "rmdir", "exit", "server", "dcc", "drawtext", "drawrect", "drawline",
+            "sockrename", "sockmark", "sockpause", "dialog", "did", "didtok", "comopen", "comclose", "comreg",
+            "exit", "dcc", "drawtext", "drawrect", "drawline",
             "drawpic", "drawfill", "drawdot", "drawcopy", "drawsave", "drawscroll", "drawreplace", "drawrot"};
         if (unavailable.count(cmd)) throw ScriptError("/" + name + " is not available in Comic Chat scripts");
         return false;
@@ -2149,7 +2245,7 @@ struct MircEngine::Impl {
         if (h.notMe && sameText(ev.nick, me)) return false;
         if (h.meOp && (ev.channel.empty() || !memberHas(ev.channel, me, "@&~%"))) return false;
         if (!levelMatches(h.level, ev)) return false;
-        static const std::set<std::string> targeted = {"TEXT", "ACTION", "NOTICE", "CTCP", "JOIN", "PART", "KICK", "TOPIC",
+        static const std::set<std::string> targeted = {"TEXT", "ACTION", "NOTICE", "CTCP", "JOIN", "PART", "KICK", "TOPIC", "SERVERMODE",
                                                        "INVITE", "INPUT", "OP", "DEOP", "VOICE", "DEVOICE", "HELP",
                                                        "DEHELP", "BAN", "UNBAN", "RAWMODE", "MODE"};
         if (targeted.count(ev.type) && !targetMatches(h.target, ev)) return false;
@@ -2163,6 +2259,7 @@ struct MircEngine::Impl {
     // script only the first match of each kind runs, as in mIRC.
     bool fire(const Event& ev, bool resetSteps = true) {
         if (resetSteps) steps = 0;
+        trackServer(ev);
         if (!ev.nick.empty() && !ev.user.empty() && !ev.host.empty()) {
             if (ial.size() > 20000) ial.clear();
             ial[ev.nick] = ev.user + "@" + ev.host;
@@ -2229,8 +2326,589 @@ struct MircEngine::Impl {
         halting = false;
     }
 
+    // ------------------------------------------------------ server state
+    // What the server's 005 lines said ($isupport, $chantypes, $prefix...).
+    std::map<std::string, std::string, CiLess> isupport;
+    std::string usermode;  // without the +, such as "iwx"
+
+    void trackServer(const Event& ev) {
+        if (ev.type != "RAW") return;
+        const auto& p = ev.params;
+        const std::string me = host.me();
+        if (ev.other == "001") {
+            isupport.clear();
+            usermode.clear();
+            online.clear();
+            monitoring = false;
+            notifySent = false;
+        } else if (ev.other == "005" && p.size() > 2) {
+            for (size_t k = 1; k + 1 < p.size(); ++k) {
+                const std::string& token = p[k];
+                if (token.empty()) continue;
+                if (token[0] == '-') { isupport.erase(token.substr(1)); continue; }
+                const size_t eq = token.find('=');
+                isupport[upperOf(token.substr(0, eq))] = eq == std::string::npos ? std::string() : token.substr(eq + 1);
+            }
+        } else if (ev.other == "221" && p.size() > 1) {
+            usermode = p[1];
+            usermode.erase(std::remove(usermode.begin(), usermode.end(), '+'), usermode.end());
+        } else if (ev.other == "MODE" && p.size() > 1 && sameText(p[0], me)) {
+            char sign = '+';
+            for (char m : p[1]) {
+                if (m == '+' || m == '-') { sign = m; continue; }
+                const size_t at = usermode.find(m);
+                if (sign == '+' && at == std::string::npos) usermode += m;
+                if (sign == '-' && at != std::string::npos) usermode.erase(at, 1);
+            }
+        } else if (ev.other == "376" || ev.other == "422") {
+            startNotify();
+        } else if (ev.other == "303" && p.size() > 1) {
+            std::set<std::string, CiLess> now;
+            for (const auto& nick : words(p[1])) now.insert(nick);
+            for (const auto& nick : notifyList()) {
+                const bool was = online.count(nick) != 0, is = now.count(nick) != 0;
+                if (is && !was) notifyChanged(nick, {}, {}, true);
+                if (!is && was) notifyChanged(nick, {}, {}, false);
+            }
+        } else if ((ev.other == "730" || ev.other == "731") && p.size() > 1) {
+            for (const auto& target : splitChar(p[1], ',')) {
+                const size_t bang = target.find('!'), at = target.find('@');
+                const std::string nick = target.substr(0, bang == std::string::npos ? at : bang);
+                std::string user, hostName;
+                if (bang != std::string::npos && at != std::string::npos && at > bang) {
+                    user = target.substr(bang + 1, at - bang - 1);
+                    hostName = target.substr(at + 1);
+                }
+                const bool is = ev.other == "730";
+                if (is != (online.count(nick) != 0)) notifyChanged(nick, user, hostName, is);
+            }
+        }
+    }
+
+    // --------------------------------------------------------- notify list
+    std::vector<std::string> notifyNicks;
+    bool notifyLoaded = false;
+    std::set<std::string, CiLess> online;
+    bool monitoring = false;
+    bool notifySent = false;
+    long long nextIson = 0;
+
+    std::vector<std::string>& notifyList() {
+        if (!notifyLoaded) {
+            notifyLoaded = true;
+            std::error_code missing;
+            const fs::path file = data / "notify.txt";
+            if (fs::exists(file, missing))
+                for (const auto& line : readLines(file))
+                    if (!trim(line).empty()) notifyNicks.push_back(trim(line));
+        }
+        return notifyNicks;
+    }
+
+    void saveNotify() { writeLines(dataPath("notify.txt"), notifyList()); }
+
+    void notifyChanged(const std::string& nick, const std::string& user, const std::string& hostName, bool isOnline) {
+        if (isOnline) online.insert(nick);
+        else online.erase(nick);
+        Event e;
+        e.type = isOnline ? "NOTIFY" : "UNOTIFY";
+        e.nick = nick;
+        e.user = user;
+        e.host = hostName;
+        fire(e, false);
+    }
+
+    // MONITOR where the server has it (UnrealIRCd, Solanum, InspIRCd), ISON every 30 seconds otherwise.
+    void startNotify() {
+        notifySent = true;
+        const auto& list = notifyList();
+        if (list.empty() || !host.connected()) return;
+        monitoring = isupport.count("MONITOR") != 0;
+        if (monitoring) {
+            std::string batch;
+            for (const auto& nick : list) {
+                if (!batch.empty() && batch.size() + nick.size() > 400) { host.raw("MONITOR + " + batch); batch.clear(); }
+                batch += (batch.empty() ? "" : ",") + nick;
+            }
+            if (!batch.empty()) host.raw("MONITOR + " + batch);
+        } else {
+            nextIson = 0;
+        }
+    }
+
+    void pollNotify(long long now) {
+        if (monitoring || !notifySent || !host.connected() || now < nextIson) return;
+        nextIson = now + 30000;
+        const auto& list = notifyList();
+        if (list.empty()) return;
+        std::string batch;
+        for (const auto& nick : list) {
+            if (!batch.empty() && batch.size() + nick.size() > 400) { host.raw("ISON " + batch); batch.clear(); }
+            batch += (batch.empty() ? "" : " ") + nick;
+        }
+        if (!batch.empty()) host.raw("ISON " + batch);
+    }
+
+    void notifyCommand(const std::string& args) {
+        auto list = words(args);
+        bool remove = false;
+        size_t at = 0;
+        while (at < list.size() && list[at].size() > 1 && list[at][0] == '-') {
+            if (list[at].find('r') != std::string::npos) remove = true;
+            ++at;
+        }
+        auto& nicks = notifyList();
+        if (at >= list.size()) {
+            if (nicks.empty()) { host.echo("* Your notify list is empty"); return; }
+            for (const auto& nick : nicks) host.echo(std::string("* ") + nick + (online.count(nick) ? " is online" : " is offline"));
+            return;
+        }
+        const std::string nick = list[at];
+        auto found = std::find_if(nicks.begin(), nicks.end(), [&](const std::string& n) { return sameText(n, nick); });
+        if (remove) {
+            if (found == nicks.end()) return;
+            nicks.erase(found);
+            online.erase(nick);
+            if (monitoring && host.connected()) host.raw("MONITOR - " + nick);
+        } else {
+            if (found != nicks.end()) return;
+            nicks.push_back(nick);
+            if (monitoring && host.connected()) host.raw("MONITOR + " + nick);
+            else nextIson = 0;
+        }
+        saveNotify();
+    }
+
+    // ------------------------------------------------------- file handles
+    struct Handle {
+        std::fstream stream;
+        std::string file;
+        bool eof = false;
+        bool error = false;
+    };
+    std::map<std::string, std::unique_ptr<Handle>, CiLess> handles;
+    std::map<std::string, std::string, CiLess> bvars;  // &name -> bytes
+
+    Handle& handle(const std::string& name) {
+        auto found = handles.find(name);
+        if (found == handles.end()) throw ScriptError("no file is open as " + name);
+        return *found->second;
+    }
+
+    std::string& bvar(const std::string& name) {
+        if (name.empty() || name[0] != '&') throw ScriptError(name + " is not a binary variable (&name)");
+        return bvars[name];
+    }
+
+    static std::string readAll(const fs::path& file) {
+        std::ifstream in(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+
+    static void writeAll(const fs::path& file, const std::string& bytes) {
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out.write(bytes.data(), std::streamsize(bytes.size()));
+        if (!out) throw ScriptError("could not write " + file.filename().string());
+    }
+
+    // /fopen /fwrite /fclose /fseek /fflush, /bset /bunset /bwrite /bread
+    // /bcopy /breplace /btrunc, /copy /rename /mkdir /rmdir: all in the data folder.
+    bool storageCommand(const std::string& cmd, const std::string& args) {
+        auto list = tokens(args);
+        size_t at = 0;
+        std::string flags;
+        auto options = [&] {
+            while (at < list.size() && list[at].size() > 1 && list[at][0] == '-' && !isNumber(list[at]))
+                flags += lowerOf(list[at++]).substr(1);
+        };
+        auto has = [&](char c) { return flags.find(c) != std::string::npos; };
+        auto word = [&](const char* what) -> std::string {
+            if (at >= list.size()) throw ScriptError("/" + cmd + ": " + what);
+            return list[at++];
+        };
+        auto restText = [&] { return joinWords(list, at); };
+        options();
+        if (cmd == "fopen") {
+            const std::string name = word("name file");
+            const fs::path file = dataPath(word("name file"));
+            if (handles.count(name)) throw ScriptError("/fopen: " + name + " is already open");
+            if (handles.size() >= 32) throw ScriptError("/fopen: too many open files");
+            std::error_code ignored;
+            if (has('n') && fs::exists(file, ignored)) throw ScriptError("/fopen: the file already exists");
+            if (has('o') || has('n') || !fs::exists(file, ignored)) {
+                if (!has('o') && !has('n')) throw ScriptError("/fopen: no such file (use -n to create it)");
+                std::ofstream(file, std::ios::binary | std::ios::trunc);
+            }
+            auto h = std::make_unique<Handle>();
+            h->file = file.filename().string();
+            h->stream.open(file, std::ios::in | std::ios::out | std::ios::binary);
+            if (!h->stream) throw ScriptError("/fopen: could not open the file");
+            handles[name] = std::move(h);
+            return true;
+        }
+        if (cmd == "fclose") {
+            const std::string pattern = word("name");
+            for (auto it = handles.begin(); it != handles.end();)
+                it = wildMatch(pattern, it->first) ? handles.erase(it) : std::next(it);
+            return true;
+        }
+        if (cmd == "fwrite" || cmd == "fflush" || cmd == "fseek") {
+            Handle& h = handle(word("name"));
+            h.stream.clear();
+            if (cmd == "fflush") { h.stream.flush(); return true; }
+            if (cmd == "fwrite") {
+                // A file stream has one position for reading and writing.
+                const std::string value = has('b') ? bvar(word("name &binvar")) : restText() + (has('n') ? "\r\n" : "");
+                h.stream.write(value.data(), std::streamsize(value.size()));
+                h.error = !h.stream;
+                h.stream.flush();
+                return true;
+            }
+            // fseek: a byte position, or -l line, -n next line, -w wildcard line.
+            h.eof = false;
+            std::string line;
+            if (has('l')) {  // the start of line N
+                const long long target = toInteger(word("name line"));
+                h.stream.seekg(0);
+                for (long long k = 1; k < target; ++k)
+                    if (!std::getline(h.stream, line)) { h.eof = true; break; }
+            } else if (has('n')) {  // the start of the next line
+                if (!std::getline(h.stream, line)) h.eof = true;
+            } else if (has('w')) {  // the start of the next line that matches
+                const std::string pattern = word("name wildcard");
+                for (;;) {
+                    h.stream.clear();
+                    const std::streamoff where = h.stream.tellg();
+                    if (!std::getline(h.stream, line)) { h.eof = true; break; }
+                    if (!line.empty() && line.back() == '\r') line.pop_back();
+                    if (wildMatch(pattern, line)) { h.stream.seekg(where); break; }
+                }
+            } else {
+                h.stream.seekg(std::streamoff(std::max<long long>(0, toInteger(word("name position")))));
+            }
+            h.stream.clear();
+            if (h.eof) h.stream.seekg(0, std::ios::end);
+            return true;
+        }
+        if (cmd == "bset") {
+            std::string& v = bvar(word("&binvar N value"));
+            long long pos = std::max<long long>(1, toInteger(word("&binvar N value")));
+            std::string bytes;
+            if (has('t')) bytes = restText();
+            else for (size_t k = at; k < list.size(); ++k) bytes.push_back(char(toInteger(list[k]) & 0xff));
+            if (has('c')) v.clear();
+            const size_t start = size_t(pos - 1);
+            if (v.size() < start + bytes.size()) v.resize(start + bytes.size(), '\0');
+            v.replace(start, bytes.size(), bytes);
+            if (v.size() > 8 * 1024 * 1024) throw ScriptError("/bset: the variable is too big");
+            return true;
+        }
+        if (cmd == "bunset") {
+            for (size_t k = at; k < list.size(); ++k) bvars.erase(list[k]);
+            return true;
+        }
+        if (cmd == "bread" || cmd == "bwrite") {
+            const fs::path file = dataPath(word("file start length &binvar"));
+            const long long start = toInteger(word("file start length &binvar"));
+            const long long length = toInteger(word("file start length &binvar"));
+            std::error_code ignored;
+            std::string contents = fs::exists(file, ignored) ? readAll(file) : std::string();
+            if (cmd == "bread") {
+                std::string& v = bvar(word("file start length &binvar"));
+                const size_t from = size_t(std::max<long long>(0, start));
+                v = from < contents.size() ? contents.substr(from, size_t(std::max<long long>(0, length))) : std::string();
+                return true;
+            }
+            std::string bytes = at < list.size() && !list[at].empty() && list[at][0] == '&' ? bvar(list[at]) : restText();
+            if (length >= 0 && size_t(length) < bytes.size()) bytes.resize(size_t(length));
+            const size_t from = start < 0 ? contents.size() : size_t(start);
+            if (contents.size() < from + bytes.size()) contents.resize(from + bytes.size(), '\0');
+            contents.replace(from, bytes.size(), bytes);
+            if (contents.size() > 64 * 1024 * 1024) throw ScriptError("/bwrite: the file is too big");
+            writeAll(file, contents);
+            return true;
+        }
+        if (cmd == "bcopy") {
+            std::string& to = bvar(word("&to N &from N M"));
+            const long long toPos = std::max<long long>(1, toInteger(word("&to N &from N M")));
+            const std::string from = bvar(word("&to N &from N M"));
+            const long long fromPos = std::max<long long>(1, toInteger(word("&to N &from N M")));
+            long long count = toInteger(word("&to N &from N M"));
+            if (fromPos - 1 >= (long long)from.size()) return true;
+            if (count < 0 || fromPos - 1 + count > (long long)from.size()) count = (long long)from.size() - (fromPos - 1);
+            const std::string piece = from.substr(size_t(fromPos - 1), size_t(count));
+            if (to.size() < size_t(toPos - 1) + piece.size()) to.resize(size_t(toPos - 1) + piece.size(), '\0');
+            to.replace(size_t(toPos - 1), piece.size(), piece);
+            return true;
+        }
+        if (cmd == "breplace") {
+            std::string& v = bvar(word("&binvar old new"));
+            while (at + 1 < list.size()) {
+                const char from = char(toInteger(list[at]) & 0xff), to = char(toInteger(list[at + 1]) & 0xff);
+                std::replace(v.begin(), v.end(), from, to);
+                at += 2;
+            }
+            return true;
+        }
+        if (cmd == "btrunc") {
+            const fs::path file = dataPath(word("file bytes"));
+            const long long size = std::max<long long>(0, toInteger(word("file bytes")));
+            std::error_code ignored;
+            std::string contents = fs::exists(file, ignored) ? readAll(file) : std::string();
+            contents.resize(size_t(size), '\0');
+            writeAll(file, contents);
+            return true;
+        }
+        if (cmd == "copy" || cmd == "rename") {
+            const fs::path from = dataPath(word("from to"));
+            fs::path to = dataPath(word("from to"));
+            std::error_code error;
+            if (fs::is_directory(to, error)) to /= from.filename();
+            if (cmd == "rename") fs::rename(from, to, error);
+            else if (has('a')) {
+                std::ofstream out(to, std::ios::binary | std::ios::app);
+                const std::string bytes = readAll(from);
+                out.write(bytes.data(), std::streamsize(bytes.size()));
+            } else fs::copy_file(from, to, has('o') ? fs::copy_options::overwrite_existing : fs::copy_options::none, error);
+            if (error) throw ScriptError("/" + cmd + ": " + error.message());
+            return true;
+        }
+        if (cmd == "mkdir" || cmd == "rmdir") {
+            const fs::path dir = dataPath(word("folder"));
+            std::error_code error;
+            if (cmd == "mkdir") fs::create_directories(dir, error);
+            else fs::remove(dir, error);  // only an empty folder, as in mIRC
+            if (error) throw ScriptError("/" + cmd + ": " + error.message());
+            return true;
+        }
+        return false;
+    }
+
+    // ---------------------------------------------------------- /play
+    struct Play {
+        std::string target;
+        std::vector<std::string> lines;
+        size_t next = 0;
+        long long delayMs = 1000;
+        long long nextMs = 0;
+        std::string alias;  // -a: run this alias with each line instead of saying it
+        bool commands = false;  // -c: each line is a command
+        std::string script;
+    };
+    std::vector<Play> plays;
+
+    void playCommand(const std::string& args, Frame& f) {
+        auto list = tokens(args);
+        size_t at = 0;
+        std::string flags;
+        Play play;
+        while (at < list.size() && list[at].size() > 1 && list[at][0] == '-' && !isNumber(list[at])) {
+            flags += lowerOf(list[at++]).substr(1);
+            if (flags.back() == 'a' && at < list.size()) play.alias = list[at++];
+        }
+        play.commands = flags.find('c') != std::string::npos;
+        if (at < list.size() && lowerOf(list[at]) == "stop") { plays.clear(); return; }
+        // "/play file", "/play file 1500", "/play #room file", "/play #room file 1500".
+        if (at + 1 < list.size() && !isNumber(list[at + 1])) play.target = list[at++];
+        if (at >= list.size()) throw ScriptError("/play: [target] file [delay]");
+        const fs::path file = dataPath(list[at++]);
+        if (at < list.size() && isNumber(list[at])) play.delayMs = std::max<long long>(250, toInteger(list[at]));
+        if (play.target.empty()) play.target = replyTarget(f);
+        play.lines = readLines(file);
+        play.script = f.script;
+        play.nextMs = nowMs;
+        if (plays.size() >= 8) throw ScriptError("/play: too many files are already playing");
+        plays.push_back(std::move(play));
+    }
+
+    void tickPlays(long long now) {
+        for (auto it = plays.begin(); it != plays.end();) {
+            if (it->nextMs > now) { ++it; continue; }
+            while (it->next < it->lines.size() && trim(it->lines[it->next]).empty()) ++it->next;
+            if (it->next >= it->lines.size()) { it = plays.erase(it); continue; }
+            const std::string line = it->lines[it->next++];
+            it->nextMs = now + it->delayMs;
+            if (!it->alias.empty() || it->commands) {
+                steps = 0;
+                Frame f;
+                f.script = it->script;
+                Flow flow;
+                try {
+                    execCommand(it->commands ? line : it->alias + " " + line, f, flow, false);
+                } catch (const HaltSignal&) {
+                } catch (const std::exception& error) {
+                    report(error.what(), f);
+                }
+                halting = false;
+            } else if (!it->target.empty() && host.connected()) {
+                host.say(it->target, line, false);
+            }
+            ++it;
+        }
+    }
+
+    // ---------------------------------------------------------- /filter
+    // /filter [-ffxcnt] infile outfile [matchtext]: lines of a data file that
+    // match (or with -x do not) go to another data file.
+    void filterCommand(const std::string& args) {
+        auto list = tokens(args);
+        size_t at = 0;
+        std::string flags;
+        while (at < list.size() && list[at].size() > 1 && list[at][0] == '-') flags += lowerOf(list[at++]).substr(1);
+        if (at + 2 > list.size()) throw ScriptError("/filter: -ff infile outfile [matchtext]");
+        const fs::path in = dataPath(list[at++]);
+        const fs::path out = dataPath(list[at++]);
+        const std::string pattern = at < list.size() ? joinWords(list, at) : "*";
+        const bool exclude = flags.find('x') != std::string::npos;
+        const bool number = flags.find('n') != std::string::npos;
+        std::vector<std::string> kept;
+        long long index = 0;
+        for (const auto& line : readLines(in)) {
+            ++index;
+            if (wildMatch(pattern, line) == exclude) continue;
+            kept.push_back(number ? std::to_string(index) + " " + line : line);
+        }
+        if (flags.find('a') != std::string::npos) std::sort(kept.begin(), kept.end());
+        writeLines(out, kept);
+        lastFilter = (long long)kept.size();
+    }
+    long long lastFilter = 0;
+
+    // ----------------------------------------------------- runtime /alias
+    void aliasCommand(const std::string& args) {
+        std::string rest = trim(args);
+        bool local = false;
+        while (rest.size() > 1 && rest[0] == '-') {
+            if (lowerOf(firstWord(rest)) == "-l") local = true;
+            rest = afterFirstWord(rest);
+        }
+        std::string name = lowerOf(firstWord(rest));
+        if (!name.empty() && name[0] == '/') name.erase(0, 1);
+        const std::string body = afterFirstWord(rest);
+        if (name.empty()) throw ScriptError("/alias: name [commands]");
+        auto runtime = std::find_if(scripts.begin(), scripts.end(), [](const Script& s) { return s.name == "*aliases*"; });
+        if (runtime == scripts.end()) {
+            Script s;
+            s.name = "*aliases*";
+            scripts.push_back(std::move(s));
+            runtime = scripts.end() - 1;
+        }
+        auto& aliases = runtime->aliases;
+        aliases.erase(std::remove_if(aliases.begin(), aliases.end(), [&](const Alias& a) { return a.name == name; }), aliases.end());
+        if (trim(body).empty()) return;  // /alias name alone removes it
+        Alias alias;
+        alias.name = name;
+        alias.local = local;
+        alias.script = runtime->name;
+        std::string text = trim(body);
+        if (text.size() >= 2 && text.front() == '{' && text.back() == '}') text = trim(text.substr(1, text.size() - 2));
+        for (auto& c : text) if (c == '|') c = '\n';
+        alias.body = parseBody(text, 0);
+        aliases.push_back(std::move(alias));
+    }
+
+    // ------------------------------------------------------------ menus
+    struct MenuCommand {
+        std::string script;
+        std::string body;
+        std::vector<std::string> args;
+        std::shared_ptr<Event> event;
+        int line = 0;
+    };
+    std::map<int, MenuCommand> menuCommands;
+    int menuSerial = 0;
+
+    std::vector<MenuItem> buildMenu(const std::string& kind, const std::vector<std::string>& selection, const std::string& channel) {
+        menuCommands.clear();
+        std::vector<MenuItem> top;
+        steps = 0;
+        for (const auto& script : scripts) {
+            for (const auto& def : script.menus) {
+                if (std::none_of(def.kinds.begin(), def.kinds.end(), [&](const std::string& k) { return sameText(k, kind); }))
+                    continue;
+                auto ev = std::make_shared<Event>();
+                ev->type = "MENU";
+                ev->channel = channel;
+                ev->target = !channel.empty() ? channel : selection.empty() ? std::string() : selection[0];
+                if (kind == "nicklist" || kind == "query") ev->nick = selection.empty() ? std::string() : selection[0];
+                std::vector<std::vector<MenuItem>*> levels{&top};
+                int hiddenBelow = -1;
+                for (const auto& line : def.lines) {
+                    if (hiddenBelow >= 0 && line.depth > hiddenBelow) continue;
+                    hiddenBelow = -1;
+                    const size_t depth = std::min<size_t>(size_t(line.depth), levels.size() - 1);
+                    levels.resize(depth + 1);
+                    auto& into = *levels[depth];
+                    if (line.separator) {
+                        if (!into.empty() && !into.back().separator) {
+                            MenuItem sep;
+                            sep.separator = true;
+                            into.push_back(sep);
+                        }
+                        continue;
+                    }
+                    Frame f;
+                    f.event = ev.get();
+                    f.script = script.name;
+                    f.args = selection;
+                    f.line = line.line;
+                    std::string label;
+                    try {
+                        label = trim(evalLine(line.label, f));
+                    } catch (...) {
+                        label.clear();
+                    }
+                    halting = false;
+                    if (label.empty()) { hiddenBelow = line.depth; continue; }
+                    MenuItem item;
+                    item.label = label;
+                    if (line.command.empty()) {
+                        into.push_back(item);
+                        levels.push_back(&into.back().children);
+                        continue;
+                    }
+                    item.id = ++menuSerial;
+                    menuCommands[item.id] = MenuCommand{script.name, line.command, selection, ev, line.line};
+                    into.push_back(item);
+                }
+            }
+        }
+        // No separator at either end of a list.
+        std::function<void(std::vector<MenuItem>&)> tidy = [&](std::vector<MenuItem>& items) {
+            while (!items.empty() && items.back().separator) items.pop_back();
+            while (!items.empty() && items.front().separator) items.erase(items.begin());
+            for (auto& item : items) tidy(item.children);
+        };
+        tidy(top);
+        return top;
+    }
+
+    bool runMenu(int id) {
+        auto found = menuCommands.find(id);
+        if (found == menuCommands.end()) return false;
+        const MenuCommand command = found->second;
+        steps = 0;
+        halting = false;
+        Frame f;
+        f.event = command.event.get();
+        f.script = command.script;
+        f.args = command.args;
+        f.line = command.line;
+        Flow flow;
+        try {
+            execBody(parseBody(command.body, command.line), f, flow);
+        } catch (const HaltSignal&) {
+        } catch (const std::exception& error) {
+            report(error.what(), f);
+        }
+        halting = false;
+        return true;
+    }
+
     void tick(long long now) {
         nowMs = now;
+        pollNotify(now);
+        tickPlays(now);
         for (auto it = varExpiry.begin(); it != varExpiry.end();) {
             if (it->second <= now) {
                 vars.erase(it->first);
@@ -2280,7 +2958,11 @@ bool MircEngine::Impl::builtin(const std::string& name, Call& c, std::string& ou
     auto boolText = [&](bool v) { out = v ? "$true" : "$false"; return true; };
     auto evArg = [&](const std::string Event::* field) { out = ev ? ev->*field : std::string(); return true; };
 
-    switch (name[0]) {
+    // A few identifiers share code with one under another letter.
+    static const std::map<std::string, char> sharing = {
+        {"activecid", 'c'}, {"isfile", 'e'}, {"site", 'h'}, {"user", 'i'}, {"wildtok", 'm'}, {"scriptdir", 'm'}};
+    const auto shared = sharing.find(name);
+    switch (shared != sharing.end() ? shared->second : name[0]) {
     case 'a':
         if (name == "active") return text(host.activeChannel().empty() ? "Status Window" : host.activeChannel());
         if (name == "abs") return text(numberText(std::fabs(c.num(0))));
@@ -2868,6 +3550,478 @@ bool MircEngine::Impl::builtin(const std::string& name, Call& c, std::string& ou
     default:
         break;
     }
+    return moreBuiltin(name, c, out);
+}
+
+// Identifiers added after the first set: hashes, bit and maths functions,
+// file handles and binary variables, the server's 005 settings, notify,
+// IRCv3 message tags and more string functions.
+bool MircEngine::Impl::moreBuiltin(const std::string& name, Call& c, std::string& out) {
+    Frame& f = c.f;
+    const Event* ev = f.event;
+    const size_t n = c.count();
+    auto text = [&](const std::string& v) { out = v; return true; };
+    auto boolText = [&](bool v) { out = v ? "$true" : "$false"; return true; };
+    auto number = [&](double v) { out = numberText(v); return true; };
+    auto integer = [&](long long v) { out = std::to_string(v); return true; };
+
+    // The text, a binary variable (1) or a data file (2), for the hashes.
+    auto hashInput = [&]() -> std::string {
+        const long long kind = n > 1 ? c.integer(1) : 0;
+        if (kind == 1) return bvar(c.arg(0));
+        if (kind == 2) return readAll(dataPath(c.arg(0)));
+        return c.arg(0);
+    };
+    if (name == "md5") return text(comic_hash::md5(hashInput()));
+    if (name == "sha1") return text(comic_hash::sha1(hashInput()));
+    if (name == "sha256") return text(comic_hash::sha256(hashInput()));
+    if (name == "sha384") return text(comic_hash::sha384(hashInput()));
+    if (name == "sha512") return text(comic_hash::sha512(hashInput()));
+    if (name == "crc") {
+        const long long kind = n > 1 ? c.integer(1) : 2;  // mIRC's default is a file
+        if (kind == 2) return text(comic_hash::crc32(readAll(dataPath(c.arg(0)))));
+        return text(comic_hash::crc32(kind == 1 ? bvar(c.arg(0)) : c.arg(0)));
+    }
+    if (name == "hmac") {  // $hmac(text, key, algorithm, N)
+        const long long kind = n > 3 ? c.integer(3) : 0;
+        const std::string data = kind == 1 ? bvar(c.arg(0)) : kind == 2 ? readAll(dataPath(c.arg(0))) : c.arg(0);
+        return text(comic_hash::hmac(lowerOf(n > 2 ? c.arg(2) : "sha256"), c.arg(1), data));
+    }
+
+    if (name == "qt") {
+        std::string v = c.arg(0);
+        if (v.size() < 2 || v.front() != '"' || v.back() != '"') v = "\"" + v + "\"";
+        return text(v);
+    }
+    if (name == "noqt") {
+        std::string v = c.arg(0);
+        if (!v.empty() && v.front() == '"') v.erase(0, 1);
+        if (!v.empty() && v.back() == '"') v.pop_back();
+        return text(v);
+    }
+
+    // Bits and maths.
+    if (name == "and") return integer(c.integer(0) & c.integer(1));
+    if (name == "or") return integer(c.integer(0) | c.integer(1));
+    if (name == "xor") return integer(c.integer(0) ^ c.integer(1));
+    if (name == "not") return integer((~c.integer(0)) & 0xffffffffLL);
+    if (name == "isbit") return boolText(c.integer(1) >= 1 && c.integer(1) <= 64 && ((c.integer(0) >> (c.integer(1) - 1)) & 1));
+    if (name == "biton") return integer(c.integer(1) >= 1 && c.integer(1) <= 63 ? c.integer(0) | (1LL << (c.integer(1) - 1)) : c.integer(0));
+    if (name == "bitoff") return integer(c.integer(1) >= 1 && c.integer(1) <= 63 ? c.integer(0) & ~(1LL << (c.integer(1) - 1)) : c.integer(0));
+    auto angle = [&](double radians) { return c.prop == "deg" ? radians * 180.0 / 3.14159265358979323846 : radians; };
+    if (name == "acos") return number(angle(std::acos(std::clamp(c.num(0), -1.0, 1.0))));
+    if (name == "asin") return number(angle(std::asin(std::clamp(c.num(0), -1.0, 1.0))));
+    if (name == "atan") return number(angle(std::atan(c.num(0))));
+    if (name == "atan2") return number(angle(std::atan2(c.num(0), c.num(1))));
+    if (name == "cosh") return number(std::cosh(c.num(0)));
+    if (name == "sinh") return number(std::sinh(c.num(0)));
+    if (name == "tanh") return number(std::tanh(c.num(0)));
+    if (name == "log10") return number(c.num(0) > 0 ? std::log10(c.num(0)) : 0);
+    if (name == "r") {
+        long long lo = c.integer(0), hi = c.integer(1);
+        if (lo > hi) std::swap(lo, hi);
+        return integer(std::uniform_int_distribution<long long>(lo, hi)(random));
+    }
+    if (name == "bytes") {  // $bytes(N, b|k|m|g|t|3).suf
+        double value = c.num(0);
+        const std::string how = n > 1 ? lowerOf(c.arg(1)) : "";
+        static const char* units[] = {"B", "KB", "MB", "GB", "TB"};
+        int unit = 0;
+        if (how.find('3') != std::string::npos || how.find('b') != std::string::npos) {  // digits in threes
+            std::string digits = std::to_string(static_cast<long long>(value));
+            for (int k = int(digits.size()) - 3; k > (digits[0] == '-' ? 1 : 0); k -= 3) digits.insert(size_t(k), ",");
+            return text(digits + (c.prop == "suf" ? "B" : ""));
+        }
+        const size_t want = how.empty() ? std::string::npos : std::string("kmgt").find(how[0]);
+        if (want == std::string::npos)  // the largest unit that keeps the number at 1 or more
+            while (unit < 4 && std::fabs(value) >= 1024) { value /= 1024; ++unit; }
+        else
+            while (unit < int(want) + 1) { value /= 1024; ++unit; }
+        char buf[64];
+        std::snprintf(buf, sizeof buf, "%.2f", value);
+        return text(std::string(buf) + (c.prop == "suf" ? units[unit] : ""));
+    }
+    if (name == "rgb") {
+        if (n == 1) {  // $rgb(N): "r,g,b"
+            const long long v = c.integer(0);
+            return text(std::to_string(v & 255) + "," + std::to_string((v >> 8) & 255) + "," + std::to_string((v >> 16) & 255));
+        }
+        return integer((c.integer(0) & 255) | ((c.integer(1) & 255) << 8) | ((c.integer(2) & 255) << 16));
+    }
+    if (name == "longip") {
+        const std::string& v = c.arg(0);
+        if (isNumber(v)) {
+            const unsigned long long ip = static_cast<unsigned long long>(c.integer(0));
+            return text(std::to_string((ip >> 24) & 255) + "." + std::to_string((ip >> 16) & 255) + "." +
+                        std::to_string((ip >> 8) & 255) + "." + std::to_string(ip & 255));
+        }
+        const auto parts = splitChar(v, '.');
+        if (parts.size() != 4) return text("");
+        unsigned long long ip = 0;
+        for (const auto& part : parts) ip = (ip << 8) | (static_cast<unsigned long long>(toInteger(part)) & 255);
+        return text(std::to_string(ip));
+    }
+
+    // Strings.
+    if (name == "replacex" || name == "replacexcs") {  // every pair at once, so replacements are not replaced again
+        const std::string source = c.arg(0);
+        const bool cs = name == "replacexcs";
+        std::string result;
+        size_t at = 0;
+        while (at < source.size()) {
+            bool replaced = false;
+            for (size_t k = 1; k + 1 < n; k += 2) {
+                const std::string& from = c.arg(k);
+                if (from.empty() || at + from.size() > source.size()) continue;
+                const bool match = cs ? source.compare(at, from.size(), from) == 0 : sameText(source.substr(at, from.size()), from);
+                if (!match) continue;
+                result += c.arg(k + 1);
+                at += from.size();
+                replaced = true;
+                break;
+            }
+            if (!replaced) result += source[at++];
+        }
+        return text(result);
+    }
+    if (name == "utfencode" || name == "utfdecode") {
+        const std::string& v = c.arg(0);
+        std::string result;
+        if (name == "utfencode") {  // each byte as a Latin-1 character, in UTF-8
+            for (unsigned char ch : v) result += utf8Of(ch);
+        } else {  // UTF-8 back to Latin-1 bytes where it fits
+            for (size_t k = 0; k < v.size(); ++k) {
+                const unsigned char ch = static_cast<unsigned char>(v[k]);
+                if ((ch & 0xe0) == 0xc0 && k + 1 < v.size()) {
+                    const unsigned code = ((ch & 0x1fu) << 6) | (static_cast<unsigned char>(v[k + 1]) & 0x3fu);
+                    if (code < 256) { result.push_back(char(code)); ++k; continue; }
+                }
+                result.push_back(char(ch));
+            }
+        }
+        return text(result);
+    }
+    if (name == "regsubex") {  // $regsubex([name,] text, /re/, subtext): subtext worked out for each match
+        size_t first = n >= 4 ? 1 : 0;
+        const std::string subject = c.arg(first);
+        std::string re = c.arg(first + 1);
+        const std::string& sub = c.raw.size() > first + 2 ? c.raw[first + 2] : std::string();
+        auto flags = std::regex::ECMAScript;
+        bool global = false;
+        if (re.size() > 1 && re[0] == '/') {
+            const size_t end = re.rfind('/');
+            if (end > 0) {
+                const std::string options = re.substr(end + 1);
+                re = re.substr(1, end - 1);
+                if (options.find('i') != std::string::npos) flags |= std::regex::icase;
+                global = options.find('g') != std::string::npos;
+            }
+        }
+        std::regex pattern;
+        try { pattern = std::regex(re, flags); } catch (const std::exception&) { return text(subject); }
+        std::string result;
+        auto begin = std::sregex_iterator(subject.begin(), subject.end(), pattern);
+        size_t last = 0;
+        long long index = 0;
+        auto& matches = regml[n >= 4 ? lowerOf(c.arg(0)) : std::string()];
+        matches.clear();
+        for (auto it = begin; it != std::sregex_iterator(); ++it) {
+            const std::smatch& m = *it;
+            ++index;
+            result += subject.substr(last, size_t(m.position()) - last);
+            // \0 is the match count, \n the match number, \t the text matched, \1.. the groups.
+            std::string piece;
+            for (size_t k = 0; k < sub.size(); ++k) {
+                if (sub[k] == '\\' && k + 1 < sub.size()) {
+                    const char next = sub[k + 1];
+                    if (next >= '1' && next <= '9') { piece += m.str(size_t(next - '0')); ++k; continue; }
+                    if (next == 'n') { piece += std::to_string(index); ++k; continue; }
+                    if (next == 't') { piece += m.str(0); ++k; continue; }
+                    if (next == '0') { piece += std::to_string(m.size() - 1); ++k; continue; }
+                }
+                piece += sub[k];
+            }
+            result += evalLine(piece, f);
+            for (size_t g = 1; g < m.size(); ++g) matches.push_back(m.str(g));
+            last = size_t(m.position() + m.length());
+            if (!global) break;
+        }
+        result += subject.substr(last);
+        return text(result);
+    }
+
+    // Case-sensitive token identifiers.
+    // $addtokcs(text,token,C) $sorttokcs(text,C,flags) $remtokcs(text,token,N,C)
+    // $reptokcs(text,token,new,N,C) $matchtokcs(text,string,N,C) $wildtokcs(text,wild,N,C)
+    if (name == "addtokcs" || name == "remtokcs" || name == "matchtokcs" || name == "wildtokcs" || name == "reptokcs" ||
+        name == "sorttokcs") {
+        const size_t sepAt = name == "addtokcs" ? 2 : name == "sorttokcs" ? 1 : name == "reptokcs" ? 4 : 3;
+        const size_t nAt = name == "reptokcs" ? 3 : 2;
+        // With one argument fewer, N was left out (it defaults to 1).
+        const bool hasN = name != "addtokcs" && name != "sorttokcs" && n > sepAt;
+        const char sep = char(c.integer(hasN || name == "addtokcs" || name == "sorttokcs" ? sepAt : sepAt - 1));
+        const long long which = hasN ? c.integer(nAt) : 1;
+        auto list = splitChar(c.arg(0), sep);
+        if (name == "addtokcs") {
+            if (std::find(list.begin(), list.end(), c.arg(1)) == list.end()) list.push_back(c.arg(1));
+            return text(joinChar(list, sep));
+        }
+        if (name == "sorttokcs") {
+            std::sort(list.begin(), list.end());
+            if (n > 2 && lowerOf(c.arg(2)).find('r') != std::string::npos) std::reverse(list.begin(), list.end());
+            return text(joinChar(list, sep));
+        }
+        if (name == "remtokcs" || name == "reptokcs") {
+            const std::string token = c.arg(1);
+            std::vector<std::string> kept;
+            long long seen = 0;
+            for (const auto& item : list) {
+                if (item == token && (which == 0 || ++seen == which)) {
+                    if (name == "reptokcs") kept.push_back(c.arg(2));
+                    continue;
+                }
+                kept.push_back(item);
+            }
+            return text(joinChar(kept, sep));
+        }
+        // matchtokcs / wildtokcs: the Nth token containing / matching the text, or the count with N = 0.
+        const long long want = which;
+        long long seen = 0;
+        for (const auto& token : list) {
+            const bool match = name == "matchtokcs" ? token.find(c.arg(1)) != std::string::npos : wildMatch(c.arg(1), token, true);
+            if (!match) continue;
+            if (++seen == want && want != 0) return text(token);
+        }
+        return text(want == 0 ? std::to_string(seen) : std::string());
+    }
+
+    // Time.
+    if (name == "gmt") {
+        const std::time_t now = std::time(nullptr);
+        if (n == 0) return integer(static_cast<long long>(now));
+        std::tm parts{};
+#ifdef _WIN32
+        gmtime_s(&parts, &now);
+#else
+        gmtime_r(&now, &parts);
+#endif
+        char buf[128];
+        std::strftime(buf, sizeof buf, "%a %b %d %H:%M:%S %Y", &parts);
+        return text(buf);
+    }
+    if (name == "timezone" || name == "daylight") {
+        const std::time_t now = std::time(nullptr);
+        std::tm local{}, utc{};
+#ifdef _WIN32
+        localtime_s(&local, &now);
+        gmtime_s(&utc, &now);
+#else
+        localtime_r(&now, &local);
+        gmtime_r(&now, &utc);
+#endif
+        if (name == "daylight") return integer(local.tm_isdst > 0 ? 3600 : 0);
+        utc.tm_isdst = local.tm_isdst;
+        return integer(static_cast<long long>(std::difftime(std::mktime(&utc), std::mktime(&local))));
+    }
+
+    // Files and binary variables (the data folder only).
+    if (name == "isdir") {
+        std::error_code ignored;
+        try { return boolText(fs::is_directory(dataPath(c.arg(0)), ignored)); } catch (const ScriptError&) { return boolText(false); }
+    }
+    if (name == "lof" || name == "file") {
+        std::error_code error;
+        fs::path file;
+        try { file = dataPath(c.arg(0)); } catch (const ScriptError&) { return text(""); }
+        if (!fs::exists(file, error)) return text("");
+        if (name == "lof" || c.prop == "size" || c.prop.empty()) return integer(static_cast<long long>(fs::file_size(file, error)));
+        if (c.prop == "name") return text(file.filename().string());
+        if (c.prop == "path") return text("");
+        if (c.prop == "mtime") {
+            const auto when = fs::last_write_time(file, error);
+            const auto system = std::chrono::time_point_cast<std::chrono::seconds>(
+                when - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
+            return integer(static_cast<long long>(std::chrono::system_clock::to_time_t(system)));
+        }
+        return text("");
+    }
+    if (name == "mkfn") {
+        std::string v = c.arg(0);
+        for (auto& ch : v) if (std::string("\\/:*?\"<>|").find(ch) != std::string::npos || static_cast<unsigned char>(ch) < 32) ch = '_';
+        return text(v);
+    }
+    if (name == "fopen") {
+        if (n == 0) return text("");
+        const std::string& key = c.arg(0);
+        if (isNumber(key)) {  // $fopen(0) is the count, $fopen(N) the Nth name
+            const long long want = c.integer(0);
+            if (want == 0) return integer(static_cast<long long>(handles.size()));
+            long long seen = 0;
+            for (const auto& h : handles) if (++seen == want) return text(h.first);
+            return text("");
+        }
+        auto found = handles.find(key);
+        if (found == handles.end()) return text("");
+        Handle& h = *found->second;
+        if (c.prop == "fname") return text(h.file);
+        if (c.prop == "pos") { h.stream.clear(); return integer(static_cast<long long>(h.stream.tellg())); }
+        if (c.prop == "eof") return boolText(h.eof);
+        if (c.prop == "err") return boolText(h.error);
+        return text(found->first);
+    }
+    if (name == "fread") {  // $fread(name): the next line; $fread(name, N, &binvar): N bytes
+        Handle& h = handle(c.arg(0));
+        h.stream.clear();
+        if (n >= 3) {
+            const long long count = std::max<long long>(0, std::min<long long>(c.integer(1), 8 * 1024 * 1024));
+            std::string bytes(size_t(count), '\0');
+            h.stream.read(bytes.data(), std::streamsize(count));
+            bytes.resize(size_t(h.stream.gcount()));
+            if (bytes.size() < size_t(count)) h.eof = true;
+            bvar(c.arg(2)) = bytes;
+            return integer(static_cast<long long>(bytes.size()));
+        }
+        std::string line;
+        if (!std::getline(h.stream, line)) { h.eof = true; return text(""); }
+        if (h.stream.peek() == std::char_traits<char>::eof()) h.eof = true;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        return text(line);
+    }
+    if (name == "feof") return boolText(n > 0 ? handle(c.arg(0)).eof : false);
+    if (name == "ferr") return boolText(n > 0 ? handle(c.arg(0)).error : false);
+    if (name == "bvar") {
+        const auto found = bvars.find(c.arg(0));
+        const std::string empty;
+        const std::string& v = found == bvars.end() ? empty : found->second;
+        if (n < 2 || c.integer(1) == 0) return integer(static_cast<long long>(v.size()));
+        const long long from = c.integer(1) - 1;
+        const long long count = n > 2 ? std::max<long long>(1, c.integer(2)) : 1;
+        if (from < 0 || from >= (long long)v.size()) return text("");
+        const std::string piece = v.substr(size_t(from), size_t(count));
+        if (c.prop == "text") return text(piece);
+        std::string list;
+        for (unsigned char b : piece) list += (list.empty() ? "" : " ") + std::to_string(b);
+        return text(list);
+    }
+    if (name == "bfind") {  // $bfind(&binvar, start, text or byte list).text
+        const auto found = bvars.find(c.arg(0));
+        if (found == bvars.end()) return integer(0);
+        std::string needle;
+        if (c.prop == "text" || !isNumber(firstWord(c.arg(2)))) needle = c.arg(2);
+        else for (const auto& b : words(c.arg(2))) needle.push_back(char(toInteger(b) & 0xff));
+        const size_t at = found->second.find(needle, size_t(std::max<long long>(0, c.integer(1) - 1)));
+        return integer(at == std::string::npos ? 0 : static_cast<long long>(at) + 1);
+    }
+
+    // The server.
+    if (name == "isupport") {
+        if (n == 0) return text("");
+        const auto found = isupport.find(upperOf(c.arg(0)));
+        if (found == isupport.end()) return text("");
+        return text(found->second.empty() ? "$true" : found->second);
+    }
+    auto support = [&](const char* key, const char* fallback) {
+        const auto found = isupport.find(key);
+        return found == isupport.end() ? std::string(fallback) : found->second;
+    };
+    if (name == "chantypes") return text(support("CHANTYPES", "#&"));
+    if (name == "prefix") return text(support("PREFIX", "(ov)@+"));
+    if (name == "chanmodes") return text(support("CHANMODES", "b,k,l,imnpst"));
+    if (name == "modespl") return text(support("MODES", "3"));
+    if (name == "nickmode") {  // the rank symbols, highest first
+        const std::string prefix = support("PREFIX", "(ov)@+");
+        const size_t close = prefix.find(')');
+        return text(close == std::string::npos ? prefix : prefix.substr(close + 1));
+    }
+    if (name == "usermode") return text(usermode.empty() ? std::string() : "+" + usermode);
+    if (name == "anick") return text("");
+    if (name == "fullname") return text(host.clientVersion());
+    if (name == "notify") {
+        auto& list = notifyList();
+        if (n == 0) return text("");
+        if (isNumber(c.arg(0))) {
+            const long long want = c.integer(0);
+            if (want == 0) return integer(static_cast<long long>(list.size()));
+            if (want < 1 || want > (long long)list.size()) return text("");
+            const std::string& nick = list[size_t(want - 1)];
+            if (c.prop == "ison") return boolText(online.count(nick) != 0);
+            return text(nick);
+        }
+        const auto found = std::find_if(list.begin(), list.end(), [&](const std::string& x) { return sameText(x, c.arg(0)); });
+        if (found == list.end()) return text("");
+        if (c.prop == "ison") return boolText(online.count(*found) != 0);
+        return text(*found);
+    }
+
+    // IRCv3 message tags on the line being handled.
+    if (name == "msgtags" || name == "msgstamp") {
+        std::map<std::string, std::string> tags;
+        if (ev && !ev->raw.empty() && ev->raw[0] == '@') {
+            const std::string all = ev->raw.substr(1, ev->raw.find(' ') - 1);
+            for (const auto& tag : splitChar(all, ';')) {
+                const size_t eq = tag.find('=');
+                std::string value = eq == std::string::npos ? std::string() : tag.substr(eq + 1);
+                std::string unescaped;
+                for (size_t k = 0; k < value.size(); ++k) {
+                    if (value[k] == '\\' && k + 1 < value.size()) {
+                        const char e = value[++k];
+                        unescaped += e == ':' ? ';' : e == 's' ? ' ' : e == 'r' ? '\r' : e == 'n' ? '\n' : e;
+                    } else unescaped += value[k];
+                }
+                tags[tag.substr(0, eq)] = unescaped;
+            }
+            if (name == "msgtags" && n == 0) return text(all);
+        }
+        if (name == "msgstamp") {
+            const auto t = tags.find("time");
+            if (t == tags.end() || t->second.size() < 19) return text("");
+            std::tm parts{};
+            std::istringstream in(t->second.substr(0, 19));
+            in >> std::get_time(&parts, "%Y-%m-%dT%H:%M:%S");
+            if (in.fail()) return text("");
+#ifdef _WIN32
+            return integer(static_cast<long long>(_mkgmtime(&parts)));
+#else
+            return integer(static_cast<long long>(timegm(&parts)));
+#endif
+        }
+        if (n == 0) return text("");
+        if (isNumber(c.arg(0))) {
+            const long long want = c.integer(0);
+            if (want == 0) return integer(static_cast<long long>(tags.size()));
+            long long seen = 0;
+            for (const auto& tag : tags) if (++seen == want) return text(c.prop == "key" ? tag.second : tag.first);
+            return text("");
+        }
+        const auto found = tags.find(c.arg(0));
+        if (found == tags.end()) return text("");
+        return text(c.prop == "key" ? found->second : found->first);
+    }
+
+    if (name == "isalias") {
+        if (n == 0) return boolText(false);
+        return boolText(findAlias(lowerOf(c.arg(0)), f.script) != nullptr);
+    }
+    if (name == "ifmatch") return text(v1);
+    if (name == "ifmatch2") return text(v2);
+    if (name == "show") return boolText(true);
+    if (name == "filtered") return integer(lastFilter);
+    if (name == "ialchan") {  // $ialchan(mask, #, N): who in the room matches the mask
+        const std::string mask = c.arg(0), channel = c.arg(1);
+        const long long want = c.integer(2);
+        long long seen = 0;
+        for (const auto& member : host.members(channel)) {
+            const auto address = ial.find(member.nick);
+            const std::string full = member.nick + "!" + (address == ial.end() ? std::string("*@*") : address->second);
+            if (!wildMatch(mask, full)) continue;
+            if (++seen == want && want != 0) return text(c.prop == "nick" ? member.nick : full);
+        }
+        return text(want == 0 ? std::to_string(seen) : std::string());
+    }
+    if (name == "input" || name == "dialog" || name == "did" || name == "didwm" || name == "didtok" || name == "dll" ||
+        name == "com" || name == "sock" || name == "sockname" || name == "sockerr" || name == "chat" || name == "send" ||
+        name == "get")
+        return text("");
     return false;
 }
 
@@ -2910,7 +4064,9 @@ bool MircEngine::scriptCommand(const std::string& name) {
     static const std::set<std::string> commands = {
         "echo", "set", "unset", "inc", "dec", "timers", "load", "unload", "reload", "hmake", "hadd", "hdel", "hfree",
         "hinc", "hdec", "hsave", "hload", "writeini", "remini", "write", "signal", "enable", "disable", "auser",
-        "ruser", "tokenize", "aline", "var", "noop"};
+        "ruser", "tokenize", "aline", "var", "noop", "fopen", "fwrite", "fclose", "fseek", "fflush", "bset", "bunset",
+        "bwrite", "bread", "bcopy", "breplace", "btrunc", "copy", "rename", "mkdir", "rmdir", "alias", "play", "filter",
+        "notify", "ialclear", "ialfill"};
     const std::string key = lowerOf(name);
     return commands.count(key) || key.rfind("timer", 0) == 0;
 }
@@ -2932,5 +4088,12 @@ std::string MircEngine::evaluate(const std::string& text) {
 void MircEngine::tick(long long nowMs) { impl_->tick(nowMs); }
 
 void MircEngine::save() { impl_->saveVariables(); }
+
+std::vector<MenuItem> MircEngine::menu(const std::string& kind, const std::vector<std::string>& selection,
+                                       const std::string& channel) {
+    return impl_->buildMenu(kind, selection, channel);
+}
+
+bool MircEngine::runMenu(int id) { return impl_->runMenu(id); }
 
 } // namespace comic_script

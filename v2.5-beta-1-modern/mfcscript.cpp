@@ -246,6 +246,72 @@ void convertMacros(const std::string& folder) {
 
 comic_script::Manager* Scripts() { return manager.get(); }
 
+namespace {
+// Menu command ids in use: ID_SCRIPT_MENU_FIRST + index -> the manager's id.
+std::vector<int> menuIds;
+const ULONG_PTR commandsMenuMark = 0x53434D44;  // "SCMD": View > Script Commands
+
+void appendItems(HMENU into, const std::vector<comic_script::MenuItem>& items) {
+    for (const auto& item : items) {
+        if (item.separator) {
+            AppendMenuW(into, MF_SEPARATOR, 0, nullptr);
+        } else if (item.id == 0) {
+            HMENU sub = CreatePopupMenu();
+            appendItems(sub, item.children);
+            AppendMenuW(into, MF_POPUP | MF_STRING, UINT_PTR(sub), wide(item.label).c_str());
+        } else if (ID_SCRIPT_MENU_FIRST + menuIds.size() <= ID_SCRIPT_MENU_LAST) {
+            const UINT id = UINT(ID_SCRIPT_MENU_FIRST + menuIds.size());
+            menuIds.push_back(item.id);
+            AppendMenuW(into, MF_STRING, id, wide(item.label).c_str());
+        }
+    }
+}
+
+bool appendScriptItems(HMENU popup, const char* kind, const char* nick) {
+    if (!manager) return false;
+    std::vector<comic_script::MenuItem> items;
+    try {
+        std::vector<std::string> selection;
+        if (nick && *nick) selection.push_back(nick);
+        items = manager->menu(kind, selection, host.activeChannel());
+    } catch (...) {
+        return false;
+    }
+    if (items.empty()) return false;
+    if (GetMenuItemCount(popup) > 0) AppendMenuW(popup, MF_SEPARATOR, 0, nullptr);
+    appendItems(popup, items);
+    return true;
+}
+} // namespace
+
+void ScriptsAppendMenu(CMenu* popup, const char* kind, const char* nick) {
+    if (!popup) return;
+    menuIds.clear();
+    appendScriptItems(popup->GetSafeHmenu(), kind, nick);
+}
+
+void ScriptsInitMenuPopup(CMenu* popup) {
+    if (!popup) return;
+    HMENU menu = popup->GetSafeHmenu();
+    MENUINFO info = {sizeof(info), MIM_MENUDATA};
+    GetMenuInfo(menu, &info);
+    if (info.dwMenuData != commandsMenuMark) {
+        if (popup->GetMenuItemCount() != 1 || popup->GetMenuItemID(0) != ID_SCRIPT_MENU_HOLDER) return;
+        info.dwMenuData = commandsMenuMark;
+        SetMenuInfo(menu, &info);
+    }
+    while (popup->GetMenuItemCount() > 0) popup->DeleteMenu(0, MF_BYPOSITION);
+    menuIds.clear();
+    if (!appendScriptItems(menu, "menubar", nullptr))
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, ID_SCRIPT_MENU_HOLDER, L"(No script commands)");
+}
+
+void ScriptsRunMenuCommand(UINT id) {
+    if (!manager || id < ID_SCRIPT_MENU_FIRST || id - ID_SCRIPT_MENU_FIRST >= menuIds.size()) return;
+    const int scriptId = menuIds[id - ID_SCRIPT_MENU_FIRST];
+    try { manager->runMenu(scriptId); } catch (...) {}
+}
+
 void ScriptsRunMacro(const CString& name, const char* nick) {
     if (!manager) return;
     const std::vector<std::string> names = macroAliases();

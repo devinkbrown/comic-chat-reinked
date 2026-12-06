@@ -2,6 +2,7 @@
 //
 
 #include "stdafx.h"
+#include "mfcscript.h"
 #include "panel_geometry.h"
 #include "chat.h"
 
@@ -529,7 +530,7 @@ void CPageView::PrintFooter(CDC *pDC, CPrintInfo *pInfo) {
 
 	// first output title
 	int oldAlign = pDC->SetTextAlign(TA_LEFT | TA_BOTTOM);
-	pDC->TextOut(pbox->left, y, "Microsoft Chat");
+	pDC->TextOut(pbox->left, y, "Comic Chat");
 
 	// next output page num
 	pDC->SetTextAlign(TA_CENTER | TA_BOTTOM);
@@ -803,6 +804,7 @@ void CPageView::OnContextMenu(CWnd* pWnd, CPoint screenPoint) {
 #else
 		menu.LoadMenu(IDR_VIEWCONTEXT);
 #endif CB32SUPPORT
+		ScriptsAppendMenu(menu.GetSubMenu(0), "channel", NULL);
 		menu.GetSubMenu(0)->TrackPopupMenu(TPM_LEFTALIGN | TPM_LEFTBUTTON | TPM_RIGHTBUTTON,
 											   screenPoint.x, screenPoint.y, AfxGetMainWnd());
 	}

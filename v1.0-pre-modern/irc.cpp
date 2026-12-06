@@ -1144,7 +1144,7 @@ void ChatRingReceived (CUserInfo *pui) {
 //		ASSERT(AfxGetApp());
 //		((CChatApp*)AfxGetApp())->SetStatusPaneString(1,strRing);
 //		AfxMessageBox(strRing);
-		GetMembers()->MessageBox(strRing, "Microsoft Comic Chat");
+		GetMembers()->MessageBox(strRing, "Comic Chat");
 	}
 }
 

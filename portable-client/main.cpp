@@ -34,6 +34,7 @@
 #include <QElapsedTimer>
 #include <QHash>
 #include <QMenu>
+#include <functional>
 #include <QMessageBox>
 #include <optional>
 #include "private_inbox.h"
@@ -526,6 +527,16 @@ private:
         memberList->setWordWrap(true);
         memberList->setTextElideMode(Qt::ElideRight);
         connect(memberList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem*) { whisperSelected(); });
+        memberList->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(memberList, &QWidget::customContextMenuRequested, this, [this](const QPoint& at) {
+            auto* item = memberList->itemAt(at);
+            if (!item) return;
+            memberList->setCurrentItem(item);
+            QMenu menu(this);
+            connect(menu.addAction(tr("&Whisper")), &QAction::triggered, this, [this] { whisperSelected(); });
+            addScriptMenu(menu, "nicklist", {item->text().toStdString()});
+            menu.exec(memberList->viewport()->mapToGlobal(at));
+        });
         pane->addWidget(memberList);
         preview = new CharacterPreview;
         preview->paint = [this](QPainter& painter, QRect bounds) {
@@ -1139,6 +1150,12 @@ private:
         auto* tools = bar->addMenu(tr("&Tools"));
         add(tools, tr("&Flood Protection..."), [this] { showFloodDialog(); });
         add(tools, tr("&Scripts..."), [this] { showScriptsDialog(); });
+        auto* commands = tools->addMenu(tr("&Commands"));
+        commands->setObjectName("scriptCommands");
+        connect(commands, &QMenu::aboutToShow, this, [this, commands] {
+            commands->clear();
+            if (!addScriptMenu(*commands, "menubar")) commands->addAction(tr("(No script commands)"))->setEnabled(false);
+        });
 
         auto* favorites = bar->addMenu(tr("F&avorites"));
         connect(favorites, &QMenu::aboutToShow, this, [this, favorites] {
@@ -2795,7 +2812,30 @@ private:
         return joined && authenticatedDeviceReview && accountCapability("draft/message-redaction") &&
                capabilities.enabled("message-tags");
     }
+    // A script's "menu" block as menu entries; true when it added any.
+    bool addScriptMenu(QMenu& menu, const std::string& kind, const std::vector<std::string>& selection = {}) {
+        if (!scripts) return false;
+        const auto items = scripts->menu(kind, selection, joined ? currentChannel.toStdString() : std::string());
+        if (items.empty()) return false;
+        if (!menu.isEmpty()) menu.addSeparator();
+        std::function<void(QMenu&, const std::vector<comic_script::MenuItem>&)> fill =
+            [&](QMenu& into, const std::vector<comic_script::MenuItem>& list) {
+                for (const auto& item : list) {
+                    if (item.separator) { into.addSeparator(); continue; }
+                    const QString label = QString::fromStdString(item.label);
+                    if (item.id == 0) { fill(*into.addMenu(label), item.children); continue; }
+                    const int id = item.id;
+                    connect(into.addAction(label), &QAction::triggered, this, [this, id] { if (scripts) scripts->runMenu(id); });
+                }
+            };
+        fill(menu, items);
+        return true;
+    }
     void messageMenu(QMenu& menu, const TextTranscript::Entry& entry) {
+        messageTagMenu(menu, entry);
+        addScriptMenu(menu, joined ? "channel" : "status");
+    }
+    void messageTagMenu(QMenu& menu, const TextTranscript::Entry& entry) {
         if (!roomTagsAvailable() || !tagSafeId(entry.id)) return;
         const QString id = entry.id;
         connect(menu.addAction(tr("Reply")), &QAction::triggered, this, [this, id] { startReply(id); });

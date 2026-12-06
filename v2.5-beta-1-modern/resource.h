@@ -655,6 +655,9 @@
 #define IDC_SCRIPT_NAME                 1749
 #define IDC_SCRIPT_LANGUAGE             1750
 #define ID_VIEW_FLOOD                   42900
+#define ID_SCRIPT_MENU_HOLDER           45999
+#define ID_SCRIPT_MENU_FIRST            46000
+#define ID_SCRIPT_MENU_LAST             46999
 #define ID_VIEW_SCRIPTS                 42901
 #define IDC_AUTO_SCRIPTS                1751
 #define IDC_AUTO_FLOOD                  1752
