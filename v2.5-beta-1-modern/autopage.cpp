@@ -19,6 +19,7 @@
 #include "cdebug.h"
 #include "protsupp.h"
 #include "whisprbx.h"
+#include "mfcscript.h"
 
 
 // for ASSERT and FAIL
@@ -313,6 +314,7 @@ void CAutomationPage::OnOK()
 		theApp.m_uFloodFlags |= FLOOD_IGNORE;
 	else
 		theApp.m_uFloodFlags &= ~FLOOD_IGNORE;
+	FloodSettingsChanged();
 
 	CCSPropertyPage::OnOK();
 }

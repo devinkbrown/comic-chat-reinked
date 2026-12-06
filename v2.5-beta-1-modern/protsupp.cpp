@@ -34,6 +34,7 @@
 #include "chatview.h"
 #include "status.h"
 #include "../portable-client/sysinfo.h"
+#include "mfcscript.h"
 #include "../portable-client/version.h"
 #include "actions.h"
 #include <mbstring.h>
@@ -3164,6 +3165,7 @@ static BOOL SlashFlood(const char* szMesg)
 		theApp.m_uFloodFlags |= FLOOD_IGNORE;
 	else
 		theApp.m_uFloodFlags &= ~FLOOD_IGNORE;
+	FloodSettingsChanged();
 	CIrcPrint ircPrint;
 	ircPrint.SetFormat(PT_NOTINIT, NULL, ui::Tone::Text, 0, TRUE);
 	for (size_t reply = 0; reply < lines.size(); ++reply)

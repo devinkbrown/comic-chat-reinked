@@ -51,6 +51,7 @@
 #include <io.h>
 
 #include "backdrop.h"
+#include "mfcscript.h"
 
 #ifdef _DEBUG
 #define new DEBUG_NEW
@@ -107,6 +108,8 @@ BEGIN_MESSAGE_MAP(CChatApp, CWinApp)
 	ON_UPDATE_COMMAND_UI(ID_SESSION_DISCONNECT, OnUpdateDisconnect)
 	ON_COMMAND(ID_FAVORITES_OPENFAVORITES, OnFavoritesOpenfavorites)
 	ON_COMMAND(ID_VIEW_AUTOMATIONS, OnViewAutomations)
+	ON_COMMAND(ID_VIEW_FLOOD, OnViewFlood)
+	ON_COMMAND(ID_VIEW_SCRIPTS, OnViewScripts)
 	ON_COMMAND(ID_VIEW_OPTIONS, OnViewOptions)
 	ON_UPDATE_COMMAND_UI(ID_VIEW_AUTOMATIONS, OnUpdateViewAutomations)
 	ON_UPDATE_COMMAND_UI(ID_VIEW_OPTIONS, OnUpdateViewOptions)
@@ -1725,6 +1728,16 @@ void CChatApp::OnViewOptions()
 //Note that OnDefineMacro simply calls OnViewAutomations, since macros
 // are on the first page.  If this changes, we'll need to parameterize this
 // routine to take a start page number (call SetActivePage(n) before DoModal)
+
+void CChatApp::OnViewFlood()
+{
+	ShowFloodDialog(AfxGetMainWnd());
+}
+
+void CChatApp::OnViewScripts()
+{
+	ShowScriptsDialog(AfxGetMainWnd());
+}
 
 void CChatApp::OnViewAutomations() 
 {

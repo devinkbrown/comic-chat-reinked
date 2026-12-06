@@ -258,10 +258,8 @@ BEGIN
         MENUITEM "Turn O&ff Sounds",            ID_TURN_OFF_SOUNDS
         MENUITEM SEPARATOR
         MENUITEM "&Logon Notifications...",     ID_VIEW_LOGINNOTIFS
-        POPUP "M&acros"
-        BEGIN
-            MENUITEM "&Define Macro...",            ID_DEFINE_MACRO
-        END
+        MENUITEM "&Scripts...",                 ID_VIEW_SCRIPTS
+        MENUITEM "&Flood Protection...",        ID_VIEW_FLOOD
         MENUITEM "A&utomation...\tCtrl+L",      ID_VIEW_AUTOMATIONS
         MENUITEM "&Options...\tCtrl+Q",         ID_VIEW_OPTIONS
     END
@@ -433,10 +431,8 @@ BEGIN
         MENUITEM "Turn O&ff Sounds",            ID_TURN_OFF_SOUNDS
         MENUITEM SEPARATOR
         MENUITEM "&Logon Notifications...",     ID_VIEW_LOGINNOTIFS
-        POPUP "M&acros"
-        BEGIN
-            MENUITEM "&Define Macro...",            ID_DEFINE_MACRO
-        END
+        MENUITEM "&Scripts...",                 ID_VIEW_SCRIPTS
+        MENUITEM "&Flood Protection...",        ID_VIEW_FLOOD
         MENUITEM "A&utomation...\tCtrl+L",      ID_VIEW_AUTOMATIONS
         MENUITEM "&Options...\tCtrl+Q",         ID_VIEW_OPTIONS
     END
@@ -1385,6 +1381,109 @@ BEGIN
                     BS_AUTOCHECKBOX | WS_TABSTOP,7,127,123,10
     GROUPBOX        "Static",IDC_EDITPOS,7,7,284,115,NOT WS_VISIBLE
     DEFPUSHBUTTON   "OK",IDOK,241,125,50,14
+END
+
+IDD_FLOODDLG DIALOGEX 0, 0, 300, 336
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Flood Protection"
+FONT 9, "Segoe UI", 400, 0, 0x0
+BEGIN
+    CONTROL         "&Ignore people who flood",IDC_FLOOD_ENABLED,"Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP,10,8,280,10
+    GROUPBOX        "A flood is",IDC_FLOOD_LIMITS,10,22,280,162
+    LTEXT           "Lines from one person",IDC_STATIC,18,38,150,9
+    EDITTEXT        IDC_FLOOD_C0,172,36,40,12,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "in",IDC_STATIC,216,38,10,9
+    EDITTEXT        IDC_FLOOD_S0,228,36,36,12,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "s",IDC_STATIC,268,38,14,9
+    LTEXT           "Bytes of text from one person",IDC_STATIC,18,52,150,9
+    EDITTEXT        IDC_FLOOD_C1,172,50,40,12,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "in",IDC_STATIC,216,52,10,9
+    EDITTEXT        IDC_FLOOD_S1,228,50,36,12,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "s",IDC_STATIC,268,52,14,9
+    LTEXT           "The same line again",IDC_STATIC,18,66,150,9
+    EDITTEXT        IDC_FLOOD_C2,172,64,40,12,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "in",IDC_STATIC,216,66,10,9
+    EDITTEXT        IDC_FLOOD_S2,228,64,36,12,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "s",IDC_STATIC,268,66,14,9
+    LTEXT           "The same line from several people",IDC_STATIC,18,80,150,9
+    EDITTEXT        IDC_FLOOD_C3,172,78,40,12,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "in",IDC_STATIC,216,80,10,9
+    EDITTEXT        IDC_FLOOD_S3,228,78,36,12,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "s",IDC_STATIC,268,80,14,9
+    LTEXT           "CTCP requests from one person",IDC_STATIC,18,94,150,9
+    EDITTEXT        IDC_FLOOD_C4,172,92,40,12,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "in",IDC_STATIC,216,94,10,9
+    EDITTEXT        IDC_FLOOD_S4,228,92,36,12,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "s",IDC_STATIC,268,94,14,9
+    LTEXT           "Nick changes",IDC_STATIC,18,108,150,9
+    EDITTEXT        IDC_FLOOD_C5,172,106,40,12,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "in",IDC_STATIC,216,108,10,9
+    EDITTEXT        IDC_FLOOD_S5,228,106,36,12,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "s",IDC_STATIC,268,108,14,9
+    LTEXT           "Joins and leaves",IDC_STATIC,18,122,150,9
+    EDITTEXT        IDC_FLOOD_C6,172,120,40,12,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "in",IDC_STATIC,216,122,10,9
+    EDITTEXT        IDC_FLOOD_S6,228,120,36,12,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "s",IDC_STATIC,268,122,14,9
+    LTEXT           "Lines from everyone in the room",IDC_STATIC,18,136,150,9
+    EDITTEXT        IDC_FLOOD_C7,172,134,40,12,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "in",IDC_STATIC,216,136,10,9
+    EDITTEXT        IDC_FLOOD_S7,228,134,36,12,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "s",IDC_STATIC,268,136,14,9
+    LTEXT           "Hold back newcomers while the room floods for",IDC_STATIC,18,152,200,9
+    EDITTEXT        IDC_FLOOD_NEWCOMER,228,150,36,12,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "s",IDC_STATIC,268,152,14,9
+    LTEXT           "Ignore a flooder for",IDC_STATIC,18,168,200,9
+    EDITTEXT        IDC_FLOOD_MINUTES,228,166,36,12,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "min",IDC_STATIC,268,168,18,9
+    CONTROL         "&Pace what I send, so the server never drops me for flooding",
+                    IDC_FLOOD_PACE,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,10,190,280,10
+    GROUPBOX        "Ignored now",IDC_STATIC,10,206,280,98
+    LISTBOX         IDC_FLOOD_IGNORES,18,220,198,78,LBS_EXTENDEDSEL |
+                    LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON      "&Remove",IDC_FLOOD_REMOVE,222,220,60,14
+    PUSHBUTTON      "Remove &All",IDC_FLOOD_CLEAR,222,238,60,14
+    PUSHBUTTON      "Restore &Defaults",IDC_FLOOD_DEFAULTS,10,314,70,14
+    DEFPUSHBUTTON   "OK",IDOK,186,314,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,240,314,50,14
+END
+
+IDD_SCRIPTSDLG DIALOGEX 0, 0, 360, 292
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Scripts"
+FONT 9, "Segoe UI", 400, 0, 0x0
+BEGIN
+    CONTROL         "",IDC_SCRIPT_LIST,"SysListView32",LVS_REPORT |
+                    LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER |
+                    WS_TABSTOP,10,10,272,140
+    PUSHBUTTON      "&New...",IDC_SCRIPT_NEW,288,10,62,14
+    PUSHBUTTON      "&Edit",IDC_SCRIPT_EDIT,288,28,62,14
+    PUSHBUTTON      "&Reload",IDC_SCRIPT_RELOAD,288,46,62,14
+    PUSHBUTTON      "Reload A&ll",IDC_SCRIPT_RELOADALL,288,64,62,14
+    PUSHBUTTON      "Re&move...",IDC_SCRIPT_REMOVE,288,82,62,14
+    PUSHBUTTON      "Open &Folder",IDC_SCRIPT_FOLDER,288,136,62,14
+    LTEXT           "",IDC_SCRIPT_WHERE,10,156,340,18
+    LTEXT           "What scripts printed and reported:",IDC_STATIC,10,177,340,9
+    EDITTEXT        IDC_SCRIPT_LOG,10,188,340,76,ES_MULTILINE |
+                    ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL
+    PUSHBUTTON      "Close",IDCANCEL,300,272,50,14
+END
+
+IDD_SCRIPTNEW DIALOGEX 0, 0, 230, 98
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "New Script"
+FONT 9, "Segoe UI", 400, 0, 0x0
+BEGIN
+    LTEXT           "&Name",IDC_STATIC,10,10,50,9
+    EDITTEXT        IDC_SCRIPT_NAME,64,8,156,13,ES_AUTOHSCROLL
+    LTEXT           "&Language",IDC_STATIC,10,28,50,9
+    COMBOBOX        IDC_SCRIPT_LANGUAGE,64,26,156,100,CBS_DROPDOWNLIST |
+                    WS_VSCROLL | WS_TABSTOP
+    LTEXT           "mIRC scripts run inside Comic Chat. Python, JavaScript, Java and Rust scripts run with the language installed on this computer.",
+                    IDC_STATIC,10,46,210,26
+    DEFPUSHBUTTON   "OK",IDOK,116,78,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,170,78,50,14
 END
 
 IDD_SERVEREDIT DIALOGEX 0, 0, 260, 186

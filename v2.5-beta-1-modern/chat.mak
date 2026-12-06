@@ -256,6 +256,7 @@ OBJS= $(VIEW_OBJ) $(NAV_OBJ) $(PAIR_OBJ) \
 	"$(INTDIR)\panel.obj" \
 	"$(INTDIR)\print.obj" \
 	"$(INTDIR)\mfcscript.obj" \
+	"$(INTDIR)\mfcdialogs.obj" \
 	"$(INTDIR)\proppage.obj" \
 	"$(INTDIR)\protsupp.obj" \
 	"$(INTDIR)\query.obj" \

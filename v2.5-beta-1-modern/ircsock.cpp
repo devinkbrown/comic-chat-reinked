@@ -1196,6 +1196,7 @@ void CIrcSocket::SendPacedLines() {
 // The Automation options page sets on/off and how many lines in how long.
 bool CIrcSocket::FloodBlocked(const char* szLine) {
     auto& settings = m_floodState->guard.settings();
+    settings = FloodSettings();  // the Flood Protection dialog's settings
     settings.enabled = (theApp.m_uFloodFlags & FLOOD_IGNORE) != 0;
     if (theApp.m_uFloodCount > 1) settings.lines = theApp.m_uFloodCount;
     if (theApp.m_uFloodInterval > 0) settings.lineSeconds = theApp.m_uFloodInterval;

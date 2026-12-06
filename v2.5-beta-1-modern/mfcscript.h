@@ -18,3 +18,11 @@ void ScriptsDisconnected();
 // The scripts dialog needs the manager itself.
 namespace comic_script { class Manager; }
 comic_script::Manager* Scripts();
+
+// Flood protection's settings, kept in the registry; the Automation page's
+// on/off and line limit stay in step with them.
+namespace comic_flood { struct Settings; }
+comic_flood::Settings& FloodSettings();
+void FloodSettingsChanged();  // after /flood or the Automation page changed them
+void ShowFloodDialog(CWnd* parent);
+void ShowScriptsDialog(CWnd* parent);
