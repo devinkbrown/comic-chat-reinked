@@ -39,6 +39,7 @@ BEGIN_MESSAGE_MAP(CChildFrame, CMDIChildWnd)
 	ON_WM_WINDOWPOSCHANGING()
 	ON_WM_WINDOWPOSCHANGED()
 	ON_WM_DESTROY()
+	ON_WM_SYSCOMMAND()
 END_MESSAGE_MAP()
 
 /////////////////////////////////////////////////////////////////////////////
@@ -312,17 +313,8 @@ void CChildFrame::ActivateFrame(int nCmdShow)
 
 		if (!pDoc || !pDoc->m_bStatusView || nCmdShow != SW_SHOWNOACTIVATE)
 		{
-			if (theApp.m_bDoCB32 || (theApp.m_flags1 & F1_MAXMDI))
-				MDIMaximize();
-			else
-			{
-				// also maximize if 0 height.  This will happen when you accept an invitation with MainFrame closed
-				// should really choose a reasonable size, but not necessarily maximize
-				RECT r;
-				GetClientRect(&r);
-				if (r.bottom == 0) 
-					MDIMaximize();
-			}
+			// Rooms are tabs: always maximized in the main window.
+			MDIMaximize();
 		}
 		
 		if (pDoc && !pDoc->m_bStatusView)
@@ -347,14 +339,26 @@ void CChildFrame::GetMessageString( UINT nID, CString& rMessage ) const {
 	else CMDIChildWnd::GetMessageString(nID, rMessage);
 }
 
+// A room in the main window is a tab: it is not restored, minimized,
+// moved or sized on its own. Its own window does all of that.
+void CChildFrame::OnSysCommand(UINT nID, LPARAM lParam)
+{
+	const UINT command = nID & 0xFFF0;
+	if (!m_hwndTearOff && !TabsMoving() && !theApp.m_bEmbedded &&
+	    (command == SC_RESTORE || command == SC_MINIMIZE || command == SC_MOVE || command == SC_SIZE))
+		return;
+	CMDIChildWnd::OnSysCommand(nID, lParam);
+}
+
 void CChildFrame::OnClose() 
 {
 	CChatDoc *doc = (CChatDoc *) GetActiveDocument();
 	if (doc->m_bStatusView)
 	{
-		// The status window cannot be closed; minimize it instead.
+		// The status window cannot be closed; the next tab comes to the
+		// front instead.
 		if (!theApp.m_bEmbedded)
-			ShowWindow(SW_MINIMIZE);
+			NextTab(1);
 	}
 	else
 	{

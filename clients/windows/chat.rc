@@ -323,11 +323,11 @@ BEGIN
     END
     POPUP "&Window"
     BEGIN
-        MENUITEM "&Cascade",                    ID_WINDOW_CASCADE
-        MENUITEM "&Tile Horizontally",          ID_WINDOW_TILE_HORZ
-        MENUITEM "Tile &Vertically",            ID_WINDOW_TILE_VERT
-        MENUITEM "A&uto Tile",                  ID_WINDOW_TILE_AUTO
-        MENUITEM "&Arrange Icons",              ID_WINDOW_ARRANGE
+        MENUITEM "&Next Tab\tCtrl+Tab",         ID_WINDOW_NEXTTAB
+        MENUITEM "&Previous Tab\tCtrl+Shift+Tab", ID_WINDOW_PREVTAB
+        MENUITEM SEPARATOR
+        MENUITEM "Move to New &Window",         ID_WINDOW_TEAROFF
+        MENUITEM "Move &All Back to Main Window", ID_WINDOW_REATTACHALL
     END
     POPUP "&Help"
     BEGIN
@@ -714,6 +714,8 @@ BEGIN
     "X",            ID_EDIT_CUT,            VIRTKEY, CONTROL, NOINVERT
     "Y",            ID_ACTIONS_SAY,         VIRTKEY, CONTROL, NOINVERT
     "Z",            ID_EDIT_UNDO,           VIRTKEY, CONTROL, NOINVERT
+    0x09,           ID_WINDOW_NEXTTAB,      VIRTKEY, CONTROL, NOINVERT
+    0x09,           ID_WINDOW_PREVTAB,      VIRTKEY, SHIFT, CONTROL, NOINVERT
 END
 
 IDR_SRVR_INPLACE ACCELERATORS PRELOAD MOVEABLE PURE 
@@ -2344,6 +2346,10 @@ STRINGTABLE DISCARDABLE
 BEGIN
     ID_VIEW_LOGINNOTIFS     "Shows or hides the user logon notification dialog box.\nLogon Notifications"
     ID_WINDOW_TILE_AUTO     "Tiles windows automatically.\nAuto Tile"
+    ID_WINDOW_NEXTTAB       "Shows the next tab.\nNext Tab"
+    ID_WINDOW_PREVTAB       "Shows the previous tab.\nPrevious Tab"
+    ID_WINDOW_TEAROFF       "Moves this room into a window of its own.\nMove to New Window"
+    ID_WINDOW_REATTACHALL   "Makes every room in a window of its own a tab again.\nMove All Back to Main Window"
     ID_TURN_OFF_SOUNDS      "Turns off any sounds currently playing.\nTurn off sounds"
 END
 

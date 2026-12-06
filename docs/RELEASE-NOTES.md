@@ -72,7 +72,16 @@ properties.
   window of its own, with its own taskbar button. Drag that window's title
   back onto the tab bar, or choose **Move Back to Main Window** on its window
   menu, to make it a tab again. Closing the window leaves the room, as closing
-  its tab does; the main window always keeps at least one tab.
+  its tab does; the main window always keeps at least one tab. Room windows
+  have the program's icon and the same title bar and backdrop as the main
+  window.
+- **Rooms are tabs** in `CChat.exe`, the way current Windows programs work:
+  a room always fills the main window under its tab, and is never shown as a
+  small window inside it with the old-style caption, minimized to an icon,
+  cascaded or tiled. The **Window** menu now has Next Tab (Ctrl+Tab),
+  Previous Tab (Ctrl+Shift+Tab), Move to New Window, Move All Back to Main
+  Window, and every room, including those in windows of their own. Closing the
+  status tab shows the next tab instead of minimizing it.
 - **Tab menus** in `CChat.exe`: right-click a tab for
   Move to New Window, and Room Properties, Leave Room and Leave Other Rooms
   for a room, or Room List for a server's status tab.
@@ -98,9 +107,10 @@ properties.
     smooth, anti-aliased corners.
   - The comic, member list and compose panes have rounded frames, and the
     compose box shows an accent underline while you type in it.
-  - The title bar's menus and title are drawn in full-strength text whenever
-    the window (or one of its own windows) is in front; they no longer look
-    faded while you use the program.
+  - The title bar's menus are drawn in full-strength text whenever the window
+    (or one of its own windows) is in front; they no longer look faded while
+    you use the program. The window's title is centred in the title bar, in a
+    quieter colour, instead of sitting against the menus.
   - Dialogs no longer have the old **?** button, which opened help files
     current Windows cannot show.
   - Tooltips with Windows 11's rounded corners.
@@ -210,6 +220,9 @@ the two modernized companion files moved into `clients/windows/core`.
   `clients/windows/assets/original/`. The snapshots remain in this
   repository's git history and in Microsoft's
   [microsoft/comic-chat](https://github.com/microsoft/comic-chat).
+- **Cascade, Tile Horizontally, Tile Vertically, Auto Tile and Arrange
+  Icons** from the Windows client's Window menu: rooms are tabs, or windows of
+  their own.
 - **Macros.** The Member > Macros menu, Define Macro dialog and the Alt+0 to
   Alt+9 keys of the Windows client. Scripts do all of that; saved macros are
   converted into `macros.mrc` the first time the client starts, and automation

@@ -521,6 +521,7 @@ extern CChildFrame* g_pNotedFrame;
 namespace {
 
 const UINT kReattachCommand = 0x0110;		// on the window menu
+int g_tabsMoving = 0;			// DetachTab and ReattachTab may restore a frame
 const UINT WM_TEAROFF_REATTACH = WM_APP + 0x3A1;
 
 class CTearOffWnd : public CWnd
@@ -765,8 +766,14 @@ BOOL DetachTab(CChatDoc *pDoc, CPoint ptScreen, BOOL bFollowMouse)
 		delete host;
 		return FALSE;
 	}
-	host->SetIcon(main->GetIcon(TRUE), TRUE);
-	host->SetIcon(main->GetIcon(FALSE), FALSE);
+	// The program's icon, and the title bar and backdrop the main window has.
+	const HICON bigIcon = (HICON) ::LoadImage(AfxGetResourceHandle(), MAKEINTRESOURCE(IDR_MAINFRAME), IMAGE_ICON,
+	                                          ::GetSystemMetrics(SM_CXICON), ::GetSystemMetrics(SM_CYICON), LR_SHARED);
+	const HICON smallIcon = (HICON) ::LoadImage(AfxGetResourceHandle(), MAKEINTRESOURCE(IDR_MAINFRAME), IMAGE_ICON,
+	                                            ::GetSystemMetrics(SM_CXSMICON), ::GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+	host->SetIcon(bigIcon ? bigIcon : main->GetIcon(TRUE), TRUE);
+	host->SetIcon(smallIcon ? smallIcon : main->GetIcon(FALSE), FALSE);
+	ui::ThemeFrame(host->m_hWnd);
 	if (CMenu* system = host->GetSystemMenu(FALSE))
 	{
 		system->InsertMenu(0, MF_BYPOSITION | MF_STRING, kReattachCommand, "Move Back to &Main Window");
@@ -787,6 +794,7 @@ BOOL DetachTab(CChatDoc *pDoc, CPoint ptScreen, BOOL bFollowMouse)
 				next = bar->GetTabDoc(min(tab, count - 1));
 		}
 	}
+	g_tabsMoving++;
 	BOOL maximized = FALSE;
 	const HWND active = (HWND) ::SendMessage(client, WM_MDIGETACTIVE, 0, (LPARAM) &maximized);
 	if (active == child->m_hWnd)
@@ -815,6 +823,7 @@ BOOL DetachTab(CChatDoc *pDoc, CPoint ptScreen, BOOL bFollowMouse)
 	                child->m_dwMdiExStyle & ~(WS_EX_MDICHILD | WS_EX_CLIENTEDGE | WS_EX_WINDOWEDGE | WS_EX_DLGMODALFRAME));
 	host->m_child = child;
 	::SetParent(child->m_hWnd, host->m_hWnd);
+	g_tabsMoving--;
 	CRect inside;
 	host->GetClientRect(&inside);
 	child->SetWindowPos(NULL, 0, 0, inside.Width(), inside.Height(),
@@ -841,6 +850,7 @@ void ReattachTab(CChildFrame *pFrame, BOOL bShow)
 	CTearOffWnd* host = (CTearOffWnd*) CWnd::FromHandlePermanent(hostWnd);
 	if (host)
 		host->m_child = NULL;
+	g_tabsMoving++;
 	if (main)
 	{
 		const HWND client = main->m_hWndMDIClient;
@@ -878,10 +888,191 @@ void ReattachTab(CChildFrame *pFrame, BOOL bShow)
 	}
 	else
 		pFrame->m_hwndTearOff = NULL;
+	g_tabsMoving--;
 	if (host)
 		host->DestroyWindow();
 	else if (::IsWindow(hostWnd))
 		::DestroyWindow(hostWnd);
+}
+
+BOOL TabsMoving()
+{
+	return g_tabsMoving > 0;
+}
+
+// Every room and status window, wherever it is.
+static void AllChatDocs(CArray<CChatDoc*, CChatDoc*>& docs)
+{
+	CWinApp* app = AfxGetApp();
+	POSITION tpos = app->GetFirstDocTemplatePosition();
+	while (tpos)
+	{
+		CDocTemplate* tmpl = app->GetNextDocTemplate(tpos);
+		POSITION dpos = tmpl->GetFirstDocPosition();
+		while (dpos)
+		{
+			CDocument* doc = tmpl->GetNextDoc(dpos);
+			if (doc && doc->IsKindOf(RUNTIME_CLASS(CChatDoc)))
+				docs.Add((CChatDoc*) doc);
+		}
+	}
+}
+
+static CChildFrame* FrameOf(CChatDoc* doc)
+{
+	CFrameWnd* frame = doc && doc->m_client ? doc->m_client->GetParentFrame() : NULL;
+	return DYNAMIC_DOWNCAST(CChildFrame, frame);
+}
+
+// Brings a room to the front, as a tab or as its own window.
+static void ShowRoom(CChatDoc* doc)
+{
+	CChildFrame* frame = FrameOf(doc);
+	if (!frame)
+		return;
+	if (frame->m_hwndTearOff)
+	{
+		if (::IsIconic(frame->m_hwndTearOff))
+			::ShowWindow(frame->m_hwndTearOff, SW_RESTORE);
+		::SetForegroundWindow(frame->m_hwndTearOff);
+		return;
+	}
+	ActivateWindow(doc);
+	if (CMDIFrameWnd* main = MainFrame())
+	{
+		if (main->IsIconic())
+			main->ShowWindow(SW_RESTORE);
+		main->SetForegroundWindow();
+	}
+}
+
+void NextTab(int step)
+{
+	CTabBar* bar = GetTabBar();
+	if (!bar || !bar->GetSafeHwnd())
+		return;
+	const int count = bar->m_tabCtrl.GetItemCount();
+	if (count < 1)
+		return;
+	// From a room in its own window, the tab in front of the main window.
+	const CChildFrame* noted = g_pNotedFrame;
+	int sel = bar->m_tabCtrl.GetCurSel();
+	if (sel < 0)
+		sel = 0;
+	else if (!noted || !noted->m_hwndTearOff)
+		sel = (sel + step + count) % count;
+	ShowRoom(bar->GetTabDoc(sel));
+}
+
+BOOL CanTearOffCurrent()
+{
+	CTabBar* bar = GetTabBar();
+	CChildFrame* frame = FrameOf(GetChatDoc());
+	return frame && !frame->m_hwndTearOff && bar && bar->GetSafeHwnd() &&
+	       bar->m_tabCtrl.GetItemCount() > 1 && !theApp.m_bEmbedded;
+}
+
+void TearOffCurrent()
+{
+	CMDIFrameWnd* main = MainFrame();
+	if (!main || !CanTearOffCurrent())
+		return;
+	// The new window lands over the main window's rooms, a little in.
+	CPoint at(DpiScale(160), DpiScale(48));
+	::ClientToScreen(main->m_hWndMDIClient, &at);
+	DetachTab(GetChatDoc(), at, FALSE);
+}
+
+BOOL AnyTornOff()
+{
+	CArray<CChatDoc*, CChatDoc*> docs;
+	AllChatDocs(docs);
+	for (int i = 0; i < docs.GetSize(); i++)
+	{
+		CChildFrame* frame = FrameOf(docs[i]);
+		if (frame && frame->m_hwndTearOff)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+void ReattachAll()
+{
+	CArray<CChatDoc*, CChatDoc*> docs;
+	AllChatDocs(docs);
+	for (int i = 0; i < docs.GetSize(); i++)
+	{
+		CChildFrame* frame = FrameOf(docs[i]);
+		if (frame && frame->m_hwndTearOff)
+			ReattachTab(frame, TRUE);
+	}
+}
+
+static CArray<CChatDoc*, CChatDoc*> g_menuRooms;	// as the Window menu lists them
+
+void FillWindowMenu(CMenu* pPopup)
+{
+	// After Move All Back to Main Window: a line, then every room.
+	int keep = -1;
+	for (int i = 0; i < (int) pPopup->GetMenuItemCount(); i++)
+		if (pPopup->GetMenuItemID(i) == ID_WINDOW_REATTACHALL)
+			keep = i + 1;
+	if (keep < 0)
+		return;
+	while ((int) pPopup->GetMenuItemCount() > keep)
+		pPopup->RemoveMenu(keep, MF_BYPOSITION);
+	g_menuRooms.RemoveAll();
+
+	// The tabs in their order, then the rooms in windows of their own.
+	CTabBar* bar = GetTabBar();
+	if (bar && bar->GetSafeHwnd())
+		for (int i = 0; i < bar->m_tabCtrl.GetItemCount(); i++)
+			if (CChatDoc* doc = bar->GetTabDoc(i))
+				g_menuRooms.Add(doc);
+	CArray<CChatDoc*, CChatDoc*> docs;
+	AllChatDocs(docs);
+	for (int i = 0; i < docs.GetSize(); i++)
+	{
+		CChildFrame* frame = FrameOf(docs[i]);
+		if (frame && frame->m_hwndTearOff)
+			g_menuRooms.Add(docs[i]);
+	}
+	if (!g_menuRooms.GetSize())
+		return;
+	pPopup->AppendMenu(MF_SEPARATOR);
+	CChatDoc* current = GetChatDoc();
+	const int most = ID_WINDOW_ROOM_LAST - ID_WINDOW_ROOM_FIRST + 1;
+	for (int i = 0; i < g_menuRooms.GetSize() && i < most; i++)
+	{
+		CChatDoc* doc = g_menuRooms[i];
+		CString title = doc->GetTitle();
+		title.Replace("&", "&&");
+		CString text;
+		if (i < 9)
+			text.Format("&%d %s", i + 1, (LPCTSTR) title);
+		else
+			text = title;
+		CChildFrame* frame = FrameOf(doc);
+		if (frame && frame->m_hwndTearOff)
+			text += "\t(own window)";
+		pPopup->AppendMenu(MF_STRING | (doc == current ? MF_CHECKED : 0), ID_WINDOW_ROOM_FIRST + i, text);
+	}
+}
+
+void ChooseWindowMenuRoom(UINT nID)
+{
+	const int index = (int) nID - ID_WINDOW_ROOM_FIRST;
+	if (index < 0 || index >= g_menuRooms.GetSize())
+		return;
+	// Only if it is still open.
+	CArray<CChatDoc*, CChatDoc*> docs;
+	AllChatDocs(docs);
+	for (int i = 0; i < docs.GetSize(); i++)
+		if (docs[i] == g_menuRooms[index])
+		{
+			ShowRoom(docs[i]);
+			return;
+		}
 }
 
 void NoteMainWindowActive()

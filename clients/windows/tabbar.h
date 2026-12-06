@@ -87,4 +87,16 @@ void ReattachTab(CChildFrame *pFrame, BOOL bShow);
 // The main window came to the front: its room is the current one again.
 void NoteMainWindowActive();
 
+// The Window menu. Rooms are always tabs (maximized in the main window) or
+// windows of their own; nothing is cascaded, tiled or minimized.
+void NextTab(int step);
+BOOL CanTearOffCurrent();
+void TearOffCurrent();
+BOOL AnyTornOff();
+void ReattachAll();
+void FillWindowMenu(CMenu* pPopup);		// the list of rooms at its end
+void ChooseWindowMenuRoom(UINT nID);
+// While a tab is moved out or back, the room's frame may be restored.
+BOOL TabsMoving();
+
 #endif // __TABBAR_H__

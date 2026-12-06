@@ -1055,6 +1055,12 @@
 #define ID_MEMBERADMIN_MACROS           42833
 #define ID_VIEW_LOGINNOTIFS             42834
 #define ID_WINDOW_TILE_AUTO             42835
+#define ID_WINDOW_NEXTTAB               42869
+#define ID_WINDOW_PREVTAB               42870
+#define ID_WINDOW_TEAROFF               42871
+#define ID_WINDOW_REATTACHALL           42872
+#define ID_WINDOW_ROOM_FIRST            42940
+#define ID_WINDOW_ROOM_LAST             42979
 #define ID_TURN_OFF_SOUNDS              42836
 #define ID_FAVORITES                    44000
 #define ID_FAVORITES_LAST               44199
@@ -1276,7 +1282,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_3D_CONTROLS                     1
 #define _APS_NEXT_RESOURCE_VALUE        299
-#define _APS_NEXT_COMMAND_VALUE         42869
+#define _APS_NEXT_COMMAND_VALUE         42873
 #define _APS_NEXT_CONTROL_VALUE         1368
 #define _APS_NEXT_SYMED_VALUE           103
 #endif

@@ -48,6 +48,7 @@ IMPLEMENT_DYNAMIC(CMainFrame, CMDIFrameWnd)
 void CMainFrame::OnInitMenuPopup(CMenu* pPopupMenu, UINT nIndex, BOOL bSysMenu)
 {
 	if (!bSysMenu) ScriptsInitMenuPopup(pPopupMenu);
+	if (!bSysMenu) FillWindowMenu(pPopupMenu);
 	CMDIFrameWnd::OnInitMenuPopup(pPopupMenu, nIndex, bSysMenu);
 }
 
@@ -69,6 +70,13 @@ BEGIN_MESSAGE_MAP(CMainFrame, CMDIFrameWnd)
 	ON_COMMAND_EX(ID_WINDOW_TILE_HORZ, OnMDIWindowCmd)
 	ON_COMMAND_EX(ID_WINDOW_TILE_VERT, OnMDIWindowCmd)
 	ON_COMMAND(ID_WINDOW_TILE_AUTO, OnWindowTileAuto)
+	ON_COMMAND(ID_WINDOW_NEXTTAB, OnWindowNextTab)
+	ON_COMMAND(ID_WINDOW_PREVTAB, OnWindowPrevTab)
+	ON_COMMAND(ID_WINDOW_TEAROFF, OnWindowTearOff)
+	ON_UPDATE_COMMAND_UI(ID_WINDOW_TEAROFF, OnUpdateWindowTearOff)
+	ON_COMMAND(ID_WINDOW_REATTACHALL, OnWindowReattachAll)
+	ON_UPDATE_COMMAND_UI(ID_WINDOW_REATTACHALL, OnUpdateWindowReattachAll)
+	ON_COMMAND_RANGE(ID_WINDOW_ROOM_FIRST, ID_WINDOW_ROOM_LAST, OnWindowRoom)
 	ON_UPDATE_COMMAND_UI(ID_WINDOW_TILE_AUTO, OnUpdateWindowTileAuto)
 	ON_WM_SIZE()
 	ON_WM_QUERYNEWPALETTE()
@@ -121,6 +129,15 @@ LRESULT CMainFrame::OnHideChildMenu(WPARAM, LPARAM)
 
 LRESULT CMdiMenuWatch::WindowProc(UINT message, WPARAM wParam, LPARAM lParam)
 {
+	// Behind the tabs: the theme's window colour, not the old grey workspace.
+	if (message == WM_ERASEBKGND)
+	{
+		CRect rect;
+		GetClientRect(&rect);
+		::SetBkColor((HDC) wParam, ui::Window());
+		::ExtTextOut((HDC) wParam, 0, 0, ETO_OPAQUE, &rect, NULL, 0, NULL);
+		return 1;
+	}
 	const LRESULT result = CWnd::WindowProc(message, wParam, lParam);
 	if ((message == WM_MDISETMENU || message == WM_MDIREFRESHMENU) && m_pFrame)
 		m_pFrame->AdoptMenu();
@@ -787,14 +804,27 @@ CCmdUI* pCmdUI)
 	pCmdUI->SetCheck ((theApp.m_flags0 & F0_AUTOARRANGEWNDS) != 0);
 }
 
-void 
+// Rooms are tabs now, so nothing is tiled; Auto Tile from older versions is
+// left alone in the settings but no longer acts.
+void
 CMainFrame::AutoArrangeWindows()
 {
-	if ((theApp.m_flags0 & F0_AUTOARRANGEWNDS) != 0)
-	{
-		PostMessage (WM_COMMAND, 
-			((theApp.m_flags0 & F0_AUTOARRANGEISVERT) != 0) ? ID_WINDOW_TILE_VERT : ID_WINDOW_TILE_HORZ);
-	}
+}
+
+void CMainFrame::OnWindowNextTab()		{ NextTab(1); }
+void CMainFrame::OnWindowPrevTab()		{ NextTab(-1); }
+void CMainFrame::OnWindowTearOff()		{ TearOffCurrent(); }
+void CMainFrame::OnWindowReattachAll()	{ ReattachAll(); }
+void CMainFrame::OnWindowRoom(UINT nID)	{ ChooseWindowMenuRoom(nID); }
+
+void CMainFrame::OnUpdateWindowTearOff(CCmdUI* pCmdUI)
+{
+	pCmdUI->Enable(CanTearOffCurrent());
+}
+
+void CMainFrame::OnUpdateWindowReattachAll(CCmdUI* pCmdUI)
+{
+	pCmdUI->Enable(AnyTornOff());
 }
 
 void 

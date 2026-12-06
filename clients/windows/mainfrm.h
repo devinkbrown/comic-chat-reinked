@@ -94,6 +94,13 @@ protected:
 	afx_msg BOOL OnMDIWindowCmd(UINT nID);
 	afx_msg void OnWindowTileAuto();
 	afx_msg void OnUpdateWindowTileAuto(CCmdUI* pCmdUI);
+	afx_msg void OnWindowNextTab();
+	afx_msg void OnWindowPrevTab();
+	afx_msg void OnWindowTearOff();
+	afx_msg void OnUpdateWindowTearOff(CCmdUI* pCmdUI);
+	afx_msg void OnWindowReattachAll();
+	afx_msg void OnUpdateWindowReattachAll(CCmdUI* pCmdUI);
+	afx_msg void OnWindowRoom(UINT nID);
 	afx_msg void OnSize(UINT type, int cx, int cy);
 	afx_msg void OnSysColorChange();
 	afx_msg void OnMenuSelect(UINT nItemID, UINT nFlags, HMENU hSysMenu);

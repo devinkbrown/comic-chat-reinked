@@ -478,13 +478,22 @@ void CTitleBar::Render(CDC& dc, const CRect& client, COLORREF back)
 		            DT_SINGLELINE | DT_CENTER | DT_VCENTER | (m_bCues ? 0 : DT_HIDEPREFIX));
 	}
 
-	// The window title, in the space left over.
-	CRect title(right + DpiScale(16), 0, ButtonRect(HTMINBUTTON).left - DpiScale(8), client.bottom);
-	if (title.Width() > DpiScale(40))
+	// The window title, centred in the bar as Windows 11 apps with menus in
+	// the title bar have it, in a quieter colour than the menus, and moved
+	// over (or shortened, or left out) rather than crowd them.
+	CRect space(right + DpiScale(32), 0, ButtonRect(HTMINBUTTON).left - DpiScale(16), client.bottom);
+	if (space.Width() > DpiScale(64))
 	{
 		CString caption;
 		GetParent()->GetWindowText(caption);
-		dc.SetTextColor(m_bActive ? text : quiet);
+		CRect measure(0, 0, 0, 0);
+		dc.DrawText(caption, &measure, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+		const int width = min(measure.Width(), space.Width());
+		int left = (client.Width() - width) / 2;
+		left = max(left, space.left);
+		left = min(left, space.right - width);
+		CRect title(left, 0, left + width, client.bottom);
+		dc.SetTextColor(m_bActive ? ui::Mix(text, back, 20) : quiet);
 		dc.DrawText(caption, &title, DT_SINGLELINE | DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
 	}
 
