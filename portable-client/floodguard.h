@@ -112,10 +112,12 @@ private:
     std::map<std::string, std::vector<std::string>> spamMasks_;    // line -> masks that said it
     Times room_;
     std::optional<Clock::time_point> floodedUntil_;
+    Clock::time_point sweptAt_{};  // when ignores and hosts were last swept
     Clock::time_point penalty_{};
 
     Verdict ignoreFor(const std::string& mask, const std::string& reason, Clock::time_point now);
     void prune(Clock::time_point now);
+    void sweep(Clock::time_point now);
 };
 
 // The /flood, /ignore and /unignore commands, the same in every client.

@@ -105,6 +105,32 @@ The same flood protection in every client (`portable-client/floodguard.cpp`):
   `/unignore nick|mask|all`. In the Windows client, the Automation options
   page's flood setting turns it on and off and sets how many lines in how many
   seconds; its ignores are now timed, not permanent.
+- **Flood Protection...** (View in the Windows client, Tools in the Qt, GTK
+  and Mac clients) sets every limit and lists who is ignored.
+
+### Scripting
+
+See the [scripting guide](SCRIPTING.md).
+
+- **mIRC scripts** (`.mrc`) run in every client with a built-in interpreter:
+  aliases, remote events, `ctcp` and `raw` handlers, groups, `if`/`while`,
+  global and local variables, timers, hash tables, ini and text files, user
+  levels, `/signal`, `$regex` and more than 150 identifiers. Scripts cannot
+  run programs, open sockets or load DLLs.
+- **Python, JavaScript, Java and Rust** scripts run as their own processes,
+  with a small library for each language that the client writes into the
+  scripts folder. Java and Rust scripts are compiled when they change.
+- **Scripts...** (View in the Windows client, Tools in the others) lists the
+  scripts and their status, makes, edits, reloads and removes them, and shows
+  their output.
+- What scripts send is paced by flood protection.
+
+### IRC servers
+
+UnrealIRCd 6, Solanum and InspIRCd 4 are supported: capability
+negotiation, their `005` settings, ranks (`~&@%+`) with multi-prefix `NAMES`,
+channel modes, extended bans, nickname changes, invites and their error
+replies. CI builds each server and runs the shared IRC core against it.
 
 ### Onyx
 
@@ -120,6 +146,10 @@ Windows client.
   `v2.5-beta-1-modern/assets/original/`. The snapshots remain in this
   repository's git history and in Microsoft's
   [microsoft/comic-chat](https://github.com/microsoft/comic-chat).
+- **Macros.** The Member > Macros menu, Define Macro dialog and the Alt+0 to
+  Alt+9 keys of the Windows client. Scripts do all of that; saved macros are
+  converted into `macros.mrc` the first time the client starts, and automation
+  rules that ran a macro run its alias.
 - The 1998 anti-piracy warning in the About boxes, which no longer applies to
   MIT-licensed code; the dedication takes its place.
 

@@ -63,7 +63,9 @@ The full list is in the [3.0 release notes](docs/RELEASE-NOTES.md). In short:
 - **Your comic, your way.** Light and dark themes, four balloon styles (Classic, Rounded, Square, Soft), and **Panels per Row**: automatic, or 1 to 6 panels across, with Small, Classic or Large panels.
 - **Onyx.** Accounts, protected (end-to-end encrypted) rooms, device review and room voice and video calls.
 - **`/sysinfo`.** Share your system and client statistics in a room, like mIRC's moo.dll. See [below](#sysinfo).
-- **Flood protection.** People who flood the room are ignored for a few minutes, and what you send is paced so the server never drops you for flooding. See [below](#flood-protection).
+- **Flood protection.** People who flood the room are ignored for a few minutes, and what you send is paced so the server never drops you for flooding. A Flood Protection dialog sets every limit. See [below](#flood-protection).
+- **Scripting.** mIRC scripts run in every client, and Python, JavaScript, Java and Rust scripts run alongside it, managed from a Scripts dialog. They replace the old macros. See [below](#scripting).
+- **UnrealIRCd, Solanum and InspIRCd.** Their ranks, channel modes and extended bans are understood, and CI tests the shared IRC core against all three.
 - **Older code removed.** The untouched 1996–1998 source snapshots are gone from the tree; see [History](#history).
 
 ### /sysinfo
@@ -95,6 +97,26 @@ disconnected for excess flood.
 - **/ignore nick** (or a mask such as `*!*@host`) **[minutes]** ignores someone
   yourself; with no minutes, until you **/unignore** them. **/ignore** alone lists them.
 - **/unignore nick**, a mask, or **all** lets them back.
+
+**Flood Protection...** (View in the Windows client, Tools in the others) sets
+each limit: lines, text, repeats, spam, CTCP, nick changes, joins and leaves,
+the whole room, how long people are ignored, and the pacing of what you send.
+It also lists who is ignored, so you can let them back.
+
+### Scripting
+
+Every client runs **mIRC scripts** (`.mrc`) with its own interpreter:
+aliases, `on TEXT`/`JOIN`/... events, `ctcp` and `raw` handlers, groups,
+variables, timers, hash tables, ini files and a long list of identifiers.
+**Python**, **JavaScript**, **Java** and **Rust** scripts run as their own
+processes with the language you have installed, using a small library the
+client provides. **Scripts...** (View in the Windows client, Tools in the
+others) lists them, makes new ones, edits, reloads and turns them off and on.
+The [scripting guide](docs/SCRIPTING.md) has the details.
+
+Scripts replace the **macros** of Comic Chat 1996 to 2.5 (Alt+0 to Alt+9 canned
+lines). The Windows client turns your saved macros into `macros.mrc` the first
+time it starts.
 
 ## How Comic Chat works
 
@@ -205,6 +227,7 @@ releases.
 | [v2.5-beta-1-modern/README.md](v2.5-beta-1-modern/README.md) | The Windows client: features, building, tests, limitations. |
 | [docs/MODERNIZATION.md](docs/MODERNIZATION.md) | How the classic 1.0 client was brought to current Windows. |
 | [docs/CHARACTER-ART.md](docs/CHARACTER-ART.md) | Character file format and the remastering tools. |
+| [docs/SCRIPTING.md](docs/SCRIPTING.md) | mIRC, Python, JavaScript, Java and Rust scripts. |
 | [docs/tls.md](docs/tls.md) | TLS, ArmorTLS and post-quantum key exchange. |
 | [docs/dpi-awareness.md](docs/dpi-awareness.md) | High-DPI support in the Windows clients. |
 | [docs/UNOFFICIAL-RELEASE.md](docs/UNOFFICIAL-RELEASE.md) | Packaging and publishing a release. |

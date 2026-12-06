@@ -101,7 +101,7 @@ Verdict Guard::ignoreFor(const std::string& mask, const std::string& reason, Clo
     verdict.mask = mask;
     verdict.reason = reason;
     auto& entry = ignores_[lower(mask)];
-    verdict.ignoredNow = entry.mask.empty();
+    verdict.ignoredNow = entry.mask.empty() || (entry.until && *entry.until <= now);
     entry.mask = mask;
     entry.reason = reason;
     entry.until = now + std::chrono::minutes(std::max(1, settings_.ignoreMinutes));
@@ -109,11 +109,12 @@ Verdict Guard::ignoreFor(const std::string& mask, const std::string& reason, Clo
 }
 
 void Guard::prune(Clock::time_point now) {
-    for (auto it = ignores_.begin(); it != ignores_.end();)
-        it = it->second.until && *it->second.until <= now ? ignores_.erase(it) : std::next(it);
-    const auto stale = now - std::chrono::minutes(10);
-    for (auto host = hosts_.begin(); host != hosts_.end();)
-        host = host->second.last < stale ? hosts_.erase(host) : std::next(host);
+    // Sweeping every host is the costly part in a big room, and expired
+    // entries do no harm for a moment, so it happens once a second.
+    if (now - sweptAt_ >= std::chrono::seconds(1) || now < sweptAt_) {
+        sweptAt_ = now;
+        sweep(now);
+    }
     const auto since = now - std::chrono::seconds(settings_.spamSeconds);
     while (!spam_.empty() && spam_.front().first < since) {
         auto found = spamMasks_.find(spam_.front().second);
@@ -124,6 +125,14 @@ void Guard::prune(Clock::time_point now) {
         spam_.pop_front();
     }
     if (floodedUntil_ && *floodedUntil_ <= now) floodedUntil_.reset();
+}
+
+void Guard::sweep(Clock::time_point now) {
+    for (auto it = ignores_.begin(); it != ignores_.end();)
+        it = it->second.until && *it->second.until <= now ? ignores_.erase(it) : std::next(it);
+    const auto stale = now - std::chrono::minutes(10);
+    for (auto host = hosts_.begin(); host != hosts_.end();)
+        host = host->second.last < stale ? hosts_.erase(host) : std::next(host);
 }
 
 bool Guard::ignored(const std::string& nick, const std::string& userhost, Clock::time_point now) const {

@@ -256,6 +256,25 @@ Encrypted Onyx rooms are not paced.
 **/flood** [on | off | list | clear], **/ignore** [nick or mask [minutes]] and
 **/unignore** nick, mask or all work as in the other clients.
 
+**View > Flood Protection...** (also on the Automation page) sets every limit
+and lists who is ignored. The settings are saved in the registry value `Flood`
+and kept in step with the Automation page's own setting.
+
+## Scripting
+
+`mfcscript.cpp` runs the shared scripting core (`../portable-client/scripting.cpp`
+and `msl.cpp`): mIRC scripts, and Python, JavaScript, Java and Rust scripts as
+their own processes, from `%APPDATA%\Comic Chat\Scripts`. Server lines reach
+scripts after flood protection; typed lines go to them before they are sent.
+What scripts say to the open room appears in the comic. **View > Scripts...**
+(also on the Automation page) manages them. See
+[../docs/SCRIPTING.md](../docs/SCRIPTING.md).
+
+The macros of the original (Member > Macros, Define Macro, Alt+0 to Alt+9 and
+Ctrl+M) are gone. The first start converts saved macros into `macros.mrc`, one
+alias each, and sets the registry value `MacrosConverted`; automation rules
+that ran a macro now run its alias.
+
 ## System information: /sysinfo
 
 Like mIRC's moo.dll, **/sysinfo** says your system and client statistics in the

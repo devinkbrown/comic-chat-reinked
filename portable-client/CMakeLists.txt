@@ -5,6 +5,20 @@ set(CMAKE_CXX_STANDARD 26)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Release builds optimize across files (LTO) where the toolchain can.
+option(COMIC_CHAT_LTO "Link-time optimization for release builds" ON)
+if(COMIC_CHAT_LTO)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT comic_chat_ipo OUTPUT comic_chat_ipo_error LANGUAGES CXX)
+    if(comic_chat_ipo)
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO ON)
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_MINSIZEREL ON)
+    else()
+        message(STATUS "No link-time optimization: ${comic_chat_ipo_error}")
+    endif()
+endif()
+
 add_library(comic_chat_ircv3 ircv3.cpp)
 target_include_directories(comic_chat_ircv3 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 

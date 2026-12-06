@@ -52,7 +52,11 @@ Nothing is sent unless you type the command, and the lines never include the com
 
 Outgoing, lines are paced like the server's own penalty clock (2 seconds plus a little per byte, with 10 seconds of allowance), so a paste goes out a few lines at once and then about one line every two seconds. Protocol lines (PONG, CAP, history requests, typing) are never held.
 
-**/flood** [on | off | list | clear], **/ignore** [nick or mask [minutes]] and **/unignore** nick, mask or all work in every client. The on/off choice is remembered.
+**/flood** [on | off | list | clear], **/ignore** [nick or mask [minutes]] and **/unignore** nick, mask or all work in every client. The on/off choice is remembered. **Tools > Flood Protection...** (`qt_dialogs.cpp`, and the GTK and Mac windows) sets each limit and lists the ignores.
+
+## Scripting
+
+`scripting.cpp` (the manager), `msl.cpp` (the mIRC interpreter), `script_process.cpp` (Python, JavaScript, Java and Rust processes) and `script_api.cpp` (each language's library) are shared by every client. The client hands the manager every line from the server after flood protection and every line the user types, and implements `comic_script::Host` so scripts can talk. **Tools > Scripts...** manages them. See [docs/SCRIPTING.md](../docs/SCRIPTING.md); `scripting_test` covers the interpreter, the process scripts and macro conversion.
 
 ## Native interfaces: macOS (AppKit) and GTK 4
 

@@ -551,6 +551,13 @@ struct Handler {
     std::string group;
     Body body;
     int line = 0;
+    // The compiled /regex/, made the first time the handler is tried.
+    struct Compiled {
+        std::regex re;
+        bool strip = false;
+        bool bad = false;
+    };
+    mutable std::shared_ptr<const Compiled> compiled;
 };
 
 struct Script {
@@ -2080,25 +2087,42 @@ struct MircEngine::Impl {
     }
 
     bool textMatches(const Handler& h, const std::string& text, Frame& f) {
-        std::string pattern = h.match;
-        if (pattern.empty() || pattern == "*") return true;
-        if (h.regex) {
-            std::string re = pattern;
-            auto flags = std::regex::ECMAScript;
-            bool strip = false;
-            if (re.size() > 1 && re[0] == '/') {
-                const size_t end = re.rfind('/');
-                if (end > 0) {
-                    const std::string options = re.substr(end + 1);
-                    re = re.substr(1, end - 1);
-                    if (options.find('i') != std::string::npos) flags |= std::regex::icase;
-                    strip = options.find('S') != std::string::npos;
+        if (h.match.empty() || h.match == "*") return true;
+        if (h.regex) return regexMatches(h, h.match, text);
+        if (h.match.rfind("$(", 0) == 0 || h.match.rfind("$eval(", 0) == 0 || h.match[0] == '%')
+            return wildMatch(evalLine(h.match, f), text);
+        return wildMatch(h.match, text);
+    }
+
+    bool regexMatches(const Handler& h, const std::string& pattern, const std::string& text) {
+        {
+            if (!h.compiled) {
+                auto made = std::make_shared<Handler::Compiled>();
+                std::string re = pattern;
+                auto flags = std::regex::ECMAScript | std::regex::optimize;
+                if (re.size() > 1 && re[0] == '/') {
+                    const size_t end = re.rfind('/');
+                    if (end > 0) {
+                        const std::string options = re.substr(end + 1);
+                        re = re.substr(1, end - 1);
+                        if (options.find('i') != std::string::npos) flags |= std::regex::icase;
+                        made->strip = options.find('S') != std::string::npos;
+                    }
                 }
+                try {
+                    made->re = std::regex(re, flags);
+                } catch (const std::exception&) {
+                    made->bad = true;
+                }
+                h.compiled = std::move(made);
             }
+            const Handler::Compiled& compiled = *h.compiled;
+            if (compiled.bad) return false;
             try {
                 std::smatch found;
-                const std::string subject = strip ? stripCodes(text) : text;
-                if (!std::regex_search(subject, found, std::regex(re, flags))) return false;
+                const std::string stripped = compiled.strip ? stripCodes(text) : std::string();
+                const std::string& subject = compiled.strip ? stripped : text;
+                if (!std::regex_search(subject, found, compiled.re)) return false;
                 auto& matches = regml[""];
                 matches.clear();
                 for (size_t g = 1; g < found.size(); ++g) matches.push_back(found[g].str());
@@ -2107,23 +2131,21 @@ struct MircEngine::Impl {
                 return false;
             }
         }
-        if (pattern.rfind("$(", 0) == 0 || pattern.rfind("$eval(", 0) == 0 || pattern[0] == '%') pattern = evalLine(pattern, f);
-        return wildMatch(pattern, text);
+        return false;
     }
 
-    bool handlerMatches(const Handler& h, const Event& ev, Frame& f) {
-        if (h.kind == "ctcp") { if (ev.type != "CTCP") return false; }
-        else if (h.kind == "raw") {
-            if (ev.type != "RAW") return false;
-            if (h.extra != "*" && !sameText(h.extra, ev.other)) return false;
-        } else if (h.event != ev.type) {
-            if (!(h.event == "MODE" && ev.type == "RAWMODE")) return false;
-        }
+    // The checks that need no frame: the event kind and the raw numeric.
+    static bool handlerWants(const Handler& h, const Event& ev) {
+        if (h.kind == "ctcp") return ev.type == "CTCP";
+        if (h.kind == "raw") return ev.type == "RAW" && (h.extra == "*" || sameText(h.extra, ev.other));
+        return h.event == ev.type || (h.event == "MODE" && ev.type == "RAWMODE");
+    }
+
+    bool handlerMatches(const Handler& h, const Event& ev, Frame& f, const std::string& me) {
         if (!h.group.empty()) {
             auto g = groups.find(h.group);
             if (g != groups.end() && !g->second) return false;
         }
-        const std::string me = host.me();
         if (h.notMe && sameText(ev.nick, me)) return false;
         if (h.meOp && (ev.channel.empty() || !memberHas(ev.channel, me, "@&~%"))) return false;
         if (!levelMatches(h.level, ev)) return false;
@@ -2147,19 +2169,25 @@ struct MircEngine::Impl {
             if (ev.type == "NICK" && !ev.other.empty()) ial[ev.other] = ev.user + "@" + ev.host;
         }
         bool suppressed = false;
+        std::string me;
+        bool haveMe = false;
+        std::vector<std::string> args;
+        bool haveArgs = false;
         for (int pass = 0; pass < 2; ++pass) {
             for (size_t s = 0; s < scripts.size(); ++s) {
                 const Script& script = scripts[s];
                 for (const auto& h : script.handlers) {
-                    if (h.caret != (pass == 0)) continue;
+                    if (h.caret != (pass == 0) || !handlerWants(h, ev)) continue;
+                    if (!haveMe) { me = host.me(); haveMe = true; }
+                    if (!haveArgs) { args = words(ev.text); haveArgs = true; }
                     Frame f;
                     f.event = &ev;
                     f.script = script.name;
                     f.line = h.line;
-                    f.args = words(ev.text);
+                    f.args = args;
                     bool matched = false;
                     try {
-                        matched = handlerMatches(h, ev, f);
+                        matched = handlerMatches(h, ev, f, me);
                     } catch (...) {
                         matched = false;
                     }
