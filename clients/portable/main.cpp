@@ -2356,6 +2356,7 @@ private:
                     clearProtectedDraft();
             }
             updateComposerReadiness();
+            if (joined && announcedSelf.isEmpty()) announceCharacter(currentChannel);  // once the room allows it
             if(protectedRoom){
                 if(!socket->bytesToWrite())groupQueued=false;
                 if(oldPolicy!=roomPolicy.encryption()){protectedRoom->policyChanged();if(!groupRequired())clearPrivateTranscript();}
@@ -2471,6 +2472,7 @@ private:
                 QString peer;
                 if (outgoing) peer = target;
                 else if (toMe || accountTags) peer = sender;
+                if (command == "PRIVMSG" && privateComicData(sender, message.parameters[1], !outgoing && toMe)) continue;
                 QString text = QString::fromStdString(ircv3::display_room_message(message));
                 comic_text::parse(text);
                 const auto id = message.tags.find("msgid");
@@ -2519,6 +2521,11 @@ private:
                         if(!decoded.isEmpty())displayProtected(who,decoded,timestamp,msgid);
                     }
                     const auto displayed=groupRequired()?std::string("[Encrypted room message]"):ircv3::display_room_message(message);
+                    if (displayed.starts_with("# Appears as ") && who.compare(nickName,Qt::CaseInsensitive)!=0 &&
+                        !comicPeers.contains(who.toCaseFolded()) && comicPeers.size()<4096) {
+                        comicPeers.insert(who.toCaseFolded());
+                        announceCharacter(who);
+                    }
                     canvas->addWireMessage(who,displayed,timestamp,msgid,edition);
                     const auto replyTo = message.tags.find("+draft/reply");
                     if (!msgid.isEmpty() && replyTo != message.tags.end() && replyTo->second)
@@ -2545,6 +2552,8 @@ private:
                         canvas->beginChannel(nickName);
                         textView->begin(channel, nickName);
                         announcedSelf.clear();
+                        comicPeers.clear();
+                        announceCharacter(channel);
                         poseEchoes.clear();
                         resetMessaging();
                         historyTimer.stop();
@@ -3125,6 +3134,7 @@ private:
         statusBar()->showMessage(text.left(300));
     }
     QString lastPoseAvatar,announcedSelf;
+    QSet<QString> comicPeers;  // case-folded nicks whose "# Appears as" we have answered
     QList<std::pair<QByteArray,QString>> poseEchoes;
     int lastFace{},lastGesture{};
     QByteArray composerPayload() const {
@@ -3147,6 +3157,44 @@ private:
         composeMode = mode;
         sendMessage(transcriptScroll);
         composeMode = classic_wire::Mode::say;
+    }
+    // The original's comic data: "# Appears as <character>" to the room when
+    // joining, and privately to each new Comic Chat user, and the answers to
+    // "# GetCharInfo" and "# GetInfo" (protsupp.cpp in the 2.5 source).
+    void announceCharacter(const QString& target) {
+        if (!registered || target.isEmpty()) return;
+        const auto* pack = canvas->artwork().avatarPack(canvas->localAvatarName());
+        if (!pack || pack->wireName.isEmpty()) return;
+        const bool room = target.compare(currentChannel, Qt::CaseInsensitive) == 0;
+        // An Onyx room gets nothing in the clear until its policy allows it;
+        // an encrypted room hears the character with the first line instead.
+        if (room && (groupRequired() || !roomPolicy.allows_message(target.toStdString()))) return;
+        const auto announcement = QByteArray("# Appears as ") + pack->wireName.toUtf8();
+        if (!sendRawBytes("PRIVMSG " + target.toUtf8() + " :" + announcement)) return;
+        if (room) {
+            canvas->displayData(nickName, announcement.toStdString());
+            announcedSelf = pack->wireName;
+        }
+    }
+    // A comic data message ("# ...") sent privately. True when it was one,
+    // so it stays out of the private messages.
+    bool privateComicData(const QString& sender, const std::string& text, bool incoming) {
+        static constexpr std::string_view appears = "# Appears as ", getChar = "# GetCharInfo",
+                                          getInfo = "# GetInfo", heresInfo = "# HeresInfo: ";
+        const std::string_view body(text);
+        const bool isAppears = body.starts_with(appears), isGetChar = body.starts_with(getChar),
+                   isGetInfo = !isGetChar && body.starts_with(getInfo), isHeres = body.starts_with(heresInfo);
+        if (!isAppears && !isGetChar && !isGetInfo && !isHeres) return false;
+        if (!incoming) return true;
+        if (isAppears) {
+            comicPeers.insert(sender.toCaseFolded());
+            if (joined) canvas->displayData(sender, text);
+        } else if (isGetChar) {
+            announceCharacter(sender);
+        } else if (isGetInfo) {
+            sendRawBytes("PRIVMSG " + sender.toUtf8() + " :# HeresInfo: This person is too lazy to create a profile entry.");
+        }
+        return true;
     }
     void sendMessage(QScrollArea *scroll) {
         if (scripts && editingId.isEmpty()) {
@@ -3182,7 +3230,7 @@ private:
         // original's pose annotation, ahead of the words.
         const auto mode = std::exchange(composeMode, classic_wire::Mode::say);
         const int emotion = wheel ? wheel->emotion() : -1;
-        if (!editing && !encoded.startsWith("\001ACTION") && (mode != classic_wire::Mode::say || emotion >= 0)) {
+        if (!editing && !encoded.startsWith("\001ACTION") && (!textMode() || mode != classic_wire::Mode::say || emotion >= 0)) {
             const auto& art = canvas->artwork();
             const QString avatar = canvas->localAvatarName();
             if (const auto* pack = art.avatarPack(avatar)) {
@@ -3202,7 +3250,7 @@ private:
                     info.expression = single ? wirePose(pack->bodies[actor.body], 0)
                                     : actor.face >= 0 && actor.face < pack->faces.size() ? wirePose(pack->faces[actor.face], actor.face)
                                     : classic_wire::Pose{0, 1, 0};
-                    if (info.requested && pack->wireName != announcedSelf) {
+                    if (pack->wireName != announcedSelf) {
                         const auto announcement = QByteArray("# Appears as ") + pack->wireName.toUtf8();
                         if (!sendRawBytes(head + announcement)) return;
                         canvas->displayData(nickName, announcement.toStdString());

@@ -283,6 +283,8 @@ void IrcSession::handle(const ircv3::Message& m) {
             if (options_.flood) options_.flood->reset();
             if (events_.joined) events_.joined(room);
             if (events_.status) events_.status("Joined " + room);
+            comicPeers_.clear();
+            announceCharacter();
         } else if (fold(room) == fold(channel_)) {
             flooded(comic_flood::Event::join, m.prefix);
             if (events_.userJoined) events_.userJoined(who);
@@ -344,6 +346,11 @@ void IrcSession::handle(const ircv3::Message& m) {
             return;
         }
         if (scripted()) return;
+        if (cmd == "PRIVMSG" && !action && m.prefix.find('!') != std::string::npos && fold(who) != fold(nick_)) {
+            if (fold(target) == fold(nick_) && privateComicData(who, text)) return;
+            if (!channel_.empty() && fold(target) == fold(channel_) && text.rfind("# Appears as ", 0) == 0)
+                answerComicUser(who);
+        }
         if (cmd == "PRIVMSG" && !channel_.empty() && fold(target) == fold(channel_)) {
             if (events_.message) events_.message(who, text, action, false);
         } else if (events_.status) {
@@ -374,6 +381,40 @@ void IrcSession::say(const std::string& text, SpeechMode mode, const std::string
     }
     queue("PRIVMSG " + channel_ + " :" + annotation + text);
     if (events_.message) events_.message(nick_, annotation + text, false, true);
+}
+
+void IrcSession::announceCharacter() {
+    if (channel_.empty() || !events_.announce) return;
+    const std::string announcement = events_.announce();
+    if (announcement.empty()) return;
+    queue("PRIVMSG " + channel_ + " :" + announcement);
+    if (events_.message) events_.message(nick_, announcement, false, true);
+}
+
+// The original answers a new Comic Chat user's announcement in the room with
+// its own, privately (protsupp.cpp, "# Appears as").
+void IrcSession::answerComicUser(const std::string& who) {
+    if (who.empty() || comicPeers_.size() >= 4096 || !comicPeers_.insert(fold(who)).second) return;
+    const std::string name = events_.character ? events_.character() : std::string();
+    if (!name.empty()) queue("PRIVMSG " + who + " :# Appears as " + name);
+}
+
+bool IrcSession::privateComicData(const std::string& who, const std::string& text) {
+    if (text.rfind("# Appears as ", 0) == 0) {
+        comicPeers_.insert(fold(who));
+        if (!channel_.empty() && events_.message) events_.message(who, text, false, false);
+        return true;
+    }
+    if (text.rfind("# GetCharInfo", 0) == 0) {
+        const std::string name = events_.character ? events_.character() : std::string();
+        if (!name.empty()) queue("PRIVMSG " + who + " :# Appears as " + name);
+        return true;
+    }
+    if (text.rfind("# GetInfo", 0) == 0) {
+        queue("PRIVMSG " + who + " :# HeresInfo: This person is too lazy to create a profile entry.");
+        return true;
+    }
+    return text.rfind("# HeresInfo: ", 0) == 0;
 }
 
 void IrcSession::join(const std::string& channel) {

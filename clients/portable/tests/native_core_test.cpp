@@ -260,8 +260,53 @@ static void engineFlow(const char* argv0) {
     }
 }
 
+// The original's comic data (protsupp.cpp): "# Appears as" to the room on
+// joining, privately to each new Comic Chat user, and the answers to
+// "# GetCharInfo" and "# GetInfo".
+static void comicDataFlow() {
+    std::string sent;
+    std::vector<std::string> said;
+    IrcSession::Events events;
+    events.send = [&](std::string_view bytes) { sent.append(bytes); };
+    events.message = [&](const std::string& nick, const std::string& text, bool, bool self) {
+        said.push_back(nick + ": " + text + (self ? " (self)" : ""));
+    };
+    events.announce = [] { return std::string("# Appears as Tiki"); };
+    events.character = [] { return std::string("Tiki"); };
+    IrcSession session({"irc.example", "Tester", "#room", false, false, {}}, events);
+    session.connected();
+    session.receive(":srv 001 Tester :Welcome\r\n");
+    sent.clear();
+    session.receive(":Tester!u@h JOIN #room\r\n");
+    CHECK(sent == "PRIVMSG #room :# Appears as Tiki\r\n");
+    CHECK(!said.empty() && said.back() == "Tester: # Appears as Tiki (self)");
+    sent.clear();
+    // A new Comic Chat user in the room hears our character privately, once.
+    session.receive(":Bolo!u@h PRIVMSG #room :# Appears as Bolo\r\n:Bolo!u@h PRIVMSG #room :# Appears as Bolo\r\n");
+    CHECK(sent == "PRIVMSG Bolo :# Appears as Tiki\r\n");
+    CHECK(said.back() == "Bolo: # Appears as Bolo");
+    sent.clear();
+    const auto shown = said.size();
+    session.receive(":Anna!u@h PRIVMSG Tester :# GetCharInfo\r\n:Anna!u@h PRIVMSG Tester :# GetInfo\r\n"
+                    ":Anna!u@h PRIVMSG Tester :# HeresInfo: hello\r\n");
+    CHECK(sent == "PRIVMSG Anna :# Appears as Tiki\r\n"
+                  "PRIVMSG Anna :# HeresInfo: This person is too lazy to create a profile entry.\r\n");
+    CHECK(said.size() == shown);  // none of that is a private message to show
+    // A private announcement places that user's character in the room, and
+    // marks them known, so their later room announcement gets no reply.
+    session.receive(":Lynnea!u@h PRIVMSG Tester :# Appears as Lynnea\r\n");
+    CHECK(said.size() == shown + 1 && said.back() == "Lynnea: # Appears as Lynnea");
+    sent.clear();
+    session.receive(":Lynnea!u@h PRIVMSG #room :# Appears as Lynnea\r\n");
+    CHECK(sent.empty());
+    // Changing character tells the room again.
+    session.announceCharacter();
+    CHECK(sent == "PRIVMSG #room :# Appears as Tiki\r\n");
+}
+
 int main(int argc, char** argv) {
     sessionFlow();
+    comicDataFlow();
     serverFamilyFlow();
     floodFlow();
     scriptFlow();

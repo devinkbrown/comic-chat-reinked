@@ -2,6 +2,7 @@
 #include "../main.cpp"
 #include "tls_fixture.h"
 
+#include <QRegularExpression>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QTcpServer>
@@ -552,9 +553,14 @@ static bool floodFlow(QApplication& app) {
             if (button->text() == "Send") { button->click(); break; }
     }
     app.processEvents();
-    if (!waitFor(app, [&] { return received.contains("PRIVMSG #room :typed 0" "\r\n"); })) return step("first line held");
-    if (received.contains("PRIVMSG #room :typed 11" "\r\n")) return step("not paced");
-    if (!waitFor(app, [&] { return received.contains("PRIVMSG #room :typed 6" "\r\n"); })) return step("pacing stalled");
+    // In comic view each line carries its pose first.
+    auto typed = [&](int i) {
+        return QRegularExpression(QStringLiteral(R"(PRIVMSG #room :(\(#G[^)]*\) )?typed %1\r\n)").arg(i))
+            .match(QString::fromUtf8(received)).hasMatch();
+    };
+    if (!waitFor(app, [&] { return typed(0); })) return step("first line held");
+    if (typed(11)) return step("not paced");
+    if (!waitFor(app, [&] { return typed(6); })) return step("pacing stalled");
     QSettings().setValue("chat/flood", "enabled=0 pace=0");
     return true;
 }
@@ -640,7 +646,8 @@ static bool messagingFlow(QApplication& app) {
 
     if (!act("m1", "Reply") || !context->isVisible() || !context->text().contains("bob: better words")) return step("reply start");
     composer->setPlainText("agreed");
-    if (!send("Send") || !waitFor(app, [&] { return received.contains("@+draft/reply=m1 PRIVMSG #room :agreed\r\n"); }))
+    const QRegularExpression agreed(R"(@\+draft/reply=m1 PRIVMSG #room :(\(#G[^)]*\) )?agreed\r\n)");  // with its pose in comic view
+    if (!send("Send") || !waitFor(app, [&] { return agreed.match(QString::fromUtf8(received)).hasMatch(); }))
         return step("reply send");
     if (context->isVisible()) return step("reply context stayed");
     if (!act("m1", "Reply")) return step("second reply");
@@ -729,6 +736,8 @@ static bool onyxRoomFlow(QApplication& app) {
         composer->setPlainText(text);
         for (auto* button:window.findChildren<QPushButton*>()) if (button->text()=="Send") button->click();
     };
+    // Lines the user wrote: the character announcement carries no user text.
+    auto said=[&] { auto w=wire; w.replace("PRIVMSG #room :# Appears as ", ""); return w.count("PRIVMSG"); };
     auto synced=[&](int n) {
         auto id=QByteArray::number(n);
         send("PING :barrier"+id);
@@ -751,7 +760,7 @@ static bool onyxRoomFlow(QApplication& app) {
     if (!synced(1) || !canvas->messageCount() || canvas->messageAt(0).text!="[Encrypted room message]") return false;
     submit("required secret");
     for (auto* action:window.findChildren<QAction*>()) if (action->text()=="Send pose") { action->trigger(); break; }
-    if (!synced(2) || wire.contains("PRIVMSG") || composer->toPlainText()!="required secret") return false;
+    if (!synced(2) || wire.contains("PRIVMSG") || composer->toPlainText()!="required secret") return false;  // not even the character
     send(":setter!i@h PROP #room encryption-policy :optional");
     if (!waitFor(app,[&]{return wire.count(read)==3;})) return false;
     submit("unchecked secret");
@@ -760,7 +769,7 @@ static bool onyxRoomFlow(QApplication& app) {
     if(!composer->document()->isUndoAvailable())return false;
     send(":srv 818 Guest #room SECURITY :e2ee=optional hist=members");
     send(":srv 819 Guest #room :End");
-    if (!synced(3) || wire.contains("PRIVMSG")) return false;
+    if (!synced(3) || said() || !wire.contains("PRIVMSG #room :# Appears as ")) return false;  // announced once allowed
     composer->undo();
     for(auto* button:window.findChildren<QPushButton*>())if(button->text()=="Send")button->click();
     if(!synced(4)||wire.contains("unchecked secret")||!composer->toPlainText().isEmpty())return false;
@@ -782,14 +791,17 @@ static bool onyxRoomFlow(QApplication& app) {
     send(":srv 819 Guest #room :End");
     if (!synced(8) || !composer->isEnabled()) return false;
     for (auto* button:window.findChildren<QPushButton*>()) if (button->text()=="Send") button->click();
-    if (!synced(9) || wire.contains("PRIVMSG") || composer->toPlainText()!="draft across a verified policy refresh" ||
+    if (!synced(9) || said() || composer->toPlainText()!="draft across a verified policy refresh" ||
         !window.statusBar()->currentMessage().contains("Clear it before sending")) return false;
     composer->selectAll();
     composer->textCursor().removeSelectedText();
     composer->undo();
     if (!composer->toPlainText().isEmpty()) return false;
     submit("explicitly allowed");
-    return waitFor(app,[&]{return wire.contains("PRIVMSG #room :explicitly allowed\r\n");}) && wire.count("PRIVMSG")==1;
+    // In comic view the line carries its pose first, as in the original.
+    const QRegularExpression allowed(R"(PRIVMSG #room :(\(#G[^)]*\) )?explicitly allowed\r\n)");
+    return waitFor(app,[&]{return allowed.match(QString::fromUtf8(wire)).hasMatch();}) && said()==1 &&
+           wire.count("PRIVMSG #room :# Appears as ")==1;
 }
 
 #include "moderation_fixture.h"
@@ -1212,15 +1224,18 @@ int main(int argc, char **argv) {
     composer->setPlainText("hello server");
     for (auto *button : window.findChildren<QPushButton *>())
         if (button->text() == "Send") button->click();
-    if (!waitFor(app, [&] { return received.contains("PRIVMSG #test :hello server\r\n"); })) {
-        std::cerr << "Outgoing PRIVMSG was not sent\n";
+    // In comic view every line carries its pose, as in the original client.
+    const QRegularExpression posed(QStringLiteral("PRIVMSG #test :(\\(#G[^)]*\\) ?hello server)\r\n"));
+    if (!waitFor(app, [&] { return posed.match(QString::fromUtf8(received)).hasMatch(); })) {
+        std::cerr << "Outgoing PRIVMSG was not sent with its pose\n";
         return 11;
     }
+    const QByteArray sentLine = posed.match(QString::fromUtf8(received)).captured(1).toUtf8();
     if (canvas->messageCount() != 2) {
         std::cerr << "echo-message capability caused a duplicate optimistic message\n";
         return 12;
     }
-    peer->write("@time=2026-12-03T12:34:56.000Z :Guest!u@localhost PRIVMSG #test :hello server\r\n");
+    peer->write("@time=2026-12-03T12:34:56.000Z :Guest!u@localhost PRIVMSG #test :" + sentLine + "\r\n");
     if (!waitFor(app, [&] { return canvas->messageCount() == 3; })) {
         std::cerr << "Server echo was not displayed\n";
         return 13;
@@ -1261,8 +1276,9 @@ int main(int argc, char **argv) {
     };
     choose(0);
     if (!waitFor(app,[&]{return received.contains("PRIVMSG #test :# Appears as bolo\r\n") && received.contains("RM1) <Chr>\r\n");}))return 39;
-    const auto reactionStart=received.indexOf("PRIVMSG #test :(#G");
-    const auto reactionEnd=received.indexOf(") <Chr>",reactionStart);
+    // Earlier lines carry poses too, so find the pose-only panel itself.
+    const auto reactionEnd=received.indexOf(") <Chr>");
+    const auto reactionStart=reactionEnd<0?-1:received.lastIndexOf("PRIVMSG #test :(#G",reactionEnd);
     if(reactionStart<0 || reactionEnd<0)return 40;
     const auto reactionWire=received.mid(reactionStart+16,reactionEnd-reactionStart-16);
     const auto written=classic_wire::display(reactionWire.toStdString());
@@ -1353,6 +1369,7 @@ int main(int argc, char **argv) {
     const auto marker=sent.indexOf("PRIVMSG #test :");
     if (marker<0) return 53;
     QString displayText=QString::fromUtf8(sent.mid(marker+15).split('\r').front());
+    displayText.remove(QRegularExpression(R"(^\(#G[^)]*\) )"));  // the pose comic view adds
     const auto effects=comic_text::parse(displayText);
     if (displayText!="Styled chat" || effects.isEmpty() || effects.front().length!=6 ||
         !effects.front().format.fontItalic() || effects.front().format.foreground().color()!=Qt::red) return 54;

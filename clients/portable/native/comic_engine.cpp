@@ -205,10 +205,22 @@ Image ComicEngine::appIcon(int size) {
     return toImage(art.scaled(size, size, Qt::KeepAspectRatio, Qt::SmoothTransformation), 1);
 }
 
-std::string ComicEngine::annotate(int emotion, int mode, std::string& announcement) {
+std::string ComicEngine::characterName() const {
+    const auto* pack = d->canvas->artwork().avatarPack(d->canvas->localAvatarName());
+    return pack ? s(pack->wireName) : std::string();
+}
+
+std::string ComicEngine::announcement() {
+    const auto* pack = d->canvas->artwork().avatarPack(d->canvas->localAvatarName());
+    if (!pack || pack->wireName.isEmpty()) return {};
+    d->announced = pack->wireName;
+    return "# Appears as " + s(pack->wireName);
+}
+
+std::string ComicEngine::annotate(int emotion, int mode, std::string& announcement, bool comicView) {
     announcement.clear();
     const auto wireMode = mode == 1 ? classic_wire::Mode::think : mode == 2 ? classic_wire::Mode::whisper : classic_wire::Mode::say;
-    if (emotion < 0 && wireMode == classic_wire::Mode::say) return {};
+    if (!comicView && emotion < 0 && wireMode == classic_wire::Mode::say) return {};
     const auto& art = d->canvas->artwork();
     const QString avatar = d->canvas->localAvatarName();
     const auto* pack = art.avatarPack(avatar);
@@ -229,7 +241,7 @@ std::string ComicEngine::annotate(int emotion, int mode, std::string& announceme
     info.expression = single ? wirePose(pack->bodies[actor.body], 0)
                     : actor.face >= 0 && actor.face < pack->faces.size() ? wirePose(pack->faces[actor.face], actor.face)
                                                                          : classic_wire::Pose{0, 1, 0};
-    if (info.requested && pack->wireName != d->announced) {
+    if (pack->wireName != d->announced) {
         announcement = "# Appears as " + s(pack->wireName);
         d->announced = pack->wireName;
     }

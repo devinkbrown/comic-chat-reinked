@@ -69,6 +69,10 @@ public:
         // text keeps the Comic Chat pose annotation, if any, for the comic engine.
         std::function<void(const std::string& nick, const std::string& text, bool action, bool self)> message;
         std::function<void(const std::string& reason)> closed;      // close the socket
+        // The comic engine's "# Appears as" for the room (noted as sent), and
+        // the character's wire name for private replies.
+        std::function<std::string()> announce;
+        std::function<std::string()> character;
     };
 
     IrcSession(Options options, Events events);
@@ -88,6 +92,9 @@ public:
     void say(const std::string& text, SpeechMode mode, const std::string& annotation = {},
              const std::string& announcement = {});
     void join(const std::string& channel);
+    // Tells the room which character you are, as the original does on
+    // joining and when you change character.
+    void announceCharacter();
     void part();
     void quit();
     void raw(const std::string& line);
@@ -121,6 +128,11 @@ private:
     ircv3::ServerSyntax syntax_;
     std::string casemapping_ = "rfc1459";
     unsigned nickAttempts_ = 0;     // nicknames refused before registration
+    std::set<std::string> comicPeers_;  // folded nicks whose announcement we answered
+    // A private comic data message ("# GetCharInfo" and the like): answered
+    // and kept out of the status tab. True when it was one.
+    bool privateComicData(const std::string& who, const std::string& text);
+    void answerComicUser(const std::string& who);
     std::string fold(const std::string& name) const { return ircv3::fold_name(name, casemapping_); }
     // The line being handled, for scripts; whether they have seen it, and
     // whether flood protection held it back (then they do not).

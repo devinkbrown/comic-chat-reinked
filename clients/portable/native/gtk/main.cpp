@@ -689,7 +689,7 @@ private:
         } else {
             std::string announcement;
             const std::string annotation =
-                engine.annotate(emotion, how == SpeechMode::think ? 1 : how == SpeechMode::whisper ? 2 : 0, announcement);
+                engine.annotate(emotion, how == SpeechMode::think ? 1 : how == SpeechMode::whisper ? 2 : 0, announcement, !textMode);
             session->say(text, how, annotation, announcement);
         }
         gtk_editable_set_text(GTK_EDITABLE(input), "");
@@ -874,6 +874,8 @@ private:
             pageDirty = true;
         };
         e.closed = [this](const std::string&) { closeConnection(); };
+        e.announce = [this] { return engine.announcement(); };
+        e.character = [this] { return engine.characterName(); };
         return e;
     }
 
@@ -941,6 +943,7 @@ void ChatWindow::addActions() {
             auto* w = static_cast<ChatWindow*>(self);
             w->chooseFromList("Choose Character", w->engine.avatars(), +[](ChatWindow* win, const std::string& name) {
                 win->engine.selectLocalAvatar(name);
+                if (win->session) win->session->announceCharacter();
                 setConfigString("view", "character", name);
                 win->refreshPreview();
                 win->refreshMembers();

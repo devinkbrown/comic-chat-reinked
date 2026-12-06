@@ -1415,7 +1415,7 @@ static NSString* const kToolItems[][3] = {
         _session->say(text, how);
     } else {
         std::string announcement;
-        const std::string annotation = _engine->annotate(_emotion, how == SpeechMode::think ? 1 : how == SpeechMode::whisper ? 2 : 0, announcement);
+        const std::string annotation = _engine->annotate(_emotion, how == SpeechMode::think ? 1 : how == SpeechMode::whisper ? 2 : 0, announcement, !_textMode);
         _session->say(text, how, annotation, announcement);
     }
     _input.stringValue = @"";
@@ -1589,6 +1589,8 @@ static NSString* const kToolItems[][3] = {
         w->_pageDirty = true;
     };
     e.closed = [weakSelf](const std::string&) { [weakSelf closeConnection]; };
+    e.announce = [weakSelf]() -> std::string { CCChatWindow* w = weakSelf; return w ? w->_engine->announcement() : std::string(); };
+    e.character = [weakSelf]() -> std::string { CCChatWindow* w = weakSelf; return w ? w->_engine->characterName() : std::string(); };
     return e;
 }
 - (void)connectTo:(const SavedServer&)target nick:(const std::string&)nick {
@@ -1765,6 +1767,7 @@ static NSString* const kToolItems[][3] = {
         CCChatWindow* w = weakSelf;
         if (!w) return;
         w->_engine->selectLocalAvatar(STD(name));
+        if (w->_session) w->_session->announceCharacter();
         [Defaults() setObject:name forKey:@"character"];
         w->_pageDirty = true;
         [w refreshMembers];

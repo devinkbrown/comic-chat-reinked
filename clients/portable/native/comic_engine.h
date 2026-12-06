@@ -78,8 +78,14 @@ public:
 
     // The pose annotation for a line said with an emotion (or -1) and mode
     // (0 say, 1 think, 2 whisper). announcement is set when the character
-    // must be announced first.
-    std::string annotate(int emotion, int mode, std::string& announcement);
+    // must be announced first. In comic view every line carries its pose, as
+    // in the original; in text view only thoughts and chosen emotions do.
+    std::string annotate(int emotion, int mode, std::string& announcement, bool comicView = false);
+    // "# Appears as <character>" for the room, noted as announced; empty
+    // without a character.
+    std::string announcement();
+    // The local character's name on the wire ("bolo"), for private replies.
+    std::string characterName() const;
     // Plain text for the transcript: the annotation removed.
     std::string plainText(const std::string& wire) const;
 
