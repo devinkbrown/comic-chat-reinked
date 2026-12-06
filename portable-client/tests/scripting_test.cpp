@@ -75,6 +75,13 @@ static std::string from(const std::string& nick, const std::string& text) {
     return ":" + nick + "!u@" + nick + ".example PRIVMSG #room :" + text + "\r\n";
 }
 
+// A server line, then a tick: what scripts say about a line goes out after it.
+static bool feed(Manager& scripts, const std::string& line) {
+    const bool hidden = scripts.incoming(line);
+    scripts.tick();
+    return hidden;
+}
+
 static void wildcards() {
     CHECK(wildMatch("*hello*", "Say HELLO there"));
     CHECK(wildMatch("!add *", "!add 1 2"));
@@ -163,7 +170,7 @@ static void mircFlow(const fs::path& folder) {
 
     auto said = [&](const std::string& text) {
         host.said.clear();
-        scripts.incoming(from("Bolo", text));
+        feed(scripts, from("Bolo", text));
         return host.last();
     };
     CHECK_EQ(said("!add 2 3"), "#room 5 12 3");
@@ -196,22 +203,22 @@ static void mircFlow(const fs::path& folder) {
     said("!enable");
     CHECK_EQ(said("!grp"), "#room group on");
     // ^ handlers hide the line from the client.
-    CHECK(scripts.incoming(from("Bolo", "!hide this")));
-    CHECK(!scripts.incoming(from("Bolo", "something else")));
+    CHECK(feed(scripts, from("Bolo", "!hide this")));
+    CHECK(!feed(scripts, from("Bolo", "something else")));
     // Joins, nick changes, CTCP and raw numerics.
     host.said.clear();
-    scripts.incoming(":Lynnea!l@l.example JOIN #room\r\n");
+    feed(scripts, ":Lynnea!l@l.example JOIN #room\r\n");
     CHECK_EQ(host.last(), "NOTICE Lynnea Welcome to #room!");
-    scripts.incoming(":Lynnea!l@l.example NICK :Lyn\r\n");
+    feed(scripts, ":Lynnea!l@l.example NICK :Lyn\r\n");
     CHECK(host.echoed("Lynnea is now Lyn"));
     host.raws.clear();
-    CHECK(scripts.incoming(":Bolo!u@b PRIVMSG Tester :\x01VERSION\x01\r\n"));  // halted: the client does not answer too
+    CHECK(feed(scripts, ":Bolo!u@b PRIVMSG Tester :\x01VERSION\x01\r\n"));  // halted: the client does not answer too
     CHECK(!host.raws.empty() && host.raws.back() == "NOTICE Bolo :\x01VERSION ScriptBot\x01");
-    scripts.incoming(":srv 332 Tester #room :The topic is here\r\n");
+    feed(scripts, ":srv 332 Tester #room :The topic is here\r\n");
     CHECK(host.echoed("Topic: The topic is here"));
     // Timers.
     host.said.clear();
-    scripts.incoming(from("Bolo", "!timer"));
+    feed(scripts, from("Bolo", "!timer"));
     for (int i = 0; i < 20 && host.said.empty(); ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); scripts.tick(); }
     CHECK_EQ(host.last(), "#room timer fired");
     // Signals.
@@ -261,16 +268,16 @@ static void mircFlow(const fs::path& folder) {
         scripts.input("//echo -a " + line);
         return host.echoes.empty() ? std::string() : host.echoes.back();
     };
-    scripts.incoming(":srv 005 Tester PREFIX=(qaohv)~&@%+ CHANMODES=beI,k,l,imnst NETWORK=Lighthouse :are supported\r\n");
-    scripts.incoming(":srv 353 Tester = #t :~@Ann +Bob Tester\r\n");
-    scripts.incoming(":srv 366 Tester #t :End of /NAMES list.\r\n");
+    feed(scripts, ":srv 005 Tester PREFIX=(qaohv)~&@%+ CHANMODES=beI,k,l,imnst NETWORK=Lighthouse :are supported\r\n");
+    feed(scripts, ":srv 353 Tester = #t :~@Ann +Bob Tester\r\n");
+    feed(scripts, ":srv 366 Tester #t :End of /NAMES list.\r\n");
     CHECK_EQ(shown("$nick(#t,0) $iif(Ann isowner #t,owner,no) $iif(Ann isop #t,op,no) $iif(Bob isvoice #t,voice,no) $network"),
              "3 owner op voice Lighthouse");
-    scripts.incoming(":Ann!a@h MODE #t +ok-v Bob secret Bob\r\n");
-    scripts.incoming(":Bob!b@h NICK Rob\r\n");
+    feed(scripts, ":Ann!a@h MODE #t +ok-v Bob secret Bob\r\n");
+    feed(scripts, ":Bob!b@h NICK Rob\r\n");
     CHECK_EQ(shown("$iif(Rob isop #t,op,no) $iif(Rob isvoice #t,voice,no) $iif(Bob ison #t,bob,gone)"), "op no gone");
-    scripts.incoming(":Ann!a@h TOPIC #t :Fresh paint\r\n");
-    scripts.incoming(":Ann!a@h PART #t\r\n");
+    feed(scripts, ":Ann!a@h TOPIC #t :Fresh paint\r\n");
+    feed(scripts, ":Ann!a@h PART #t\r\n");
     CHECK_EQ(shown("$nick(#t,0) $chan(#t).topic"), "2 Fresh paint");
     // Variables persist.
     scripts.stop();
@@ -305,7 +312,7 @@ static void processFlow(const fs::path& folder, const std::string& language, con
     const bool ready = wait([&] { return scripts.input("/hi there"); });
     CHECK(ready);
     CHECK(wait([&] { return host.saw("#room Hi there!"); }));
-    scripts.incoming(from("Bolo", "!hello"));
+    feed(scripts, from("Bolo", "!hello"));
     CHECK(wait([&] { return host.saw("#room Hello, Bolo!"); }));
     if (!host.saw("#room Hello, Bolo!")) {
         for (const auto& line : scripts.log()) std::fprintf(stderr, "  %s\n", line.c_str());

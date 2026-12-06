@@ -11,6 +11,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <set>
 #include <sstream>
@@ -194,10 +195,32 @@ class RoomTracker final : public Host {
 public:
     explicit RoomTracker(Host& host) : host_(host) {}
 
-    void say(const std::string& t, const std::string& text, bool action) override { host_.say(t, text, action); }
-    void notice(const std::string& t, const std::string& text) override { host_.notice(t, text); }
-    void raw(const std::string& line) override { host_.raw(line); }
-    void echo(const std::string& text) override { host_.echo(text); }
+    // While a server line is handled, scripts run before the client shows it
+    // (so a ^ handler can hide it); what they say then is held and released
+    // on the next tick, so replies appear after the line that caused them.
+    void say(const std::string& t, const std::string& text, bool action) override {
+        if (holding) held_.push_back([=, this] { host_.say(t, text, action); });
+        else host_.say(t, text, action);
+    }
+    void notice(const std::string& t, const std::string& text) override {
+        if (holding) held_.push_back([=, this] { host_.notice(t, text); });
+        else host_.notice(t, text);
+    }
+    void raw(const std::string& line) override {
+        if (holding) held_.push_back([=, this] { host_.raw(line); });
+        else host_.raw(line);
+    }
+    void echo(const std::string& text) override {
+        if (holding) held_.push_back([=, this] { host_.echo(text); });
+        else host_.echo(text);
+    }
+    bool holding = false;
+    void release() {
+        if (held_.empty()) return;
+        auto due = std::move(held_);
+        held_.clear();
+        for (auto& action : due) action();
+    }
     bool command(const std::string& line) override { return host_.command(line); }
     std::string me() const override { return host_.me(); }
     std::string network() const override { return network_.empty() ? host_.network() : network_; }
@@ -323,6 +346,7 @@ public:
 private:
     using Room = std::map<std::string, Member>;  // folded nick -> member
     Host& host_;
+    std::vector<std::function<void()>> held_;
     std::map<std::string, Room> rooms_, pending_;
     std::map<std::string, std::string> topics_;
     std::string modes_ = "ov", symbols_ = "@+";
@@ -627,7 +651,15 @@ struct Manager::Impl {
         // events run; parts, kicks and quits leave them afterwards, so the
         // handler can still see who left.
         rooms.before(m);
-        const bool suppressed = dispatch(line, m);
+        rooms.holding = true;
+        bool suppressed = false;
+        try {
+            suppressed = dispatch(line, m);
+        } catch (...) {
+            rooms.holding = false;
+            throw;
+        }
+        rooms.holding = false;
         rooms.after(m);
         return suppressed;
     }
@@ -874,6 +906,7 @@ struct Manager::Impl {
     }
 
     void tick() {
+        rooms.release();
         const long long now = nowMs();
         engine.tick(now);
         std::vector<std::string> out, err;
@@ -957,6 +990,7 @@ void Manager::start() {
 void Manager::stop() {
     Impl& m = *impl_;
     if (!m.started) return;
+    m.rooms.release();
     Event exit;
     exit.type = "EXIT";
     m.engine.fire(exit);

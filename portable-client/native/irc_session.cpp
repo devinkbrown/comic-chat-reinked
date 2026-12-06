@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "irc_session.h"
+#include "../scripting.h"
 
 #include "../../armortls/armor_tls.h"
 
@@ -202,8 +203,20 @@ void IrcSession::plain(std::string_view bytes) {
     for (const auto& line : received) {
         if (closing_) return;
         ++linesIn_;
-        if (auto message = ircv3::parse(line)) handle(*message);
+        auto message = ircv3::parse(line);
+        if (!message) continue;
+        line_ = &line;
+        scriptsSaw_ = held_ = false;
+        handle(*message);
+        if (!closing_ && !held_) scripted();
+        line_ = nullptr;
     }
+}
+
+bool IrcSession::scripted() {
+    if (scriptsSaw_ || !line_ || !options_.scripts) return false;
+    scriptsSaw_ = true;
+    return options_.scripts->incoming(*line_);
 }
 
 void IrcSession::handle(const ircv3::Message& m) {
@@ -321,11 +334,16 @@ void IrcSession::handle(const ircv3::Message& m) {
             text = text.substr(8);
             if (!text.empty() && text.back() == '\001') text.pop_back();
         } else if (!text.empty() && text.front() == '\001') {
-            flooded(comic_flood::Event::ctcp, m.prefix, text);
-            return; // other CTCP requests are not answered
+            // Other CTCP requests are answered only by scripts.
+            held_ = flooded(comic_flood::Event::ctcp, m.prefix, text);
+            return;
         }
         // Lines from servers and services (no user@host) are never held back.
-        if (m.prefix.find('!') != std::string::npos && flooded(comic_flood::Event::message, m.prefix, text)) return;
+        if (m.prefix.find('!') != std::string::npos && flooded(comic_flood::Event::message, m.prefix, text)) {
+            held_ = true;
+            return;
+        }
+        if (scripted()) return;
         if (cmd == "PRIVMSG" && !channel_.empty() && fold(target) == fold(channel_)) {
             if (events_.message) events_.message(who, text, action, false);
         } else if (events_.status) {

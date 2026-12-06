@@ -4,6 +4,7 @@
 // GIO's GSocketClient, which races IPv6 and IPv4 (Happy Eyeballs, RFC 8305).
 #include "../comic_engine.h"
 #include "../irc_session.h"
+#include "../script_host.h"
 
 #include <gtk/gtk.h>
 #include <netinet/in.h>
@@ -157,7 +158,7 @@ public:
         }), this);
         addActions();
         engine.setBubbleStyle(std::atoi(configString("view", "bubbles", "0").c_str()));
-        flood.settings().enabled = configString("chat", "flood-protection", "on") != "off";
+        loadFlood();
         engine.setPanelSize(std::atoi(configString("view", "panel-size", "1").c_str()));
         engine.setPanelColumns(std::atoi(configString("view", "panel-columns", "0").c_str()));
         engine.setDark(darkTheme());
@@ -191,6 +192,7 @@ public:
         appendStatus("Disconnected · choose Connect to pick a server");
         refreshMembers();
         updateTitle();
+        startScripts();
         tick = g_timeout_add(40, +[](gpointer self) -> gboolean {
             static_cast<ChatWindow*>(self)->idle();
             return G_SOURCE_CONTINUE;
@@ -199,6 +201,7 @@ public:
     }
     ~ChatWindow() {
         g_source_remove(tick);
+        if (scripts) scripts->stop();
         tlsLabel = nullptr;
         closeConnection();
         std::erase(g_windows, this);
@@ -225,6 +228,52 @@ private:
     // Connection.
     std::unique_ptr<IrcSession> session;
     comic_flood::Guard flood;     // flood protection; ignores outlast a connection
+    // Scripts: mIRC scripts run inside, Python, JavaScript, Java and Rust ones
+    // as their own processes. They outlast a connection too.
+    ScriptHost scriptHost;
+    std::unique_ptr<comic_script::Manager> scripts;
+    void startScripts() {
+        scriptHost.toolkit = "GTK " + std::to_string(gtk_get_major_version()) + "." + std::to_string(gtk_get_minor_version());
+        scriptHost.show = [this](const std::string& line) { appendStatus(line); };
+        scriptHost.run = [this](const std::string& line) { return ownCommand(line); };
+        scriptHost.roomMembers = [this] { return engine.members(); };
+        const char* folder = g_getenv("COMIC_CHAT_SCRIPTS_DIR");
+        scripts = std::make_unique<comic_script::Manager>(
+            scriptHost, folder && *folder ? std::string(folder) : std::string(g_get_user_data_dir()) + "/comic-chat/scripts");
+        scripts->start();
+    }
+    // Flood settings are one line in gtk.ini; before there was one, only on or off.
+    void loadFlood() {
+        const std::string saved = configString("chat", "flood", "");
+        if (!saved.empty()) {
+            flood.settings() = comic_flood::load(saved);
+        } else {
+            flood.settings() = {};
+            flood.settings().enabled = configString("chat", "flood-protection", "on") != "off";
+        }
+    }
+    void saveFlood() { setConfigString("chat", "flood", comic_flood::save(flood.settings())); }
+    static std::string lowered(std::string text) {
+        for (char& c : text) c = char(g_ascii_tolower(c));
+        return text;
+    }
+    // The window's own commands, for scripts: false when it has no such command.
+    bool ownCommand(const std::string& line) {
+        if (line.size() < 2 || line[0] != '/') return false;
+        const auto space = line.find(' ');
+        const std::string verb = lowered(line.substr(1, space == std::string::npos ? std::string::npos : space - 1));
+        const std::string rest = space == std::string::npos ? std::string() : line.substr(space + 1);
+        if (comic_sysinfo::isCommand(verb)) { systemInfo(verb, rest); return true; }
+        if (comic_flood::isCommand(verb)) {
+            for (const auto& reply : comic_flood::command(flood, verb, rest)) appendStatus(reply);
+            saveFlood();
+            return true;
+        }
+        if (!session || !session->registered()) return false;
+        if (verb == "join" && !rest.empty()) { session->join(rest); return true; }
+        if (verb == "part" || verb == "leave") { session->part(); return true; }
+        return false;
+    }
     GSocketClient* client = nullptr;
     GSocketConnection* connection = nullptr;
     GCancellable* cancel = nullptr;
@@ -468,6 +517,7 @@ private:
     void idle() {
         engine.pump();
         if (session) session->tick();
+        if (scripts) scripts->tick();
         const int width = gtk_widget_get_width(pageScroll);
         const int height = gtk_widget_get_height(pageScroll);
         if (width > 0 && (width != pageWidth || height != pageHeightSeen)) {
@@ -528,6 +578,11 @@ private:
     void send(SpeechMode how) {
         const std::string text = gtk_editable_get_text(GTK_EDITABLE(input));
         if (text.empty()) return;
+        // Scripts first: on INPUT, aliases and /script.
+        if (scripts && scripts->input(text)) {
+            gtk_editable_set_text(GTK_EDITABLE(input), "");
+            return;
+        }
         if (text[0] == '/') {
             const auto space = text.find(' ');
             const std::string verb = text.substr(1, space == std::string::npos ? std::string::npos : space - 1);
@@ -540,7 +595,7 @@ private:
             if (comic_flood::isCommand(verb)) {
                 for (const auto& line : comic_flood::command(flood, verb, space == std::string::npos ? std::string() : text.substr(space + 1)))
                     appendStatus(line);
-                setConfigString("chat", "flood-protection", flood.settings().enabled ? "on" : "off");
+                saveFlood();
                 gtk_editable_set_text(GTK_EDITABLE(input), "");
                 return;
             }
@@ -660,6 +715,7 @@ private:
     }
     void lost(const std::string& reason) {
         if (session) session->disconnected(reason);
+        if (scripts) scripts->disconnected();
         closeConnection();
         updateTitle();
         refreshMembers();
@@ -858,7 +914,10 @@ void ChatWindow::connectTo(const SavedServer& target, const std::string& nick) {
     IrcSession::Options options{target.host, nick, target.channel, target.tls, target.tls && target.insecure,
                                 target.tls ? trustRoots() : std::vector<std::string>{}};
     options.flood = &flood;
+    options.scripts = scripts.get();
+    scriptHost.connectTo(nullptr, {});
     session = std::make_unique<IrcSession>(options, sessionEvents());
+    scriptHost.connectTo(session.get(), target.host);
     updateTitle();
     appendStatus("Connecting to " + target.host + ":" + std::to_string(target.port) + (target.tls ? " (TLS)" : " (not encrypted)") + "…");
     cancel = g_cancellable_new();

@@ -3,9 +3,13 @@
 // against scripted server lines, and the off-screen comic engine.
 #include "../native/comic_engine.h"
 #include "../native/irc_session.h"
+#include "../native/script_host.h"
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -19,6 +23,60 @@ static int failures = 0;
     } while (0)
 
 using namespace comic_native;
+
+// Scripts through the session the GTK and macOS windows share: a mIRC
+// script answers in the room, hides a line, answers a CTCP, and runs the
+// window's own commands.
+static void scriptFlow() {
+    namespace fs = std::filesystem;
+    const fs::path folder = fs::temp_directory_path() / ("comic-native-scripts-" + std::to_string(std::random_device{}()));
+    fs::create_directories(folder);
+    {
+        std::ofstream script(folder / "room.mrc", std::ios::binary);
+        script << "on *:TEXT:!ping:#:{ msg # pong $nick $iif($nick isop #,op,user) }" << std::endl
+               << "on ^*:TEXT:*secret*:#:{ haltdef }" << std::endl
+               << "ctcp *:TIME:*:{ ctcpreply $nick TIME teatime | halt }" << std::endl
+               << "alias stats { sysinfo cpu }" << std::endl;
+    }
+    std::string sent;
+    std::vector<std::string> shown, status, ran;
+    IrcSession::Events events;
+    events.send = [&](std::string_view bytes) { sent.append(bytes); };
+    events.message = [&](const std::string& nick, const std::string& text, bool, bool) { shown.push_back(nick + ": " + text); };
+    events.status = [&](const std::string& text) { status.push_back(text); };
+    ScriptHost host;
+    host.toolkit = "test";
+    host.show = [&](const std::string& line) { status.push_back(line); };
+    host.run = [&](const std::string& line) { ran.push_back(line); return line.rfind("/sysinfo", 0) == 0; };
+    comic_script::Manager scripts(host, folder.string());
+    scripts.start();
+    IrcSession::Options options{"irc.example", "Tester", "#room", false, false, {}};
+    options.scripts = &scripts;
+    IrcSession session(options, events);
+    host.connectTo(&session, "irc.example");
+    session.connected();
+    session.receive(":srv 001 Tester :Welcome\r\n:srv 005 Tester PREFIX=(ov)@+ :are supported\r\n"
+                    ":Tester!u@h JOIN #room\r\n:srv 353 Tester = #room :@Bolo Tester\r\n:srv 366 Tester #room :End\r\n");
+    sent.clear();
+    session.receive(":Bolo!u@h PRIVMSG #room :!ping\r\n");
+    scripts.tick();
+    CHECK(sent == "PRIVMSG #room :pong Bolo op\r\n");
+    // The reply comes after the line that caused it.
+    CHECK(shown.size() >= 2 && shown[shown.size() - 2] == "Bolo: !ping" && shown.back() == "Tester: pong Bolo op");
+    const size_t before = shown.size();
+    session.receive(":Bolo!u@h PRIVMSG #room :a secret\r\n:Bolo!u@h PRIVMSG #room :out loud\r\n");
+    CHECK(shown.size() == before + 1 && shown.back() == "Bolo: out loud");
+    sent.clear();
+    session.receive(":Bolo!u@h PRIVMSG Tester :\001TIME\001\r\n");
+    scripts.tick();
+    CHECK(sent == "NOTICE Bolo :\001TIME teatime\001\r\n");
+    CHECK(scripts.input("/stats"));
+    CHECK(!ran.empty() && ran.back() == "/sysinfo cpu");
+    host.connectTo(nullptr, {});
+    scripts.stop();
+    std::error_code ignored;
+    fs::remove_all(folder, ignored);
+}
 
 static void sessionFlow() {
     std::string sent, network, joined;
@@ -206,6 +264,7 @@ int main(int argc, char** argv) {
     sessionFlow();
     serverFamilyFlow();
     floodFlow();
+    scriptFlow();
     engineFlow(argc > 0 ? argv[0] : nullptr);
     if (failures) return 1;
     std::puts("native core: IRC session, comic page, icons, character and pose annotation passed");

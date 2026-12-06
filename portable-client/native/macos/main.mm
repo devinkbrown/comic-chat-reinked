@@ -10,7 +10,9 @@
 
 #include "../comic_engine.h"
 #include "../irc_session.h"
+#include "../script_host.h"
 
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -352,6 +354,10 @@ static NSTextField* SectionLabel(NSString* text) {
     std::unique_ptr<ComicEngine> _engine;
     std::unique_ptr<IrcSession> _session;
     comic_flood::Guard _flood;    // flood protection; ignores outlast a connection
+    // Scripts: mIRC scripts run inside, Python, JavaScript, Java and Rust ones
+    // as their own processes. They outlast a connection too.
+    ScriptHost _scriptHost;
+    std::unique_ptr<comic_script::Manager> _scripts;
     nw_connection_t _connection;
     SavedServer _server;
     NSSplitViewController* _split;
@@ -403,11 +409,60 @@ static NSTextField* SectionLabel(NSString* text) {
     [self updateTitle];
     _timer = [NSTimer scheduledTimerWithTimeInterval:0.04 target:self selector:@selector(idle:) userInfo:nil repeats:YES];
     [gWindows addObject:self];
+    [self loadFlood];
+    [self startScripts];
     return self;
+}
+
+// --- scripts and flood settings
+- (void)startScripts {
+    __weak CCChatWindow* weakSelf = self;
+    _scriptHost.toolkit = "macOS";
+    _scriptHost.show = [weakSelf](const std::string& line) { [weakSelf appendStatus:NS(line)]; };
+    _scriptHost.run = [weakSelf](const std::string& line) { return bool([weakSelf ownCommand:line]); };
+    _scriptHost.roomMembers = [weakSelf] { return weakSelf ? [weakSelf roomMembers] : std::vector<std::string>{}; };
+    std::string folder;
+    if (const char* chosen = getenv("COMIC_CHAT_SCRIPTS_DIR"); chosen && *chosen) folder = chosen;
+    else {
+        NSString* support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+        folder = STD([support stringByAppendingPathComponent:@"Comic Chat/Scripts"]);
+    }
+    _scripts = std::make_unique<comic_script::Manager>(_scriptHost, folder);
+    _scripts->start();
+}
+- (std::vector<std::string>)roomMembers { return _engine->members(); }
+// Flood settings are one line in the defaults; before there was one, only on or off.
+- (void)loadFlood {
+    if (NSString* saved = [Defaults() stringForKey:@"flood"]) {
+        _flood.settings() = comic_flood::load(STD(saved));
+    } else {
+        _flood.settings() = {};
+        _flood.settings().enabled = ![Defaults() boolForKey:@"floodProtectionOff"];
+    }
+}
+- (void)saveFlood { [Defaults() setObject:NS(comic_flood::save(_flood.settings())) forKey:@"flood"]; }
+// The window's own commands, for scripts: NO when it has no such command.
+- (BOOL)ownCommand:(const std::string&)line {
+    if (line.size() < 2 || line[0] != '/') return NO;
+    const auto space = line.find(' ');
+    std::string verb = line.substr(1, space == std::string::npos ? std::string::npos : space - 1);
+    for (char& c : verb) c = char(std::tolower(static_cast<unsigned char>(c)));
+    const std::string rest = space == std::string::npos ? std::string() : line.substr(space + 1);
+    if (comic_sysinfo::isCommand(verb)) { [self systemInfo:verb arguments:rest]; return YES; }
+    if (comic_flood::isCommand(verb)) {
+        for (const auto& reply : comic_flood::command(_flood, verb, rest)) [self appendStatus:NS(reply)];
+        [self saveFlood];
+        return YES;
+    }
+    if (!_session || !_session->registered()) return NO;
+    if (verb == "join" && !rest.empty()) { _session->join(rest); return YES; }
+    if (verb == "part" || verb == "leave") { _session->part(); return YES; }
+    return NO;
 }
 
 - (void)windowWillClose:(NSNotification*)note {
     [_timer invalidate];
+    if (_scripts) _scripts->stop();
     if (_session) _session->quit();
     [self closeConnection];
     [gWindows removeObject:self];
@@ -829,6 +884,7 @@ static NSString* const kToolItems[][3] = {
 - (void)idle:(NSTimer*)timer {
     _engine->pump();
     if (_session) _session->tick();
+    if (_scripts) _scripts->tick();
     const bool dark = DarkAppearance();
     if (dark != _dark) { _dark = dark; _engine->setDark(dark); _pageDirty = true; [self refreshPreview]; }
     const NSSize visible = _pageScroll.contentSize;
@@ -878,6 +934,11 @@ static NSString* const kToolItems[][3] = {
 - (void)send:(SpeechMode)how {
     const std::string text = STD(_input.stringValue);
     if (text.empty()) return;
+    // Scripts first: on INPUT, aliases and /script.
+    if (_scripts && _scripts->input(text)) {
+        _input.stringValue = @"";
+        return;
+    }
     if (text[0] == '/') {
         const auto space = text.find(' ');
         const std::string verb = text.substr(1, space == std::string::npos ? std::string::npos : space - 1);
@@ -890,7 +951,7 @@ static NSString* const kToolItems[][3] = {
         if (comic_flood::isCommand(verb)) {
             for (const auto& line : comic_flood::command(_flood, verb, space == std::string::npos ? std::string() : text.substr(space + 1)))
                 [self appendStatus:NS(line)];
-            [Defaults() setBool:!_flood.settings().enabled forKey:@"floodProtectionOff"];
+            [self saveFlood];
             _input.stringValue = @"";
             return;
         }
@@ -960,6 +1021,7 @@ static NSString* const kToolItems[][3] = {
 }
 - (void)lost:(NSString*)reason {
     if (_session) _session->disconnected(STD(reason));
+    if (_scripts) _scripts->disconnected();
     [self closeConnection];
     [self updateTitle];
     [self refreshMembers];
@@ -1082,9 +1144,11 @@ static NSString* const kToolItems[][3] = {
     _server = target;
     IrcSession::Options options{target.host, nick, target.channel, target.tls, target.tls && target.insecure,
                                 target.tls ? TrustRoots() : std::vector<std::string>{}};
-    _flood.settings().enabled = ![Defaults() boolForKey:@"floodProtectionOff"];
     options.flood = &_flood;
+    options.scripts = _scripts.get();
+    _scriptHost.connectTo(nullptr, {});
     _session = std::make_unique<IrcSession>(options, [self events]);
+    _scriptHost.connectTo(_session.get(), target.host);
     [self updateTitle];
     [self appendStatus:[NSString stringWithFormat:@"Connecting to %@:%d %@…", NS(target.host), target.port,
                                                   target.tls ? @"(TLS)" : @"(not encrypted)"]];

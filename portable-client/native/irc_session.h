@@ -22,6 +22,7 @@
 #include <chrono>
 
 struct cc_armor_client;
+namespace comic_script { class Manager; }
 
 namespace comic_native {
 
@@ -50,6 +51,9 @@ public:
         std::vector<std::string> roots;
         // Flood protection, owned by the window so ignores outlast a connection.
         comic_flood::Guard* flood = nullptr;
+        // Scripts, owned by the window: they see every line after flood
+        // protection, and a ^ handler can keep a message off screen.
+        comic_script::Manager* scripts = nullptr;
     };
     struct Events {
         std::function<void(std::string_view bytes)> send;          // to the socket
@@ -118,6 +122,12 @@ private:
     std::string casemapping_ = "rfc1459";
     unsigned nickAttempts_ = 0;     // nicknames refused before registration
     std::string fold(const std::string& name) const { return ircv3::fold_name(name, casemapping_); }
+    // The line being handled, for scripts; whether they have seen it, and
+    // whether flood protection held it back (then they do not).
+    const std::string* line_ = nullptr;
+    bool scriptsSaw_ = false, held_ = false;
+    // Hands the line to scripts; true when one of them hid it.
+    bool scripted();
 
     void writeLine(const std::string& line);
     void queue(const std::string& line);
