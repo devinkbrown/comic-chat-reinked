@@ -67,6 +67,15 @@ properties.
   colours in every window and dialog.
 - Modernized dialogs, a redesigned Connect dialog with saved servers, and one
   window per server, titled *Network - Room*.
+- **Rooms in their own windows** in `CChat.exe`: drag a tab off the tab bar
+  (or choose **Move to New Window** on its menu) and the room opens in a
+  window of its own, with its own taskbar button. Drag that window's title
+  back onto the tab bar, or choose **Move Back to Main Window** on its window
+  menu, to make it a tab again. Closing the window leaves the room, as closing
+  its tab does; the main window always keeps at least one tab.
+- **Tab menus** in `CChat.exe`: right-click a tab for
+  Move to New Window, and Room Properties, Leave Room and Leave Other Rooms
+  for a room, or Room List for a server's status tab.
 - Remastered toolbar glyphs, emotion wheel and app icons in every interface.
 - Disabled toolbar buttons are drawn faded and greyed instead of dithered, so
   they no longer look blurry.

@@ -44,13 +44,68 @@ END_MESSAGE_MAP()
 /////////////////////////////////////////////////////////////////////////////
 // CChildFrame construction/destruction
 
+CChildFrame* g_pNotedFrame = NULL;		// the room NoteActive last chose
+
 CChildFrame::CChildFrame()
 {
-	m_bPositioned = FALSE;	
+	m_bPositioned = FALSE;
+	m_hwndTearOff = NULL;
+	m_dwMdiStyle = m_dwMdiExStyle = 0;
 }
 
 CChildFrame::~CChildFrame()
 {
+	if (g_pNotedFrame == this)
+		g_pNotedFrame = NULL;
+}
+
+void CChildFrame::NoteActive()
+{
+	CChatView *view = (CChatView *) GetActiveView();
+	if (!view)
+		return;
+	g_pNotedFrame = this;
+	CChatDoc *pDoc = view->GetDocument();
+	SetCurrentConnection(pDoc->m_pConn);
+	cui.m_pvFocusedDoc = pDoc;
+	pDoc->LoadDocData();
+	pDoc->UpdateAdminMenu();
+	pDoc->UpdateComicCharacterMenu();
+	pDoc->ResetStatus(TRUE, TRUE);
+	TRACE("Activating frame for %s\n", pDoc->GetTitle());
+	if (!m_hwndTearOff)
+		SetActiveTab(pDoc);
+	if (currentRoom)
+		currentRoom->UpdateStatus();
+	else
+		GetDefaultProto()->UpdateStatus();
+}
+
+// A room in a window of its own goes back among the tabs before it closes,
+// so that the main window closes it as it closes any room.
+BOOL CChildFrame::DestroyWindow()
+{
+	if (m_hwndTearOff)
+		ReattachTab(this, FALSE);
+	if (g_pNotedFrame == this)
+		g_pNotedFrame = NULL;
+	return CMDIChildWnd::DestroyWindow();
+}
+
+// Shortcut keys in a room's own window act on that room.
+BOOL CChildFrame::PreTranslateMessage(MSG* pMsg)
+{
+	if (m_hwndTearOff && pMsg->message >= WM_KEYFIRST && pMsg->message <= WM_KEYLAST)
+	{
+		if (CWnd::PreTranslateMessage(pMsg))
+			return TRUE;
+		HACCEL accel = GetDefaultAccelerator();
+		CFrameWnd* main = (CFrameWnd*) AfxGetMainWnd();
+		if (!accel && main)
+			accel = main->GetDefaultAccelerator();
+		return accel && ::TranslateAccelerator(m_hwndTearOff, accel, pMsg);
+	}
+	return CMDIChildWnd::PreTranslateMessage(pMsg);
 }
 
 BOOL CChildFrame::PreCreateWindow(CREATESTRUCT& cs)
@@ -95,18 +150,13 @@ void CChildFrame::OnMDIActivate(BOOL bActivate, CWnd* pActivateWnd, CWnd* pDeact
 	{
 		if (!view)
 			return;	// on Doc obj close up (in binder), view can be NULL
-		CChatDoc *pDoc = view->GetDocument();
-		SetCurrentConnection(pDoc->m_pConn);
-		cui.m_pvFocusedDoc = pDoc;
-		pDoc->LoadDocData();
-		pDoc->UpdateAdminMenu();
-		pDoc->UpdateComicCharacterMenu();
-		pDoc->ResetStatus(TRUE, TRUE);
-		TRACE("Activating MDI Frame for %s\n", pDoc->GetTitle());
-		SetActiveTab(pDoc);
+		NoteActive();
+		return;
 	}
 	else
 	{
+		if (g_pNotedFrame == this)
+			g_pNotedFrame = NULL;
 		currentRoom = NULL;
 		cui.m_pvChatDoc = NULL;
 		theApp.SetStatusPaneString(1, "");
@@ -184,6 +234,8 @@ BOOL vis2 = IsWindowVisible();
 
 	CMDIChildWnd::OnWindowPosChanged(lpwndpos);
 	UpdateVisibilityInfo();
+	if (m_hwndTearOff)
+		return;		// a window of its own: no tab, and not maximized in the main window
 	if (wp.showCmd == SW_SHOWMAXIMIZED && AfxGetMainWnd())
 		AfxGetMainWnd()->PostMessage(WM_HIDE_CHILD_MENU);
 	if (wp.flags || !(lpwndpos->flags & SWP_FRAMECHANGED) || !(lpwndpos->flags & SWP_SHOWWINDOW))
@@ -241,8 +293,18 @@ void CChildFrame::UpdateMDITab(UINT uFlags)
 }
 
 
-void CChildFrame::ActivateFrame(int nCmdShow) 
+void CChildFrame::ActivateFrame(int nCmdShow)
 {
+	if (m_hwndTearOff)
+	{
+		// In a window of its own: show that window, without taking the
+		// keyboard from wherever you are.
+		if (::IsIconic(m_hwndTearOff))
+			::ShowWindow(m_hwndTearOff, SW_SHOWNOACTIVATE);
+		else if (!::IsWindowVisible(m_hwndTearOff))
+			::ShowWindow(m_hwndTearOff, SW_SHOWNA);
+		return;
+	}
 	if (!m_bPositioned)
 	{
 		CChatView*	pView = (CChatView*) GetActiveView();

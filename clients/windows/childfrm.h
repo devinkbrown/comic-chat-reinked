@@ -12,11 +12,20 @@ public:
 // Attributes
 public:
 	BOOL m_bPositioned;
+	// A room dragged out of the main window lives in a window of its own;
+	// this is that window, and how the room looked as a tab, to go back.
+	HWND m_hwndTearOff;
+	DWORD m_dwMdiStyle, m_dwMdiExStyle;
 
 // Operations
 public:
 	virtual void GetMessageString( UINT nID, CString& rMessage ) const;
 	void UpdateMDITab(UINT flags);
+	// Makes this the room commands and the status bar apply to, as
+	// switching to its tab does.
+	void NoteActive();
+	virtual BOOL DestroyWindow();
+	virtual BOOL PreTranslateMessage(MSG* pMsg);
 
 // Overrides
 	// ClassWizard generated virtual function overrides

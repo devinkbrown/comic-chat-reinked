@@ -9,9 +9,20 @@
 // this control does not let the Tab key get through.
 class CTabBarTabCtrl : public CTabCtrl
 {
+public:
+	CTabBarTabCtrl() : m_dragTab(-1) {}
+	void ShowTabMenu(int tab, CPoint ptScreen);
 protected:
+	int		m_dragTab;		// the tab the mouse went down on, while it may be dragged out
+	CPoint	m_dragFrom;
     afx_msg UINT OnGetDlgCode();
 	afx_msg void OnChar(UINT nChar, UINT nRepCnt, UINT nFlags);
+	afx_msg void OnLButtonDown(UINT nFlags, CPoint point);
+	afx_msg void OnLButtonUp(UINT nFlags, CPoint point);
+	afx_msg void OnMouseMove(UINT nFlags, CPoint point);
+	afx_msg void OnCaptureChanged(CWnd* pWnd);
+	afx_msg void OnRButtonUp(UINT nFlags, CPoint point);
+	afx_msg void OnContextMenu(CWnd* pWnd, CPoint point);
 	DECLARE_MESSAGE_MAP()
 };
 
@@ -65,5 +76,15 @@ protected:
 };
 
 extern void SetActiveTab(CChatDoc *pDoc);
+
+// Rooms in windows of their own. A tab dragged off the tab bar (or Move to
+// New Window on its menu) becomes a window; dragging that window's title back
+// onto the tab bar (or Move Back to Main Window on its window menu) makes it
+// a tab again.
+class CChildFrame;
+BOOL DetachTab(CChatDoc *pDoc, CPoint ptScreen, BOOL bFollowMouse);
+void ReattachTab(CChildFrame *pFrame, BOOL bShow);
+// The main window came to the front: its room is the current one again.
+void NoteMainWindowActive();
 
 #endif // __TABBAR_H__

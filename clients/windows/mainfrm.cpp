@@ -355,6 +355,9 @@ LRESULT CMainFrame::WindowProc( UINT message, WPARAM wParam, LPARAM lParam )
 
     if (message == WM_ACTIVATEAPP && wParam)
         ui::ClearAttention(m_hWnd);
+    // Back from a room in a window of its own: this window's room is current.
+    if (message == WM_ACTIVATE && LOWORD(wParam) != WA_INACTIVE)
+        NoteMainWindowActive();
     if (message == WM_ACTIVATEAPP && ::IsWindow(m_titleBar.GetSafeHwnd()))
         m_titleBar.SetActive(wParam != FALSE);
     if (message == WM_DPICHANGED && LOWORD(wParam) && lParam) {
