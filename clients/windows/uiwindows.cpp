@@ -4,9 +4,11 @@
 // colours come from the palette in uitheme.cpp, push buttons are flat and
 // rounded (the default one in the accent colour), check boxes and radio
 // buttons are drawn to match, group boxes become section headings, tabs are
-// flat with an accent underline, and in dark mode scroll bars, lists, edits,
-// menus, tooltips and title bars are dark too. In high contrast Windows draws
-// everything itself.
+// flat with an accent underline, text boxes and lists are Windows 11 fields,
+// combo boxes are drawn like buttons with a chevron, dialogs put their buttons
+// on a footer band below a lighter content area, and pop-up menus are drawn
+// the Windows 11 way. In dark mode scroll bars, lists, edits, tooltips and
+// title bars are dark too. In high contrast Windows draws everything itself.
 #include "stdafx.h"
 #include "uitheme.h"
 
@@ -15,13 +17,18 @@
 #include <uxtheme.h>
 #include <dwmapi.h>
 #include <shobjidl.h>
+#include <gdiplus.h>
+#include <memory>
+#include <set>
 #include <cmath>
 #include <map>
 #include <string.h>
 #include <string>
+#include <vector>
 
 #pragma comment(lib, "uxtheme.lib")
 #pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "gdiplus.lib")
 
 namespace ui {
 namespace {
@@ -29,6 +36,9 @@ namespace {
 const UINT_PTR kSubclassId = 0x7569;        // "ui"
 const char kHotProp[] = "ui.hot";
 const char kMessageBoxProp[] = "ui.msgbox";
+const char kFieldProp[] = "ui.field";       // 1: a text box, 2: a list
+const char kComboProp[] = "ui.combo";       // what the combo box last showed
+const char kFooterProp[] = "ui.footer";     // 1 + where the band of buttons starts
 
 // --- Dark mode for the parts Windows draws ---------------------------------
 // uxtheme exports these by ordinal only, from Windows 10 1903 on.
@@ -148,18 +158,156 @@ void TrackHover(HWND hwnd)
     InvalidateRect(hwnd, nullptr, FALSE);
 }
 
+// --- Smooth shapes ---------------------------------------------------------
+// Windows 11 draws its controls with anti-aliased curves; GDI's RoundRect and
+// Ellipse have none, which is what made corners look stepped. GDI+ draws these.
+
+bool Smooth()
+{
+    static const bool started = [] {
+        static ULONG_PTR token = 0;
+        Gdiplus::GdiplusStartupInput input;
+        return Gdiplus::GdiplusStartup(&token, &input, nullptr) == Gdiplus::Ok;
+    }();
+    return started;
+}
+
+Gdiplus::Color Argb(COLORREF color, BYTE alpha = 255)
+{
+    return Gdiplus::Color(alpha, GetRValue(color), GetGValue(color), GetBValue(color));
+}
+
+// A rectangle with corners of this radius (a pill when it is half the height).
+void RoundedPath(Gdiplus::GraphicsPath& path, Gdiplus::RectF r, float radius)
+{
+    radius = min(radius, min(r.Width, r.Height) / 2);
+    if (radius <= 0.25f) { path.AddRectangle(r); return; }
+    const float d = radius * 2;
+    path.AddArc(r.X, r.Y, d, d, 180, 90);
+    path.AddArc(r.X + r.Width - d, r.Y, d, d, 270, 90);
+    path.AddArc(r.X + r.Width - d, r.Y + r.Height - d, d, d, 0, 90);
+    path.AddArc(r.X, r.Y + r.Height - d, d, d, 90, 90);
+    path.CloseFigure();
+}
+
+// Fills and outlines (either may be CLR_INVALID) a rounded rectangle or an
+// ellipse, with smooth edges. The outline lies inside the rectangle.
+void Shape(HDC dc, const RECT& r, float radius, COLORREF fill, COLORREF border, float width = 1, bool ellipse = false)
+{
+    if (r.right <= r.left || r.bottom <= r.top) return;
+    if (!Smooth()) {
+        HGDIOBJ oldBrush = SelectObject(dc, fill == CLR_INVALID ? GetStockObject(NULL_BRUSH) : GetStockObject(DC_BRUSH));
+        HGDIOBJ oldPen = SelectObject(dc, border == CLR_INVALID ? GetStockObject(NULL_PEN) : GetStockObject(DC_PEN));
+        if (fill != CLR_INVALID) SetDCBrushColor(dc, fill);
+        if (border != CLR_INVALID) SetDCPenColor(dc, border);
+        if (ellipse) Ellipse(dc, r.left, r.top, r.right, r.bottom);
+        else RoundRect(dc, r.left, r.top, r.right, r.bottom, int(radius * 2), int(radius * 2));
+        SelectObject(dc, oldBrush);
+        SelectObject(dc, oldPen);
+        return;
+    }
+    Gdiplus::Graphics g(dc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    const Gdiplus::RectF outer(float(r.left), float(r.top), float(r.right - r.left), float(r.bottom - r.top));
+    if (fill != CLR_INVALID) {
+        Gdiplus::SolidBrush brush(Argb(fill));
+        if (ellipse) g.FillEllipse(&brush, outer);
+        else {
+            Gdiplus::GraphicsPath path;
+            RoundedPath(path, outer, radius);
+            g.FillPath(&brush, &path);
+        }
+    }
+    if (border != CLR_INVALID && width > 0) {
+        const float half = width / 2;
+        const Gdiplus::RectF inner(outer.X + half, outer.Y + half, outer.Width - width, outer.Height - width);
+        Gdiplus::Pen pen(Argb(border), width);
+        if (ellipse) g.DrawEllipse(&pen, inner);
+        else {
+            Gdiplus::GraphicsPath path;
+            RoundedPath(path, inner, max(0.0f, radius - half));
+            g.DrawPath(&pen, &path);
+        }
+    }
+}
+
 void Box(HDC dc, const RECT& r, int radius, COLORREF fill, COLORREF border)
 {
-    HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(DC_BRUSH));
-    HGDIOBJ oldPen = SelectObject(dc, GetStockObject(DC_PEN));
-    SetDCBrushColor(dc, fill);
-    SetDCPenColor(dc, border);
-    if (radius > 0)
-        RoundRect(dc, r.left, r.top, r.right, r.bottom, radius * 2, radius * 2);
-    else
-        Rectangle(dc, r.left, r.top, r.right, r.bottom);
-    SelectObject(dc, oldBrush);
-    SelectObject(dc, oldPen);
+    Shape(dc, r, float(radius), fill, border);
+}
+
+void Outline(HDC dc, const RECT& r, int radius, COLORREF color, float width = 1)
+{
+    Shape(dc, r, float(radius), CLR_INVALID, color, width);
+}
+
+void Disc(HDC dc, const RECT& r, COLORREF fill, COLORREF border)
+{
+    Shape(dc, r, 0, fill, border, 1, true);
+}
+
+// A line through these points, with round ends and joins.
+void Stroke(HDC dc, const POINT* points, int count, COLORREF color, float width)
+{
+    if (!Smooth()) {
+        LOGBRUSH brush = { BS_SOLID, color, 0 };
+        HPEN pen = ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND, DWORD(width), &brush, 0, nullptr);
+        HGDIOBJ old = SelectObject(dc, pen);
+        Polyline(dc, points, count);
+        SelectObject(dc, old);
+        DeleteObject(pen);
+        return;
+    }
+    Gdiplus::Graphics g(dc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    Gdiplus::Pen pen(Argb(color), width);
+    pen.SetStartCap(Gdiplus::LineCapRound);
+    pen.SetEndCap(Gdiplus::LineCapRound);
+    pen.SetLineJoin(Gdiplus::LineJoinRound);
+    std::vector<Gdiplus::PointF> at;
+    for (int i = 0; i < count; ++i) at.emplace_back(float(points[i].x), float(points[i].y));
+    g.DrawLines(&pen, at.data(), count);
+}
+
+// A line along the bottom of a rounded rectangle, following its corners.
+void Underline(HDC dc, const RECT& r, float radius, COLORREF color, int width)
+{
+    const RECT line = { r.left, r.bottom - width, r.right, r.bottom };
+    if (!Smooth()) {
+        HBRUSH brush = CreateSolidBrush(color);
+        FillRect(dc, &line, brush);
+        DeleteObject(brush);
+        return;
+    }
+    Gdiplus::Graphics g(dc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    Gdiplus::GraphicsPath path;
+    RoundedPath(path, Gdiplus::RectF(float(r.left), float(r.top), float(r.right - r.left), float(r.bottom - r.top)), radius);
+    g.SetClip(&path);
+    Gdiplus::SolidBrush brush(Argb(color));
+    g.FillRectangle(&brush, float(line.left), float(line.top), float(line.right - line.left), float(width));
+}
+
+// Solid brushes kept for the life of the program, one per use.
+HBRUSH CachedBrush(int slot, COLORREF color)
+{
+    static HBRUSH brushes[4] = {};
+    static COLORREF colors[4] = { CLR_INVALID, CLR_INVALID, CLR_INVALID, CLR_INVALID };
+    if (!brushes[slot] || colors[slot] != color) {
+        if (brushes[slot]) DeleteObject(brushes[slot]);
+        brushes[slot] = CreateSolidBrush(color);
+        colors[slot] = color;
+    }
+    return brushes[slot];
+}
+
+COLORREF BrushColor(HBRUSH brush, COLORREF fallback)
+{
+    LOGBRUSH info = {};
+    return brush && GetObject(brush, sizeof(info), &info) && info.lbStyle == BS_SOLID ? info.lbColor : fallback;
 }
 
 void Line(HDC dc, int x1, int y1, int x2, int y2, COLORREF color, int width = 1)
@@ -251,12 +399,7 @@ void PaintPush(HWND hwnd, HDC dc, const RECT& rc)
     if (focus) {
         RECT ring = rc;
         InflateRect(&ring, -Scale(hwnd, 2), -Scale(hwnd, 2));
-        HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-        HGDIOBJ oldPen = SelectObject(dc, GetStockObject(DC_PEN));
-        SetDCPenColor(dc, primary ? Mix(fill, white, 60) : Highlight());
-        RoundRect(dc, ring.left, ring.top, ring.right, ring.bottom, radius * 2 - 2, radius * 2 - 2);
-        SelectObject(dc, oldBrush);
-        SelectObject(dc, oldPen);
+        Outline(dc, ring, radius - 1, primary ? Mix(fill, white, 60) : Highlight());
     }
 
     // A picture instead of words.
@@ -345,32 +488,20 @@ void PaintCheck(HWND hwnd, HDC dc, const RECT& rc, bool radio)
         border = !enabled ? Shadow() : hot ? Highlight() : Mix(FaceText(), Face(), 45);
     }
     if (radio) {
-        HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(DC_BRUSH));
-        HGDIOBJ oldPen = SelectObject(dc, GetStockObject(DC_PEN));
-        SetDCBrushColor(dc, fill);
-        SetDCPenColor(dc, border);
-        Ellipse(dc, box.left, box.top, box.right, box.bottom);
+        Disc(dc, box, fill, border);
         if (check == BST_CHECKED) {
-            const int inset = size * 3 / 10;
-            SetDCBrushColor(dc, white);
-            SetDCPenColor(dc, white);
-            Ellipse(dc, box.left + inset, box.top + inset, box.right - inset, box.bottom - inset);
+            // Windows 11's dot grows a little under the mouse.
+            const int inset = size * (hot && !pressed ? 26 : 30) / 100;
+            const RECT dot = { box.left + inset, box.top + inset, box.right - inset, box.bottom - inset };
+            Disc(dc, dot, white, CLR_INVALID);
         }
-        SelectObject(dc, oldBrush);
-        SelectObject(dc, oldPen);
     } else {
         Box(dc, box, Scale(hwnd, 3), fill, border);
         if (check == BST_CHECKED) {
-            LOGBRUSH brush = { BS_SOLID, white, 0 };
-            HPEN pen = ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND,
-                                    max(2, Scale(hwnd, 2)), &brush, 0, nullptr);
-            HGDIOBJ old = SelectObject(dc, pen);
             POINT mark[] = { { box.left + size * 24 / 100, box.top + size * 52 / 100 },
                              { box.left + size * 43 / 100, box.top + size * 70 / 100 },
                              { box.left + size * 77 / 100, box.top + size * 32 / 100 } };
-            Polyline(dc, mark, 3);
-            SelectObject(dc, old);
-            DeleteObject(pen);
+            Stroke(dc, mark, 3, white, float(max(2, Scale(hwnd, 2)) * 0.8f));
         } else if (check == BST_INDETERMINATE) {
             Line(dc, box.left + size / 4, (box.top + box.bottom) / 2, box.right - size / 4, (box.top + box.bottom) / 2,
                  white, max(2, Scale(hwnd, 2)));
@@ -405,12 +536,7 @@ void PaintCheck(HWND hwnd, HDC dc, const RECT& rc, bool radio)
     }
     if (GetFocus() == hwnd && FocusCues(hwnd) && !label.empty()) {
         InflateRect(&drawn, Scale(hwnd, 2), 0);
-        HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-        HGDIOBJ oldPen = SelectObject(dc, GetStockObject(DC_PEN));
-        SetDCPenColor(dc, Highlight());
-        RoundRect(dc, drawn.left, drawn.top, drawn.right, drawn.bottom, Scale(hwnd, 4), Scale(hwnd, 4));
-        SelectObject(dc, oldBrush);
-        SelectObject(dc, oldPen);
+        Outline(dc, drawn, Scale(hwnd, 2), Highlight());
     }
     SelectObject(dc, oldFont);
 }
@@ -886,12 +1012,7 @@ void PaintTabs(HWND hwnd, HDC dc, const RECT& rc)
             if (GetFocus() == hwnd && FocusCues(hwnd)) {
                 RECT ring = item;
                 InflateRect(&ring, -1, -Scale(hwnd, 2));
-                HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-                HGDIOBJ oldPen = SelectObject(dc, GetStockObject(DC_PEN));
-                SetDCPenColor(dc, Highlight());
-                RoundRect(dc, ring.left, ring.top, ring.right, ring.bottom, Scale(hwnd, 6), Scale(hwnd, 6));
-                SelectObject(dc, oldBrush);
-                SelectObject(dc, oldPen);
+                Outline(dc, ring, Scale(hwnd, 3), Highlight());
             }
         }
     }
@@ -1056,6 +1177,423 @@ LRESULT CALLBACK BorderProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
     return result;
 }
 
+bool InDialog(HWND hwnd);
+
+// --- Fields ----------------------------------------------------------------
+// Text boxes and lists in dialogs get Windows 11's field: a rounded frame on
+// the control's own border, with a darker bottom edge on text boxes that
+// becomes an accent-coloured underline while you type in one.
+
+// The colour a field fills itself with.
+COLORREF FieldFill(HWND hwnd)
+{
+    UINT message = WM_CTLCOLOREDIT;
+    const std::string cls = ClassOf(hwnd);
+    if (!_stricmp(cls.c_str(), "Edit")) {
+        if (!IsWindowEnabled(hwnd) || (GetWindowLong(hwnd, GWL_STYLE) & ES_READONLY)) message = WM_CTLCOLORSTATIC;
+    } else if (!_stricmp(cls.c_str(), "ListBox")) {
+        message = WM_CTLCOLORLISTBOX;
+    } else {
+        return Window();    // list views, trees and rich text are given the window colour
+    }
+    HWND parent = GetParent(hwnd);
+    HDC dc = GetDC(hwnd);
+    HBRUSH brush = parent ? reinterpret_cast<HBRUSH>(SendMessage(parent, message, reinterpret_cast<WPARAM>(dc),
+                                                                 reinterpret_cast<LPARAM>(hwnd))) : nullptr;
+    ReleaseDC(hwnd, dc);
+    if (!brush || SystemBrush(brush)) return message == WM_CTLCOLORSTATIC ? Face() : Window();
+    return BrushColor(brush, Window());
+}
+
+void PaintField(HWND hwnd)
+{
+    const int border = BorderWidth(hwnd);
+    if (border <= 0 || HighContrast()) return;
+    RECT window;
+    GetWindowRect(hwnd, &window);
+    const int w = window.right - window.left, h = window.bottom - window.top;
+    if (w <= 2 * border || h <= 2 * border) return;
+    HDC target = GetWindowDC(hwnd);
+    HDC dc = CreateCompatibleDC(target);
+    HBITMAP bitmap = CreateCompatibleBitmap(target, w, h);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    const RECT rc = { 0, 0, w, h };
+    FillRect(dc, &rc, ParentBrush(hwnd, dc, WM_CTLCOLORSTATIC));
+    const COLORREF fill = FieldFill(hwnd), ink = WindowText();
+    const bool text = GetPropA(hwnd, kFieldProp) == reinterpret_cast<HANDLE>(1);
+    const bool enabled = IsWindowEnabled(hwnd) != FALSE;
+    const bool focus = text && enabled && GetFocus() == hwnd;
+    const int radius = min(Scale(hwnd, 4), border * 2 + 1);
+    Box(dc, rc, radius, fill, Mix(fill, ink, enabled ? (DarkMode() ? 16 : 12) : 8));
+    if (text && enabled)
+        Underline(dc, rc, float(radius), focus ? Highlight() : Mix(fill, ink, DarkMode() ? 48 : 52), focus ? min(2, border) : 1);
+    // Only the frame: the control draws its inside and its scroll bars.
+    ExcludeClipRect(target, border, border, w - border, h - border);
+    BitBlt(target, 0, 0, w, h, dc, 0, 0, SRCCOPY);
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(hwnd, target);
+}
+
+// A little room between a text box's frame and its text.
+void PadText(HWND hwnd)
+{
+    if (GetPropA(hwnd, kFieldProp) != reinterpret_cast<HANDLE>(1)) return;
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    if (rc.right < Scale(hwnd, 60)) return;     // a short number box needs all its width
+    const int pad = Scale(hwnd, 3);
+    SendMessage(hwnd, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(pad, pad));
+}
+
+LRESULT CALLBACK FieldProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR)
+{
+    switch (message) {
+    case WM_NCDESTROY:
+        RemovePropA(hwnd, kFieldProp);
+        RemoveWindowSubclass(hwnd, FieldProc, id);
+        break;
+    case WM_NCPAINT: {
+        const LRESULT result = DefSubclassProc(hwnd, message, wParam, lParam);
+        PaintField(hwnd);
+        return result;
+    }
+    case WM_SETFOCUS:
+    case WM_KILLFOCUS:
+    case WM_ENABLE:
+    case WM_STYLECHANGED:
+    case EM_SETREADONLY: {
+        const LRESULT result = DefSubclassProc(hwnd, message, wParam, lParam);
+        if (IsWindowVisible(hwnd)) PaintField(hwnd);
+        return result;
+    }
+    case WM_SETFONT: {
+        const LRESULT result = DefSubclassProc(hwnd, message, wParam, lParam);
+        PadText(hwnd);
+        return result;
+    }
+    }
+    return DefSubclassProc(hwnd, message, wParam, lParam);
+}
+
+void MakeField(HWND hwnd, int kind)
+{
+    if (!InDialog(hwnd) || BorderWidth(hwnd) <= 0) return;
+    if (HWND parent = GetParent(hwnd))
+        if (!_stricmp(ClassOf(parent).c_str(), "ComboBox")) return;
+    SetPropA(hwnd, kFieldProp, reinterpret_cast<HANDLE>(static_cast<INT_PTR>(kind)));
+    SetWindowSubclass(hwnd, FieldProc, kSubclassId + 3, 0);
+    PadText(hwnd);
+    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+// --- Combo boxes -----------------------------------------------------------
+// A pick-from-the-list combo box looks like a button with a chevron, as in
+// Windows 11; one you can type in looks like a text box with a chevron.
+
+bool PaintsCombo(HWND hwnd)
+{
+    const LONG style = GetWindowLong(hwnd, GWL_STYLE);
+    const LONG type = style & 3;
+    return !HighContrast() && (type == CBS_DROPDOWN || type == CBS_DROPDOWNLIST) &&
+           !(style & (CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE));
+}
+
+bool FocusWithin(HWND hwnd)
+{
+    HWND focus = GetFocus();
+    return focus && (focus == hwnd || IsChild(hwnd, focus));
+}
+
+void PaintCombo(HWND hwnd, HDC dc, const RECT& rc)
+{
+    FillRect(dc, &rc, ParentBrush(hwnd, dc, WM_CTLCOLORSTATIC));
+    const bool editable = (GetWindowLong(hwnd, GWL_STYLE) & 3) == CBS_DROPDOWN;
+    const bool enabled = IsWindowEnabled(hwnd) != FALSE;
+    const bool focused = FocusWithin(hwnd);
+    const bool dropped = SendMessage(hwnd, CB_GETDROPPEDSTATE, 0, 0) != 0;
+    const COLORREF face = Face(), white = RGB(255, 255, 255);
+    COLORREF fill, border, text;
+    if (!enabled) {
+        fill = Mix(face, FaceText(), DarkMode() ? 5 : 3);
+        border = Shadow();
+        text = SysColor(COLOR_GRAYTEXT);
+    } else if (editable) {
+        fill = Window();
+        border = Mix(fill, WindowText(), DarkMode() ? 16 : 12);
+        text = WindowText();
+    } else {
+        const COLORREF rest = DarkMode() ? Mix(face, white, 9) : white;
+        fill = dropped ? Mix(rest, FaceText(), 10) : Hot(hwnd) ? Mix(rest, FaceText(), 6) : rest;
+        border = DarkMode() ? Mix(face, white, 20) : Shadow();
+        text = FaceText();
+    }
+    const int radius = Scale(hwnd, 4);
+    const bool ring = !editable && focused && FocusCues(hwnd);
+    Box(dc, rc, radius, fill, ring ? Highlight() : border);
+    if (ring) {
+        RECT inner = rc;
+        InflateRect(&inner, -Scale(hwnd, 2), -Scale(hwnd, 2));
+        Outline(dc, inner, radius - 1, Highlight());
+    }
+    if (editable && enabled)
+        Underline(dc, rc, float(radius), focused ? Highlight() : Mix(fill, WindowText(), DarkMode() ? 48 : 52), focused ? 2 : 1);
+
+    COMBOBOXINFO info = { sizeof(info) };
+    const bool known = GetComboBoxInfo(hwnd, &info) && info.rcButton.right > info.rcButton.left;
+    const int arrowLeft = known ? info.rcButton.left : rc.right - Scale(hwnd, 28);
+    const int cx = known ? (info.rcButton.left + info.rcButton.right) / 2 : rc.right - Scale(hwnd, 14);
+    const int cy = (rc.top + rc.bottom) / 2 + (dropped ? Scale(hwnd, 1) : 0);
+    const int size = Scale(hwnd, 4);
+    const POINT chevron[] = { { cx - size, cy - size / 2 }, { cx, cy + size / 2 }, { cx + size, cy - size / 2 } };
+    Stroke(dc, chevron, 3, enabled ? Mix(text, fill, 15) : text, float(Scale(hwnd, 10)) / 8);
+
+    if (!editable) {
+        RECT area = rc;
+        area.left += Scale(hwnd, 10);
+        area.right = arrowLeft - Scale(hwnd, 2);
+        HGDIOBJ oldFont = SelectObject(dc, FontOf(hwnd));
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, text);
+        DrawTextA(dc, TextOf(hwnd).c_str(), -1, &area, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
+        SelectObject(dc, oldFont);
+    }
+}
+
+// The things a combo box shows; when they change it is drawn again, because
+// the combo box itself draws straight to the screen at times.
+UINT_PTR ComboState(HWND hwnd)
+{
+    UINT_PTR state = static_cast<UINT_PTR>(SendMessage(hwnd, CB_GETCURSEL, 0, 0) + 2) << 4;
+    if (SendMessage(hwnd, CB_GETDROPPEDSTATE, 0, 0)) state |= 1;
+    if (FocusWithin(hwnd)) state |= 2;
+    if (IsWindowEnabled(hwnd)) state |= 4;
+    if (Hot(hwnd)) state |= 8;
+    return state;
+}
+
+void PaintComboTo(HWND hwnd, HDC dc)
+{
+    // A text box inside draws itself.
+    COMBOBOXINFO info = { sizeof(info) };
+    if (GetComboBoxInfo(hwnd, &info) && info.hwndItem && info.hwndItem != hwnd) {
+        RECT edit;
+        GetWindowRect(info.hwndItem, &edit);
+        MapWindowPoints(nullptr, hwnd, reinterpret_cast<POINT*>(&edit), 2);
+        ExcludeClipRect(dc, edit.left, edit.top, edit.right, edit.bottom);
+    }
+    Buffered(hwnd, dc, [hwnd](HDC buffer, const RECT& rc) { PaintCombo(hwnd, buffer, rc); });
+}
+
+LRESULT CALLBACK ComboProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR)
+{
+    static bool asking = false;
+    if (message == WM_NCDESTROY) {
+        RemovePropA(hwnd, kHotProp);
+        RemovePropA(hwnd, kComboProp);
+        RemoveWindowSubclass(hwnd, ComboProc, id);
+        return DefSubclassProc(hwnd, message, wParam, lParam);
+    }
+    if (asking || !PaintsCombo(hwnd))
+        return DefSubclassProc(hwnd, message, wParam, lParam);
+    switch (message) {
+    case WM_ERASEBKGND:
+        return TRUE;
+    case WM_PAINT: {
+        PAINTSTRUCT paint;
+        HDC dc = BeginPaint(hwnd, &paint);
+        PaintComboTo(hwnd, dc);
+        EndPaint(hwnd, &paint);
+        asking = true;
+        SetPropA(hwnd, kComboProp, reinterpret_cast<HANDLE>(ComboState(hwnd)));
+        asking = false;
+        return 0;
+    }
+    case WM_PRINTCLIENT:
+        PaintComboTo(hwnd, reinterpret_cast<HDC>(wParam));
+        return 0;
+    case WM_MOUSEMOVE:
+        TrackHover(hwnd);
+        break;
+    case WM_MOUSELEAVE:
+        RemovePropA(hwnd, kHotProp);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        break;
+    }
+    const LRESULT result = DefSubclassProc(hwnd, message, wParam, lParam);
+    if (!IsWindow(hwnd)) return result;
+    if (message == WM_SETTEXT || message == WM_SETFONT || message == CB_RESETCONTENT || message == WM_UPDATEUISTATE) {
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return result;
+    }
+    asking = true;
+    const UINT_PTR state = ComboState(hwnd);
+    asking = false;
+    if (reinterpret_cast<UINT_PTR>(GetPropA(hwnd, kComboProp)) != state) {
+        SetPropA(hwnd, kComboProp, reinterpret_cast<HANDLE>(state));
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+    return result;
+}
+
+// --- Dialog footers --------------------------------------------------------
+// Windows 11 dialogs put their buttons on a band along the bottom, below a
+// lighter content area.
+
+COLORREF Layer()
+{
+    return DarkMode() ? Mix(Face(), RGB(255, 255, 255), 5) : Mix(Face(), Window(), 70);
+}
+
+HBRUSH LayerBrush() { return CachedBrush(0, Layer()); }
+
+bool FooterButton(HWND child)
+{
+    if (_stricmp(ClassOf(child).c_str(), "Button") || KindOf(child) != ButtonKind::Push) return false;
+    switch (GetDlgCtrlID(child)) {
+    case IDOK: case IDCANCEL: case IDABORT: case IDRETRY: case IDIGNORE: case IDYES: case IDNO:
+    case IDCLOSE: case IDHELP: case IDTRYAGAIN: case IDCONTINUE:
+    case 0x3021:    // a property sheet's Apply
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Where the band of buttons along the bottom of a dialog starts, or -1 when
+// the buttons are elsewhere or something else sits beside them.
+int FindFooter(HWND dialog)
+{
+    if (HighContrast() || (GetWindowLong(dialog, GWL_STYLE) & WS_CHILD)) return -1;
+    RECT client;
+    GetClientRect(dialog, &client);
+    std::vector<RECT> buttons, others;
+    std::vector<bool> pushes;
+    for (HWND child = GetWindow(dialog, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+        // The dialog itself is not shown yet when this first runs.
+        if (!(GetWindowLong(child, GWL_STYLE) & WS_VISIBLE)) continue;
+        RECT r;
+        GetWindowRect(child, &r);
+        MapWindowPoints(nullptr, dialog, reinterpret_cast<POINT*>(&r), 2);
+        if (FooterButton(child)) {
+            buttons.push_back(r);
+        } else {
+            const std::string cls = ClassOf(child);
+            if (!_stricmp(cls.c_str(), "ScrollBar") && (GetWindowLong(child, GWL_STYLE) & SBS_SIZEGRIP)) continue;
+            others.push_back(r);
+            pushes.push_back(!_stricmp(cls.c_str(), "Button") && KindOf(child) == ButtonKind::Push);
+        }
+    }
+    if (buttons.empty()) return -1;
+    LONG bottom = 0, height = 0;
+    for (const RECT& b : buttons)
+        if (b.bottom > bottom) { bottom = b.bottom; height = b.bottom - b.top; }
+    LONG top = bottom;
+    for (const RECT& b : buttons)
+        if (b.bottom > bottom - height / 2) top = min(top, b.top);
+    const LONG margin = client.bottom - bottom;
+    if (margin < 0 || margin > Scale(dialog, 40)) return -1;
+    // The band reaches up as far as it can without cutting into the content
+    // (a property sheet's pages come down close to its buttons).
+    LONG content = 0;
+    for (size_t i = 0; i < others.size(); ++i) {
+        const RECT& r = others[i];
+        if (r.right <= 0 || r.left >= client.right || r.top >= client.bottom) continue;
+        if (r.top >= top - Scale(dialog, 4)) {
+            if (pushes[i]) continue;    // another button in the row
+            return -1;                  // something else beside the buttons
+        }
+        content = max(content, r.bottom);
+    }
+    if (content > top - Scale(dialog, 6)) return -1;
+    const LONG band = max(top - max(margin, static_cast<LONG>(Scale(dialog, 10))), content + Scale(dialog, 1));
+    if (band < client.bottom / 3) return -1;
+    return band;
+}
+
+// Windows 11 leaves room around a footer's buttons; where a dialog was laid
+// out with less, it grows and its buttons move down.
+void MakeRoomForFooter(HWND dialog)
+{
+    const int band = FindFooter(dialog);
+    if (band < 0) return;
+    std::vector<HWND> row;
+    LONG top = LONG_MAX, bottom = 0;
+    for (HWND child = GetWindow(dialog, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+        if (!(GetWindowLong(child, GWL_STYLE) & WS_VISIBLE) || _stricmp(ClassOf(child).c_str(), "Button") ||
+            KindOf(child) != ButtonKind::Push)
+            continue;
+        RECT r;
+        GetWindowRect(child, &r);
+        MapWindowPoints(nullptr, dialog, reinterpret_cast<POINT*>(&r), 2);
+        if (r.top < band) continue;
+        row.push_back(child);
+        top = min(top, r.top);
+        bottom = max(bottom, r.bottom);
+    }
+    if (row.empty()) return;
+    RECT client;
+    GetClientRect(dialog, &client);
+    const LONG pad = Scale(dialog, 12);
+    const LONG shift = max(0L, pad - (top - band));
+    const LONG grow = shift + max(0L, pad - (client.bottom - bottom));
+    if (grow <= 0) return;
+    for (HWND button : row) {
+        RECT r;
+        GetWindowRect(button, &r);
+        MapWindowPoints(nullptr, dialog, reinterpret_cast<POINT*>(&r), 2);
+        SetWindowPos(button, nullptr, r.left, r.top + shift, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    RECT window;
+    GetWindowRect(dialog, &window);
+    SetWindowPos(dialog, nullptr, 0, 0, window.right - window.left, window.bottom - window.top + grow,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void UpdateFooter(HWND dialog)
+{
+    const int band = FindFooter(dialog);
+    if (reinterpret_cast<INT_PTR>(GetPropA(dialog, kFooterProp)) == band + 1) return;
+    if (band >= 0) SetPropA(dialog, kFooterProp, reinterpret_cast<HANDLE>(static_cast<INT_PTR>(band + 1)));
+    else RemovePropA(dialog, kFooterProp);
+    RedrawWindow(dialog, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+}
+
+// The brush (and colour) behind a control in a dialog: the content area's,
+// or the footer's.
+HBRUSH GroundBrush(HWND dialog, HWND control, COLORREF* color)
+{
+    HWND top = dialog;
+    while ((GetWindowLong(top, GWL_STYLE) & WS_CHILD) && GetParent(top)) top = GetParent(top);
+    const INT_PTR footer = reinterpret_cast<INT_PTR>(GetPropA(top, kFooterProp)) - 1;
+    bool content = footer >= 0;
+    if (content && control && control != top) {
+        RECT r;
+        GetWindowRect(control, &r);
+        POINT corner = { r.left, r.top };
+        ScreenToClient(top, &corner);
+        content = corner.y < footer;
+    }
+    if (color) *color = content ? Layer() : Face();
+    return content ? LayerBrush() : SysBrush(COLOR_BTNFACE);
+}
+
+void PaintGround(HWND dialog, HDC dc)
+{
+    RECT rc;
+    GetClientRect(dialog, &rc);
+    HBRUSH brush = reinterpret_cast<HBRUSH>(SendMessage(dialog, WM_CTLCOLORDLG, reinterpret_cast<WPARAM>(dc),
+                                                        reinterpret_cast<LPARAM>(dialog)));
+    FillRect(dc, &rc, brush ? brush : SysBrush(COLOR_BTNFACE));
+    const INT_PTR footer = reinterpret_cast<INT_PTR>(GetPropA(dialog, kFooterProp)) - 1;
+    if (footer >= 0 && brush == LayerBrush()) {
+        RECT band = { rc.left, static_cast<LONG>(footer), rc.right, rc.bottom };
+        FillRect(dc, &band, SysBrush(COLOR_BTNFACE));
+        Line(dc, rc.left, static_cast<int>(footer), rc.right, static_cast<int>(footer), Mix(Face(), FaceText(), DarkMode() ? 12 : 8));
+    }
+}
+
 // --- Controls --------------------------------------------------------------
 
 void SetTheme(HWND hwnd, const wchar_t* dark, const wchar_t* light)
@@ -1113,8 +1651,11 @@ void ThemeControl(HWND hwnd)
             if (api.allowWindow) api.allowWindow(info.hwndList, DarkMode());
             SetTheme(info.hwndList, L"DarkMode_Explorer", nullptr);
         }
+        SetWindowSubclass(hwnd, ComboProc, kSubclassId, 0);
+        InvalidateRect(hwnd, nullptr, FALSE);
     } else if (!_stricmp(cls.c_str(), "Edit")) {
         SetTheme(hwnd, L"DarkMode_CFD", nullptr);
+        MakeField(hwnd, 1);
     } else if (!_stricmp(cls.c_str(), "ListBox") || !_stricmp(cls.c_str(), "ComboLBox") ||
                !_stricmp(cls.c_str(), WC_TREEVIEWA) ||
                !_stricmp(cls.c_str(), "ScrollBar")) {
@@ -1123,7 +1664,10 @@ void ThemeControl(HWND hwnd)
             TreeView_SetBkColor(hwnd, Window());
             TreeView_SetTextColor(hwnd, WindowText());
         }
+        if (!_stricmp(cls.c_str(), "ListBox") || !_stricmp(cls.c_str(), WC_TREEVIEWA))
+            MakeField(hwnd, 2);
     } else if (!_stricmp(cls.c_str(), WC_LISTVIEWA)) {
+        MakeField(hwnd, 2);
         SetTheme(hwnd, L"DarkMode_Explorer", L"Explorer");
         ListView_SetBkColor(hwnd, Window());
         ListView_SetTextBkColor(hwnd, Window());
@@ -1135,6 +1679,7 @@ void ThemeControl(HWND hwnd)
     } else if (!_strnicmp(cls.c_str(), "RichEdit", 8)) {
         SendMessage(hwnd, EM_SETBKGNDCOLOR, 0, Window());
         SetTheme(hwnd, L"DarkMode_Explorer", nullptr);
+        MakeField(hwnd, 1);
     } else if (!_stricmp(cls.c_str(), TOOLTIPS_CLASSA)) {
         SetTheme(hwnd, L"DarkMode_Explorer", nullptr);
     } else if (style & (WS_VSCROLL | WS_HSCROLL)) {
@@ -1164,6 +1709,7 @@ LRESULT CALLBACK DialogProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
     switch (message) {
     case WM_NCDESTROY:
         RemovePropA(hwnd, kMessageBoxProp);
+        RemovePropA(hwnd, kFooterProp);
         RemoveWindowSubclass(hwnd, DialogProc, id);
         break;
     case WM_CTLCOLORDLG:
@@ -1177,21 +1723,28 @@ LRESULT CALLBACK DialogProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         if (HighContrast() || (brush && !SystemBrush(brush)))
             return result;     // the dialog chose its own colours
         HDC dc = reinterpret_cast<HDC>(wParam);
-        const bool field = message == WM_CTLCOLOREDIT || message == WM_CTLCOLORLISTBOX;
-        SetTextColor(dc, field ? WindowText() : FaceText());
-        SetBkColor(dc, field ? Window() : Face());
-        return reinterpret_cast<LRESULT>(SysBrush(field ? COLOR_WINDOW : COLOR_BTNFACE));
+        if (message == WM_CTLCOLOREDIT || message == WM_CTLCOLORLISTBOX) {
+            SetTextColor(dc, WindowText());
+            SetBkColor(dc, Window());
+            return reinterpret_cast<LRESULT>(SysBrush(COLOR_WINDOW));
+        }
+        COLORREF ground = Face();
+        HBRUSH groundBrush = GroundBrush(hwnd, reinterpret_cast<HWND>(lParam), &ground);
+        SetTextColor(dc, FaceText());
+        SetBkColor(dc, ground);
+        return reinterpret_cast<LRESULT>(groundBrush);
     }
     case WM_ERASEBKGND:
         if (!HighContrast()) {
-            RECT rc;
-            GetClientRect(hwnd, &rc);
-            HDC dc = reinterpret_cast<HDC>(wParam);
-            HBRUSH brush = reinterpret_cast<HBRUSH>(SendMessage(hwnd, WM_CTLCOLORDLG, wParam, reinterpret_cast<LPARAM>(hwnd)));
-            FillRect(dc, &rc, brush ? brush : SysBrush(COLOR_BTNFACE));
+            PaintGround(hwnd, reinterpret_cast<HDC>(wParam));
             return TRUE;
         }
         break;
+    case WM_SIZE: {
+        const LRESULT result = DefSubclassProc(hwnd, message, wParam, lParam);
+        UpdateFooter(hwnd);
+        return result;
+    }
     case WM_DRAWITEM: {
         const DRAWITEMSTRUCT* item = reinterpret_cast<const DRAWITEMSTRUCT*>(lParam);
         if (DarkMode() && item && (item->CtlType == ODT_COMBOBOX || item->CtlType == ODT_LISTBOX) &&
@@ -1202,11 +1755,12 @@ LRESULT CALLBACK DialogProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         break;
     }
     case WM_PAINT:
-        // A message box paints a band behind its buttons; ours is one colour.
+        // A message box paints its own band behind its buttons; ours matches
+        // the other dialogs'.
         if (GetPropA(hwnd, kMessageBoxProp) && !HighContrast()) {
             PAINTSTRUCT paint;
             HDC dc = BeginPaint(hwnd, &paint);
-            FillRect(dc, &paint.rcPaint, SysBrush(COLOR_BTNFACE));
+            PaintGround(hwnd, dc);
             EndPaint(hwnd, &paint);
             return 0;
         }
@@ -1258,8 +1812,413 @@ void ThemeDialog(HWND dialog)
         }, 0);
     }
     ThemeWindowTree(dialog);
+    MakeRoomForFooter(dialog);
+    UpdateFooter(dialog);
     if (HWND heading = GetDlgItem(dialog, kHeadingId))
         SendMessage(heading, WM_SETFONT, reinterpret_cast<WPARAM>(Derived(FontOf(dialog), FW_SEMIBOLD, 150)), TRUE);
+}
+
+// --- Menus -----------------------------------------------------------------
+// Pop-up menus are drawn the Windows 11 way: theme colours in light and dark,
+// roomy rows, a rounded highlight, smooth check marks and arrows, muted
+// shortcut keys and rounded corners. While a menu is open its items are ours
+// to draw; when it closes they are given back to Windows as they were, so the
+// program's own menu code never sees the difference.
+
+bool FontInstalled(const char* face);
+
+struct MenuRow {
+    HMENU menu = nullptr;
+    UINT id = 0;
+    UINT type = 0;              // the item's own type and data, to give back
+    ULONG_PTR data = 0;
+    HBITMAP bitmap = nullptr;
+    HMENU sub = nullptr;
+    std::string full;           // the item's text
+    std::string label, keys;    // before and after its tab: the name and the shortcut
+};
+
+struct OpenMenu {
+    HBRUSH back = nullptr;
+    std::vector<std::unique_ptr<MenuRow>> rows;
+};
+
+std::map<HMENU, OpenMenu>& OpenMenus() { static std::map<HMENU, OpenMenu> menus; return menus; }
+std::set<const MenuRow*>& MenuRows() { static std::set<const MenuRow*> rows; return rows; }
+
+const MenuRow* RowOf(ULONG_PTR data)
+{
+    const MenuRow* row = reinterpret_cast<const MenuRow*>(data);
+    return MenuRows().count(row) ? row : nullptr;
+}
+
+COLORREF MenuBack() { return DarkMode() ? Mix(Face(), RGB(255, 255, 255), 7) : Mix(Face(), Window(), 75); }
+COLORREF MenuEdge() { return Mix(MenuBack(), FaceText(), DarkMode() ? 18 : 14); }
+HBRUSH MenuBrush() { return CachedBrush(1, MenuBack()); }
+
+UINT DpiOf(HWND hwnd)
+{
+    const UINT dpi = hwnd ? GetDpiForWindow(hwnd) : 0;
+    return dpi ? dpi : 96;
+}
+
+HFONT MenuFont(HWND owner, bool bold)
+{
+    static std::map<UINT, HFONT> fonts;
+    const UINT dpi = DpiOf(owner);
+    HFONT& font = fonts[dpi];
+    if (!font) {
+        NONCLIENTMETRICSW metrics = { sizeof(metrics) };
+        if (SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi))
+            font = CreateFontIndirectW(&metrics.lfMenuFont);
+        if (!font) return static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+    }
+    const HFONT face = InUiFace(font);
+    return bold ? Derived(face, FW_SEMIBOLD, 100) : face;
+}
+
+// Windows 11's icon font, for the window menu's pictures.
+HFONT GlyphFont(HWND owner)
+{
+    static std::map<UINT, HFONT> fonts;
+    static const char* const face = FontInstalled("Segoe Fluent Icons") ? "Segoe Fluent Icons"
+                                  : FontInstalled("Segoe MDL2 Assets") ? "Segoe MDL2 Assets" : nullptr;
+    if (!face) return nullptr;
+    const UINT dpi = DpiOf(owner);
+    HFONT& font = fonts[dpi];
+    if (!font) {
+        LOGFONTA info = {};
+        info.lfHeight = -MulDiv(10, dpi, 96);
+        info.lfCharSet = DEFAULT_CHARSET;
+        info.lfQuality = CLEARTYPE_QUALITY;
+        strcpy_s(info.lfFaceName, face);
+        font = CreateFontIndirectA(&info);
+    }
+    return font;
+}
+
+wchar_t GlyphFor(UINT id)
+{
+    switch (id & 0xFFF0) {
+    case SC_RESTORE:  return 0xE923;
+    case SC_MINIMIZE: return 0xE921;
+    case SC_MAXIMIZE: return 0xE922;
+    case SC_CLOSE:    return 0xE8BB;
+    default:          return 0;
+    }
+}
+
+// Gives a menu's items back to Windows as they were.
+void ReleaseMenu(HMENU menu)
+{
+    auto found = OpenMenus().find(menu);
+    if (found == OpenMenus().end()) return;
+    if (IsMenu(menu)) {
+        const int count = GetMenuItemCount(menu);
+        for (int i = 0; i < count; ++i) {
+            MENUITEMINFOA info = { sizeof(info) };
+            info.fMask = MIIM_DATA;
+            if (!GetMenuItemInfoA(menu, i, TRUE, &info)) continue;
+            const MenuRow* row = RowOf(info.dwItemData);
+            if (!row || row->menu != menu) continue;
+            MENUITEMINFOA back = { sizeof(back) };
+            back.fMask = MIIM_FTYPE | MIIM_DATA;
+            back.fType = row->type;
+            back.dwItemData = row->data;
+            std::string text = row->full;
+            if (!(row->type & MFT_SEPARATOR)) {
+                back.fMask |= MIIM_STRING;
+                back.dwTypeData = &text[0];
+            }
+            SetMenuItemInfoA(menu, i, TRUE, &back);
+        }
+        MENUINFO look = { sizeof(look) };
+        look.fMask = MIM_BACKGROUND;
+        look.hbrBack = found->second.back;
+        SetMenuInfo(menu, &look);
+    }
+    for (const auto& row : found->second.rows) MenuRows().erase(row.get());
+    OpenMenus().erase(found);
+}
+
+LRESULT CALLBACK MenuOwnerProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR);
+
+// Makes an opening menu's items ours to draw.
+void OwnMenu(HWND owner, HMENU menu)
+{
+    ReleaseMenu(menu);      // a menu left from before, or a handle used again
+    if (!menu || !IsMenu(menu) || HighContrast()) return;
+    OpenMenu& open = OpenMenus()[menu];
+    const int count = GetMenuItemCount(menu);
+    for (int i = 0; i < count; ++i) {
+        MENUITEMINFOA info = { sizeof(info) };
+        info.fMask = MIIM_FTYPE | MIIM_DATA | MIIM_SUBMENU | MIIM_BITMAP | MIIM_ID;
+        if (!GetMenuItemInfoA(menu, i, TRUE, &info)) continue;
+        if (info.fType & (MFT_OWNERDRAW | MFT_BITMAP)) continue;    // the program draws these itself
+        auto row = std::make_unique<MenuRow>();
+        row->menu = menu;
+        row->id = info.wID;
+        row->type = info.fType;
+        row->data = info.dwItemData;
+        row->bitmap = info.hbmpItem;
+        row->sub = info.hSubMenu;
+        if (!(info.fType & MFT_SEPARATOR)) {
+            char text[512] = "";
+            MENUITEMINFOA words = { sizeof(words) };
+            words.fMask = MIIM_STRING;
+            words.dwTypeData = text;
+            words.cch = sizeof(text);
+            if (GetMenuItemInfoA(menu, i, TRUE, &words)) row->full = text;
+            const size_t tab = row->full.find('\t');
+            row->label = row->full.substr(0, tab);
+            if (tab != std::string::npos) row->keys = row->full.substr(tab + 1);
+        }
+        MENUITEMINFOA ours = { sizeof(ours) };
+        ours.fMask = MIIM_FTYPE | MIIM_DATA;
+        ours.fType = info.fType | MFT_OWNERDRAW;
+        ours.dwItemData = reinterpret_cast<ULONG_PTR>(row.get());
+        MenuRows().insert(row.get());
+        if (SetMenuItemInfoA(menu, i, TRUE, &ours)) open.rows.push_back(std::move(row));
+        else MenuRows().erase(row.get());
+    }
+    MENUINFO look = { sizeof(look) };
+    look.fMask = MIM_BACKGROUND;
+    if (GetMenuInfo(menu, &look)) open.back = look.hbrBack;
+    look.hbrBack = MenuBrush();
+    SetMenuInfo(menu, &look);
+    SetWindowSubclass(owner, MenuOwnerProc, kSubclassId + 2, 0);
+}
+
+// Room before a row's name (for its check mark or picture) and after it (for
+// a submenu's arrow).
+int MenuLead(HWND owner) { return Scale(owner, 40); }
+int MenuTail(HWND owner) { return Scale(owner, 34); }
+
+void MeasureMenuRow(HWND owner, MEASUREITEMSTRUCT& item, const MenuRow& row)
+{
+    if (row.type & MFT_SEPARATOR) {
+        item.itemWidth = 0;
+        item.itemHeight = Scale(owner, 9);
+        return;
+    }
+    HDC dc = GetDC(owner);
+    HGDIOBJ old = SelectObject(dc, MenuFont(owner, true));
+    RECT label = {}, keys = {};
+    DrawTextA(dc, row.label.c_str(), -1, &label, DT_SINGLELINE | DT_CALCRECT);
+    if (!row.keys.empty()) DrawTextA(dc, row.keys.c_str(), -1, &keys, DT_SINGLELINE | DT_CALCRECT | DT_NOPREFIX);
+    SelectObject(dc, old);
+    ReleaseDC(owner, dc);
+    item.itemHeight = max(static_cast<int>(label.bottom - label.top) + Scale(owner, 14), Scale(owner, 30));
+    int width = MenuLead(owner) + label.right + MenuTail(owner);
+    if (!row.keys.empty()) width += Scale(owner, 36) + keys.right;
+    // Windows adds room for its own check mark, which these rows don't use.
+    width -= GetSystemMetricsForDpi(SM_CXMENUCHECK, DpiOf(owner)) - 1;
+    item.itemWidth = max(width, Scale(owner, 140));
+}
+
+void DrawMenuRow(HWND owner, const DRAWITEMSTRUCT& item, const MenuRow& row)
+{
+    const RECT& at = item.rcItem;
+    const int w = at.right - at.left, h = at.bottom - at.top;
+    if (w <= 0 || h <= 0) return;
+    HDC dc = CreateCompatibleDC(item.hDC);
+    HBITMAP bitmap = CreateCompatibleBitmap(item.hDC, w, h);
+    HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
+    const RECT rc = { 0, 0, w, h };
+    const COLORREF back = MenuBack(), ink = FaceText();
+    FillRect(dc, &rc, MenuBrush());
+    const int inset = Scale(owner, 4);
+    if (row.type & MFT_SEPARATOR) {
+        RECT line = { inset, h / 2, w - inset, h / 2 + 1 };
+        FillRect(dc, &line, CachedBrush(2, Mix(back, ink, DarkMode() ? 14 : 11)));
+    } else {
+        const bool disabled = (item.itemState & (ODS_GRAYED | ODS_DISABLED)) != 0;
+        if (item.itemState & ODS_SELECTED) {
+            RECT pill = rc;
+            InflateRect(&pill, -inset, -Scale(owner, 2));
+            Box(dc, pill, Scale(owner, 4), Mix(back, ink, DarkMode() ? 10 : 7), CLR_INVALID);
+        }
+        const COLORREF text = disabled ? Mix(ink, back, 55) : ink;
+
+        // The first column: a check mark, a radio dot or a picture.
+        const int columnLeft = inset + Scale(owner, 8), column = Scale(owner, 20);
+        const int cx = columnLeft + column / 2, cy = h / 2;
+        if (item.itemState & ODS_CHECKED) {
+            if (row.type & MFT_RADIOCHECK) {
+                const int r = Scale(owner, 3);
+                const RECT dot = { cx - r, cy - r, cx + r, cy + r };
+                Disc(dc, dot, text, CLR_INVALID);
+            } else {
+                const int size = Scale(owner, 14), left = cx - size / 2, top = cy - size / 2;
+                const POINT mark[] = { { left + size * 18 / 100, top + size * 52 / 100 },
+                                       { left + size * 40 / 100, top + size * 74 / 100 },
+                                       { left + size * 84 / 100, top + size * 28 / 100 } };
+                Stroke(dc, mark, 3, text, float(Scale(owner, 12)) / 10);
+            }
+        } else if (const wchar_t glyph = GlyphFor(row.id)) {
+            if (HFONT font = GlyphFont(owner)) {
+                HGDIOBJ oldFont = SelectObject(dc, font);
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, text);
+                RECT box = { columnLeft, 0, columnLeft + column, h };
+                DrawTextW(dc, &glyph, 1, &box, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+                SelectObject(dc, oldFont);
+            }
+        } else if (reinterpret_cast<UINT_PTR>(row.bitmap) > 11) {    // not one of Windows' HBMMENU_ pictures
+            BITMAP info = {};
+            if (GetObject(row.bitmap, sizeof(info), &info)) {
+                HDC picture = CreateCompatibleDC(dc);
+                HGDIOBJ oldPicture = SelectObject(picture, row.bitmap);
+                const int x = cx - info.bmWidth / 2, y = cy - info.bmHeight / 2;
+                if (info.bmBitsPixel == 32) {
+                    BLENDFUNCTION blend = { AC_SRC_OVER, 0, static_cast<BYTE>(disabled ? 110 : 255), AC_SRC_ALPHA };
+                    GdiAlphaBlend(dc, x, y, info.bmWidth, info.bmHeight, picture, 0, 0, info.bmWidth, info.bmHeight, blend);
+                } else {
+                    BitBlt(dc, x, y, info.bmWidth, info.bmHeight, picture, 0, 0, SRCCOPY);
+                }
+                SelectObject(picture, oldPicture);
+                DeleteDC(picture);
+            }
+        }
+
+        // The name, and the shortcut in a quieter colour.
+        HGDIOBJ oldFont = SelectObject(dc, MenuFont(owner, (item.itemState & ODS_DEFAULT) != 0));
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, text);
+        RECT label = { MenuLead(owner), 0, w - MenuTail(owner), h };
+        const UINT prefix = (item.itemState & ODS_NOACCEL) ? DT_HIDEPREFIX : 0;
+        DrawTextA(dc, row.label.c_str(), -1, &label, DT_SINGLELINE | DT_VCENTER | DT_LEFT | prefix);
+        if (!row.keys.empty()) {
+            SelectObject(dc, MenuFont(owner, false));
+            SetTextColor(dc, disabled ? text : Mix(ink, back, 42));
+            DrawTextA(dc, row.keys.c_str(), -1, &label, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+        }
+        SelectObject(dc, oldFont);
+
+        if (row.sub) {
+            const int x = w - inset - Scale(owner, 14), s = Scale(owner, 4);
+            const POINT arrow[] = { { x - s / 2, cy - s }, { x + s / 2, cy }, { x - s / 2, cy + s } };
+            Stroke(dc, arrow, 3, text, float(Scale(owner, 10)) / 10);
+        }
+    }
+    BitBlt(item.hDC, at.left, at.top, w, h, dc, 0, 0, SRCCOPY);
+    SelectObject(dc, oldBitmap);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    // Windows would draw its own submenu arrow over ours.
+    ExcludeClipRect(item.hDC, at.left, at.top, at.right, at.bottom);
+}
+
+// The item a key chooses, by the letter after its &, as Windows would.
+LRESULT MenuMnemonic(HMENU menu, WORD key)
+{
+    if (!OpenMenus().count(menu)) return 0;
+    const int count = GetMenuItemCount(menu);
+    int first = -1, matches = 0;
+    for (int i = 0; i < count; ++i) {
+        MENUITEMINFOA info = { sizeof(info) };
+        info.fMask = MIIM_DATA | MIIM_STATE;
+        if (!GetMenuItemInfoA(menu, i, TRUE, &info) || (info.fState & MFS_DISABLED)) continue;
+        const MenuRow* row = RowOf(info.dwItemData);
+        if (!row) continue;
+        const std::string& text = row->label;
+        for (size_t at = 0; at + 1 < text.size(); ++at) {
+            if (text[at] != '&') continue;
+            if (text[at + 1] == '&') { ++at; continue; }
+            if (tolower(static_cast<unsigned char>(text[at + 1])) == tolower(key & 0xFF)) {
+                if (first < 0) first = i;
+                ++matches;
+            }
+            break;
+        }
+    }
+    if (first < 0) return 0;
+    return MAKELRESULT(first, matches == 1 ? MNC_EXECUTE : MNC_SELECT);
+}
+
+LRESULT CALLBACK MenuOwnerProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR)
+{
+    switch (message) {
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(hwnd, MenuOwnerProc, id);
+        break;
+    case WM_MEASUREITEM: {
+        MEASUREITEMSTRUCT* item = reinterpret_cast<MEASUREITEMSTRUCT*>(lParam);
+        if (item && item->CtlType == ODT_MENU)
+            if (const MenuRow* row = RowOf(item->itemData)) {
+                MeasureMenuRow(hwnd, *item, *row);
+                return TRUE;
+            }
+        break;
+    }
+    case WM_DRAWITEM: {
+        const DRAWITEMSTRUCT* item = reinterpret_cast<const DRAWITEMSTRUCT*>(lParam);
+        if (item && item->CtlType == ODT_MENU)
+            if (const MenuRow* row = RowOf(item->itemData)) {
+                DrawMenuRow(hwnd, *item, *row);
+                return TRUE;
+            }
+        break;
+    }
+    case WM_MENUCHAR: {
+        const LRESULT result = DefSubclassProc(hwnd, message, wParam, lParam);
+        if (HIWORD(result) != MNC_IGNORE) return result;
+        const LRESULT ours = MenuMnemonic(reinterpret_cast<HMENU>(lParam), LOWORD(wParam));
+        return ours ? ours : result;
+    }
+    }
+    return DefSubclassProc(hwnd, message, wParam, lParam);
+}
+
+// The menu's own window: its edge in the menu colour, rounded on Windows 11.
+void PaintMenuFrame(HWND hwnd, HDC dc)
+{
+    RECT window, client;
+    GetWindowRect(hwnd, &window);
+    GetClientRect(hwnd, &client);
+    MapWindowPoints(hwnd, nullptr, reinterpret_cast<POINT*>(&client), 2);
+    OffsetRect(&client, -window.left, -window.top);
+    OffsetRect(&window, -window.left, -window.top);
+    const int saved = SaveDC(dc);
+    ExcludeClipRect(dc, client.left, client.top, client.right, client.bottom);
+    FillRect(dc, &window, MenuBrush());
+    if (WindowsBuild() < 22000)     // Windows 10 draws no edge of its own
+        FrameRect(dc, &window, CachedBrush(3, MenuEdge()));
+    RestoreDC(dc, saved);
+}
+
+LRESULT CALLBACK MenuWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR)
+{
+    switch (message) {
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(hwnd, MenuWindowProc, id);
+        break;
+    case WM_NCPAINT:
+        if (!HighContrast()) {
+            HDC dc = GetWindowDC(hwnd);
+            PaintMenuFrame(hwnd, dc);
+            ReleaseDC(hwnd, dc);
+            return 0;
+        }
+        break;
+    case WM_PRINT: {
+        const LRESULT result = DefSubclassProc(hwnd, message, wParam, lParam);
+        if (!HighContrast() && (lParam & PRF_NONCLIENT))
+            PaintMenuFrame(hwnd, reinterpret_cast<HDC>(wParam));
+        return result;
+    }
+    }
+    return DefSubclassProc(hwnd, message, wParam, lParam);
+}
+
+void ThemeMenuWindow(HWND hwnd)
+{
+    if (HighContrast()) return;
+    const DWORD corner = 2;     // DWMWCP_ROUND, as Windows 11's own menus
+    DwmSetWindowAttribute(hwnd, 33 /*DWMWA_WINDOW_CORNER_PREFERENCE*/, &corner, sizeof(corner));
+    const COLORREF edge = MenuEdge();
+    DwmSetWindowAttribute(hwnd, 34 /*DWMWA_BORDER_COLOR*/, &edge, sizeof(edge));
+    SetWindowSubclass(hwnd, MenuWindowProc, kSubclassId, 0);
 }
 
 HHOOK s_hook = nullptr;
@@ -1270,10 +2229,16 @@ LRESULT CALLBACK CallWndRetProc(int code, WPARAM wParam, LPARAM lParam)
         const CWPRETSTRUCT* call = reinterpret_cast<const CWPRETSTRUCT*>(lParam);
         if (call->message == WM_INITDIALOG) {
             ThemeDialog(call->hwnd);
+        } else if (call->message == WM_INITMENUPOPUP) {
+            OwnMenu(call->hwnd, reinterpret_cast<HMENU>(call->wParam));
+        } else if (call->message == WM_UNINITMENUPOPUP) {
+            ReleaseMenu(reinterpret_cast<HMENU>(call->wParam));
         } else if (call->message == WM_CREATE && call->lResult != -1) {
             HWND root = GetAncestor(call->hwnd, GA_ROOT);
             if (root == call->hwnd) {
-                if (ClassOf(call->hwnd) == TOOLTIPS_CLASSA) {
+                if (ClassOf(call->hwnd) == "#32768") {
+                    ThemeMenuWindow(call->hwnd);
+                } else if (ClassOf(call->hwnd) == TOOLTIPS_CLASSA) {
                     ThemeControl(call->hwnd);
                     const DWORD corner = 3;     // DWMWCP_ROUNDSMALL, as Windows 11's own tooltips
                     DwmSetWindowAttribute(call->hwnd, 33 /*DWMWA_WINDOW_CORNER_PREFERENCE*/, &corner, sizeof(corner));
@@ -1473,11 +2438,30 @@ void ThemeWindowTree(HWND top)
     EnumChildWindows(top, [](HWND child, LPARAM) -> BOOL { ThemeControl(child); return TRUE; }, 0);
 }
 
+namespace {
+
+HHOOK s_createHook = nullptr;
+
+// Windows creates menu windows itself, without the messages the other hook
+// sees; this one sees every window as it is made.
+LRESULT CALLBACK CreateProc(int code, WPARAM wParam, LPARAM lParam)
+{
+    if (code == HCBT_CREATEWND) {
+        HWND hwnd = reinterpret_cast<HWND>(wParam);
+        if (ClassOf(hwnd) == "#32768") ThemeMenuWindow(hwnd);
+    }
+    return CallNextHookEx(s_createHook, code, wParam, lParam);
+}
+
+} // namespace
+
 void InstallThemeHooks()
 {
     ApplyAppMode();
     if (!s_hook)
         s_hook = SetWindowsHookEx(WH_CALLWNDPROCRET, CallWndRetProc, nullptr, GetCurrentThreadId());
+    if (!s_createHook)
+        s_createHook = SetWindowsHookEx(WH_CBT, CreateProc, nullptr, GetCurrentThreadId());
 }
 
 namespace {

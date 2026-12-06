@@ -123,7 +123,9 @@ void CThemeDlg::OnDrawItem(int id, LPDRAWITEMSTRUCT item)
     }
     CDC* dc = CDC::FromHandle(item->hDC);
     CRect rc(item->rcItem);
-    dc->FillSolidRect(rc, ui::Face());
+    // Whatever the dialog paints behind its controls.
+    ::FillRect(item->hDC, rc, reinterpret_cast<HBRUSH>(SendMessage(WM_CTLCOLORSTATIC,
+        reinterpret_cast<WPARAM>(item->hDC), reinterpret_cast<LPARAM>(item->hwndItem))));
     const int radius = MulDiv(4, GetDpiForWindow(m_hWnd), 96);
     const bool focused = (item->itemState & ODS_FOCUS) != 0;
     const COLORREF ring = focused ? ui::Highlight() : ui::Mix(ui::Shadow(), ui::FaceText(), 25);

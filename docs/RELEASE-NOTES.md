@@ -79,6 +79,14 @@ properties.
     bar). On Windows 10, and in high contrast, Windows' own title bar is used.
   - **Segoe UI Variable**, Windows 11's typeface, in dialogs, menus, tabs and
     the member list.
+  - **Windows 11 menus**, in light and dark: rounded corners, roomy rows
+    with a rounded highlight, smooth check marks and arrows, and shortcut
+    keys in a quieter colour.
+  - **Windows 11 dialogs**: buttons sit on a footer band below a lighter
+    content area; text boxes and lists have rounded frames, and a text box
+    shows an accent underline while you type in it; drop-down lists look like
+    Windows 11's, with a chevron. Buttons, check boxes and radio buttons have
+    smooth, anti-aliased corners.
   - Tooltips with Windows 11's rounded corners.
   - When a whisper, or a message that names you, arrives while you are in
     another window, the taskbar button lights up and gets a dot in your
