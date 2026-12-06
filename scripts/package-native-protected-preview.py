@@ -15,10 +15,10 @@ def package(stage, archive, extract):
     required = {
         "CChat.exe", "classic_onyx_review.dll", "Qt6Widgets.dll", "Qt6Gui.dll",
         "Qt6Core.dll", "platforms/qwindows.dll", "Licenses/Onyx-AGPL-3.0.txt",
-        "Licenses/LGPL-3.0-only.txt", "Licenses/zlib.txt", "README.md",
+        "Licenses/LGPL-3.0-only.txt", "README.md",
         "Source/clients/portable/protected_room.cpp", "Source/armortls/ogc.zig",
         "Source/clients/windows/onyx_native/group_workspace.cpp",
-        "Source/clients/windows/ircsock.cpp", "Source/third-party/zlib-1.4.tar.gz",
+        "Source/clients/windows/ircsock.cpp",
     }
     entries = {p.relative_to(stage).as_posix(): p for p in stage.rglob("*") if p.is_file()}
     missing = required.difference(entries)

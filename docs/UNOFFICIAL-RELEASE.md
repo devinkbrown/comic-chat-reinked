@@ -26,7 +26,7 @@ license and a provenance notice naming the source commit. The classic client
 keeps its original WinHelp file; `CChat.exe`'s `Help` folder is generated from
 `clients/windows/help/*.md` by `scripts/build-help.py`. The Reinked package also
 holds the alternate character editions in `ArtPack1`, the ArmorTLS source and
-license and the Zig and zlib licenses.
+license and the Zig license.
 
 Before uploading, the workflow extracts each ZIP into a random path containing
 spaces, starts it from an unrelated working directory and checks that it keeps
@@ -41,8 +41,8 @@ license files.
 3. Download the Windows artifact and `comic-chat-macos` when the jobs finish.
 
 To package the Windows builds locally, build all three executables and run
-`scripts/package-modern-builds.ps1` with `-ZlibLicense` and `-ZigLicense`
-pointing at those licenses. Package a clean checkout: the recorded commit URL
+`scripts/package-modern-builds.ps1` with `-ZigLicense` pointing at the Zig
+license. Package a clean checkout: the recorded commit URL
 cannot describe local changes.
 
 ## Publish the GitHub release

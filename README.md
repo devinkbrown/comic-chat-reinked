@@ -156,17 +156,17 @@ can add your own. Mermaid Elizabeth keeps a list of
 ### Windows client (`clients/windows/`)
 
 Visual Studio 2022 with the Windows SDK and MFC (including its
-Spectre-mitigated libraries), Python 3, Meson 1.8+, Ninja, a static x64 zlib
-and Zig 0.17.0 for ArmorTLS. `CChat.exe` is 64-bit only. From the repository
+Spectre-mitigated libraries), Python 3, Meson 1.8+, Ninja and Zig 0.17.0 for
+ArmorTLS, which also unpacks the character art (no separate zlib). `CChat.exe` is 64-bit only. From the repository
 root, in an x64 developer prompt:
 
 ```bat
-meson setup build-mfc-x64 clients\windows --buildtype=release "-Dzlib_lib=C:\deps\zlib\libzs.lib" "-Darmor_zig=C:\deps\zig\zig.exe"
+meson setup build-mfc-x64 clients\windows --buildtype=release "-Darmor_zig=C:\deps\zig\zig.exe"
 meson compile -C build-mfc-x64
 meson test -C build-mfc-x64 --print-errorlogs
 ```
 
-The NMAKE makefile also builds it (`nmake /f chat.mak "CFG=chat - x64 Release" "ZLIB_LIB=..."`
+The NMAKE makefile also builds it (`nmake /f chat.mak "CFG=chat - x64 Release"`
 from a `vcvars64` prompt). Both builds generate the HTML help into a `Help`
 folder beside `CChat.exe`. [`clients/windows/README.md`](clients/windows/README.md)
 covers the builds, the tests and the remaining limitations.

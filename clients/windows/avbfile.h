@@ -30,15 +30,21 @@
 //#define AVATAR_WRITE
 //#define AVATAR_NOT_CLIENT
 
-// ZLIB library interface. This is kept in a namespace for convenience.
+// zlib-format decompression for the art. The original linked zlib for this
+// one call; ArmorTLS (armortls/inflate.zig) now provides it on Zig's
+// memory-safe std.compress.flate, with zlib's arguments and return codes:
+// 0 on success, and *pulDest becomes the bytes written. It checks the
+// stream's Adler-32 and never writes more than *pulDest bytes.
+extern "C" int cc_zlib_uncompress(unsigned char * pbDest, ULONG * pulDest, const unsigned char * pbSrc, ULONG ulSrc);
 
 namespace ZLIB
 {
-	extern "C" int compress (void * pbDest, ULONG * pulDest, const void * pbSrc, ULONG ulSrc);
-	extern "C" int compress2 (void *  pbDest, ULONG * destLen, const void * pbSrc, ULONG ulSrc, int nLevel);
-	extern "C" int uncompress (void * pbDest, ULONG * pulDest, const void * pbSrc, ULONG ulSrc);
+	inline int uncompress (void * pbDest, ULONG * pulDest, const void * pbSrc, ULONG ulSrc)
+	{
+		return cc_zlib_uncompress(static_cast<unsigned char *>(pbDest), pulDest,
+			static_cast<const unsigned char *>(pbSrc), ulSrc);
+	}
 };
-#define ZLIB_COMPRESSION_LEVEL 9
 
 // Some typedefs.
 

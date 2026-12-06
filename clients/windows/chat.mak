@@ -6,8 +6,8 @@
 # CChat.exe is 64-bit only. From an x64 developer prompt:
 #
 #   call "<VS>\VC\Auxiliary\Build\vcvars64.bat"
-#   nmake /f chat.mak CFG="chat - x64 Debug" ZLIB_LIB=<x64 static zlib>     (asserts + TRACE)
-#   nmake /f chat.mak CFG="chat - x64 Release" ZLIB_LIB=<x64 static zlib>   (optimized)
+#   nmake /f chat.mak CFG="chat - x64 Debug"     (asserts + TRACE)
+#   nmake /f chat.mak CFG="chat - x64 Release"   (optimized)
 #
 # Notes:
 #  - Precompiled headers are intentionally disabled for robustness.
@@ -122,7 +122,6 @@ NATIVE_VARIANT=$(NATIVE_VARIANT)-pair
 !ENDIF
 
 ARTINC=..\..\original\inc
-ZLIB_LIB=zlib.lib
 
 # /Zi is kept in both configs so Release is still debuggable (it emits a PDB but
 # does not disable optimization). The MFC/CRT static libraries are selected
@@ -147,7 +146,7 @@ LINK32_FLAGS=/nologo /subsystem:windows $(APP_MANIFEST) /FORCE:MULTIPLE /increme
  /machine:$(LINK_MACHINE) /nodefaultlib:"libc" \
  /LIBPATH:"$(VCTOOLSINSTALLDIR)ATLMFC\lib\spectre\$(ATLMFC_ARCH)" \
  uuid.lib secur32.lib comctl32.lib ole32.lib oleaut32.lib oldnames.lib wsock32.lib \
- shell32.lib winmm.lib imm32.lib winspool.lib comdlg32.lib oledlg.lib wininet.lib iphlpapi.lib "$(ZLIB_LIB)" \
+ shell32.lib winmm.lib imm32.lib winspool.lib comdlg32.lib oledlg.lib wininet.lib iphlpapi.lib \
  $(ARMORTLS_SYSTEM_LIBS) \
  /out:"$(OUTDIR)\CChat.exe"
 

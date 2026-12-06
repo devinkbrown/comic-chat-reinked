@@ -3,7 +3,6 @@ param(
     [string]$OutputDirectory,
     [string]$SourceRevision,
     [string]$SourceRepositoryUrl,
-    [Parameter(Mandatory = $true)][string]$ZlibLicense,
     [Parameter(Mandatory = $true)][string]$ZigLicense
 )
 
@@ -38,7 +37,7 @@ if (-not $SourceRepositoryUrl) {
     }
 }
 $SourceRepositoryUrl = $SourceRepositoryUrl.TrimEnd('/')
-foreach ($thirdPartyLicense in @($ZlibLicense, $ZigLicense)) {
+foreach ($thirdPartyLicense in @($ZigLicense)) {
     if (-not (Test-Path -LiteralPath $thirdPartyLicense -PathType Leaf)) {
         throw "Required dependency license is missing: $thirdPartyLicense"
     }
@@ -119,7 +118,6 @@ foreach ($package in $packages) {
         # CChat.exe statically links the vendored Onyx ArmorTLS code.
         Copy-Item -LiteralPath (Join-Path $repoRoot 'armortls') -Destination (Join-Path $packageDirectory 'ArmorTLS-source') -Recurse
         Copy-Item -LiteralPath (Join-Path $repoRoot 'armortls\onyx\LICENSE') -Destination (Join-Path $packageDirectory 'ArmorTLS-AGPL.txt')
-        Copy-Item -LiteralPath $ZlibLicense -Destination (Join-Path $packageDirectory 'zlib-LICENSE.txt')
         Copy-Item -LiteralPath $ZigLicense -Destination (Join-Path $packageDirectory 'Zig-LICENSE.txt')
     }
     foreach ($runtimeFile in $package.RuntimeFiles) {

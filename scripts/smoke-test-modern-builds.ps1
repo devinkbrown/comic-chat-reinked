@@ -28,7 +28,7 @@ $packages = @(
         Name = 'ComicChat-Reinked-x64'
         Executable = 'CChat.exe'
         Machine = 0x8664
-        ArtPatterns = @('ComicArt\*.avb', 'ComicArt\*.bgb', 'ArtPack1\*.avb', 'ArtPack1\*.bgb', 'Help\index.html', 'Help\help.css', 'ArmorTLS-source\onyx\LICENSE', 'ArmorTLS-AGPL.txt', 'zlib-LICENSE.txt', 'Zig-LICENSE.txt')
+        ArtPatterns = @('ComicArt\*.avb', 'ComicArt\*.bgb', 'ArtPack1\*.avb', 'ArtPack1\*.bgb', 'Help\index.html', 'Help\help.css', 'ArmorTLS-source\onyx\LICENSE', 'ArmorTLS-AGPL.txt', 'Zig-LICENSE.txt')
     }
 )
 

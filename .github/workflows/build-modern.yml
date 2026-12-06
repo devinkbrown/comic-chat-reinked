@@ -109,20 +109,6 @@ jobs:
           if errorlevel 1 exit /b 1
           popd
 
-      - name: Build static x64 zlib
-        shell: pwsh
-        run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'zlib-1.4.tar.gz'
-          Invoke-WebRequest 'https://zlib.net/fossils/zlib-1.4.tar.gz' -OutFile $archive
-          $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($hash -ne '02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584') { throw 'Unexpected zlib archive hash' }
-          tar -xf $archive -C $env:RUNNER_TEMP
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake -S "$env:RUNNER_TEMP/zlib-1.4" -B "$env:RUNNER_TEMP/zlib-x64" -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DZLIB_BUILD_SHARED=OFF -DZLIB_BUILD_TESTING=OFF
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build "$env:RUNNER_TEMP/zlib-x64" --config Release --target zlibstatic
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
       - name: Build CChat.exe and run the DCC and IRC send queue regressions
         shell: cmd
         run: |
@@ -134,9 +120,9 @@ jobs:
             echo The x64 Spectre-mitigated MFC libraries are missing.
             exit /b 1
           )
-          pwsh -NoProfile -File "clients\windows\tests\test-classic-network.ps1" -TestName dcc-loopback -ZlibLibrary "%RUNNER_TEMP%\zlib-x64\Release\libzs.lib"
+          pwsh -NoProfile -File "clients\windows\tests\test-classic-network.ps1" -TestName dcc-loopback
           if errorlevel 1 exit /b 1
-          pwsh -NoProfile -File "clients\windows\tests\test-classic-network.ps1" -TestName irc-send-queue -ZlibLibrary "%RUNNER_TEMP%\zlib-x64\Release\libzs.lib"
+          pwsh -NoProfile -File "clients\windows\tests\test-classic-network.ps1" -TestName irc-send-queue
           if errorlevel 1 exit /b 1
 
       - name: Build and test the original x64 client with ArmorTLS and SASL
@@ -146,7 +132,7 @@ jobs:
           if not defined VSINSTALL exit /b 1
           call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat"
           if errorlevel 1 exit /b 1
-          pwsh -NoProfile -File "clients\windows\tests\test-classic-network.ps1" -TestName irc-armor -ZlibLibrary "%RUNNER_TEMP%\zlib-x64\Release\libzs.lib"
+          pwsh -NoProfile -File "clients\windows\tests\test-classic-network.ps1" -TestName irc-armor
           if errorlevel 1 exit /b 1
 
       - name: Verify the native x64 MFC ArmorTLS transport
@@ -164,7 +150,7 @@ jobs:
         run: |
           $zigExe = (Get-Command zig -ErrorAction Stop).Source
           $zigLicense = Join-Path (Split-Path $zigExe) 'LICENSE'
-          ./scripts/package-modern-builds.ps1 -SourceRepositoryUrl "${{ github.server_url }}/${{ github.repository }}" -ZlibLicense "$env:RUNNER_TEMP/zlib-1.4/LICENSE" -ZigLicense $zigLicense
+          ./scripts/package-modern-builds.ps1 -SourceRepositoryUrl "${{ github.server_url }}/${{ github.repository }}" -ZigLicense $zigLicense
 
       - name: Smoke test from random folders
         shell: pwsh

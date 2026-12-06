@@ -243,3 +243,4 @@ export fn cc_armor_peer_fingerprint(c: *Client, out: *[32]u8) c_int {
 }
 comptime { _ = @import("ogc.zig"); }
 comptime { _ = @import("cadence.zig"); }
+comptime { _ = @import("inflate.zig"); }

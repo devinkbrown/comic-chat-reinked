@@ -176,6 +176,10 @@ properties.
   plain server password. Services sign-in waits up to eight seconds for the
   service to answer before joining rooms, so you enter them already signed
   in.
+- The character art is unpacked by Zig's memory-safe inflate in ArmorTLS
+  instead of a separately built zlib. It checks every stream's checksum and
+  never writes past its buffer, so damaged or hostile `.avb` files are
+  refused.
 - Remembered passwords are sealed with Windows Data Protection (DPAPI), so
   only your Windows account can read them, and may be as long as 1024
   characters.

@@ -32,7 +32,7 @@ About-box dedication).
 
 **Windows client** (repository root, VS developer prompt):
 ```bat
-meson setup build-mfc-x64 clients/windows --buildtype=release "-Dzlib_lib=..." "-Darmor_zig=..."
+meson setup build-mfc-x64 clients/windows --buildtype=release "-Darmor_zig=..."
 meson compile -C build-mfc-x64
 ```
 `chat.mak` (NMAKE) lists the same sources; `meson_inputs.py` reads it.

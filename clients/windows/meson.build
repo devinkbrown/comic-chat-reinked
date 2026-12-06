@@ -25,10 +25,6 @@ mfc_lib = mfc_root / 'ATLMFC/lib/spectre/x64'
 if not fs.is_dir(mfc_lib)
   error('Install the Spectre-mitigated MFC libraries for the selected architecture.')
 endif
-zlib = get_option('zlib_lib')
-if not fs.is_absolute(zlib) or not fs.is_file(zlib)
-  error('Pass -Dzlib_lib=<absolute path to an x64 static zlib .lib>.')
-endif
 
 # Both native build systems compile the same source set.
 sources = run_command(python, inputs, 'sources', files('chat.mak'), check: true).stdout().strip().split('\n')
@@ -109,18 +105,18 @@ scripting = static_library('comic_mfc_script',
   cpp_args: flags + ['/EHsc'])
 link_targets += scripting
 native_deps = declare_dependency(include_directories: includes, dependencies: libs, link_with: link_targets,
-  link_args: ['/FORCE:MULTIPLE', '/NODEFAULTLIB:libc', '/LIBPATH:' + mfc_lib, zlib] + bridge_link + optimize_link)
+  link_args: ['/FORCE:MULTIPLE', '/NODEFAULTLIB:libc', '/LIBPATH:' + mfc_lib] + bridge_link + optimize_link)
 app = executable('CChat', sources, midl[0], midl[1], resources, dependencies: native_deps,
-  c_args: flags, cpp_args: cpp_flags, link_depends: manifest + files(zlib),
+  c_args: flags, cpp_args: cpp_flags, link_depends: manifest,
   link_args: ['/MANIFEST:EMBED', '/MANIFESTINPUT:' + manifest[0].full_path()], win_subsystem: 'windows', install: true)
 foreach name : ['irc-send-queue', 'dcc-loopback']
   check = executable(name, 'tests/' + name + '.cpp', midl[0], objects: app.extract_all_objects(recursive: false),
-    dependencies: native_deps, cpp_args: cpp_flags, link_depends: files(zlib), build_by_default: false)
+    dependencies: native_deps, cpp_args: cpp_flags, build_by_default: false)
   test(name, check, timeout: 120)
 endforeach
 tls_check = executable('irc-armor', 'tests/irc-armor.cpp', midl[0],
   objects: app.extract_all_objects(recursive: false), dependencies: native_deps,
-  cpp_args: cpp_flags + ['/DCOMIC_CHAT_FULL_CLIENT_TEST'], link_depends: files(zlib), build_by_default: false)
+  cpp_args: cpp_flags + ['/DCOMIC_CHAT_FULL_CLIENT_TEST'], build_by_default: false)
 test('irc-armor', python, args: [files('tests/irc-armor.py'), tls_check, '--room-policy', '--native-client', app],
   timeout: 240)
 daemon = get_option('onyx_server')
@@ -134,13 +130,13 @@ if daemon != ''
       dependencies: qt, override_options: ['b_vscrt=from_buildtype'], build_by_default: false)
     review_check = executable('native-review', 'tests/native-review.cpp', midl[0],
       objects: app.extract_all_objects(recursive: false), dependencies: native_deps, cpp_args: cpp_flags,
-      link_with: widgets, link_depends: files(zlib), build_by_default: false)
+      link_with: widgets, build_by_default: false)
     test('onyx-device', python, args: [files('tests/live-onyx-account.py'), daemon, review_check],
       timeout: 180, is_parallel: false)
   endif
   if ui == 'protected'
     group_check = executable('native-group', 'tests/native-group.cpp', midl[0], objects: app.extract_all_objects(recursive: false),
-      dependencies: native_deps, cpp_args: cpp_flags, link_with: widgets, link_depends: files(zlib), build_by_default: false)
+      dependencies: native_deps, cpp_args: cpp_flags, link_with: widgets, build_by_default: false)
     test('onyx-group', python, args: [files('tests/live-native-group.py'), daemon, group_check], timeout: 480, is_parallel: false)
     if qt_media.found()
       test('onyx-call', python, args: [files('tests/live-native-group.py'), daemon, group_check, '--native-call',

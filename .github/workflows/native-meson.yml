@@ -43,17 +43,6 @@ jobs:
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.0
-      - name: Build static x64 zlib
-        shell: pwsh
-        run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'zlib-1.4.tar.gz'
-          Invoke-WebRequest 'https://zlib.net/fossils/zlib-1.4.tar.gz' -OutFile $archive
-          if ((Get-FileHash $archive).Hash -ne '02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584') { throw 'Unexpected zlib archive hash' }
-          tar -xf $archive -C $env:RUNNER_TEMP
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake -S "$env:RUNNER_TEMP/zlib-1.4" -B "$env:RUNNER_TEMP/zlib-x64" -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DZLIB_BUILD_SHARED=OFF -DZLIB_BUILD_TESTING=OFF
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build "$env:RUNNER_TEMP/zlib-x64" --config Release --target zlibstatic
       - name: Install MSVC Qt and Qt Multimedia for the protected bridge
         if: matrix.ui == 'protected'
         shell: pwsh
@@ -82,7 +71,7 @@ jobs:
           if not defined VSINSTALL exit /b 1
           call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat"
           if errorlevel 1 exit /b 1
-          meson setup native-build clients\windows "--prefix=%RUNNER_TEMP%\native-stage" "-Dzlib_lib=%RUNNER_TEMP%\zlib-x64\Release\libzs.lib" -Donyx_ui=${{ matrix.ui }}
+          meson setup native-build clients\windows "--prefix=%RUNNER_TEMP%\native-stage" -Donyx_ui=${{ matrix.ui }}
           if errorlevel 1 exit /b 1
           if "${{ matrix.ui }}"=="protected" (
             meson configure native-build "-Donyx_server=%RUNNER_TEMP%\onyx-fixture\bin\onyx-server.exe"

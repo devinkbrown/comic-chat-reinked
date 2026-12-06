@@ -29,11 +29,11 @@ C++/MFC toolchain in MSVC's `/std:c++latest` mode.
 
 Open a Visual Studio 2022 x64 developer prompt with the Windows SDK, MFC and
 its Spectre-mitigated libraries installed. Install Python, Meson 1.8+ and
-Ninja, and have a static x64 zlib and Zig 0.17.0 for ArmorTLS. Run these
+Ninja, and have Zig 0.17.0 for ArmorTLS. Run these
 commands from the repository root:
 
 ```bat
-meson setup build-mfc-x64 clients\windows --buildtype=release "-Dzlib_lib=C:\deps\zlib\libzs.lib" "-Darmor_zig=C:\deps\zig\zig.exe"
+meson setup build-mfc-x64 clients\windows --buildtype=release "-Darmor_zig=C:\deps\zig\zig.exe"
 meson compile -C build-mfc-x64
 meson test -C build-mfc-x64 --print-errorlogs
 meson install -C build-mfc-x64 --destdir "%CD%\stage"
@@ -47,7 +47,12 @@ handshake, SASL credentials and room policy. Pass
 `-Donyx_server=C:\path\to\onyx-server.exe` to run the live account fixture
 against the pinned daemon and, with `onyx_ui=protected`, the device trust,
 encrypted text and revocation scenarios. For Debug,
-select `--buildtype=debug` and supply a matching debug static zlib.
+select `--buildtype=debug`.
+
+The character art is zlib-compressed. ArmorTLS unpacks it with Zig's
+memory-safe `std.compress.flate` (`armortls/inflate.zig`), which checks each
+stream's Adler-32 and never writes past the buffer, so the client links no
+separate zlib library.
 
 The base client uses MFC for its user interface. Onyx room calls (voice and
 video, **Room > Onyx Room Call**) are part of the base client, in its own
@@ -67,7 +72,7 @@ windeployqt --release "%CD%\stage\bin\classic_onyx_review.dll"
 
 Include the corresponding build sources for the native client, Qt bridge and
 ArmorTLS adapter, the original project and Onyx license texts, and the license
-materials for the deployed Qt libraries, zlib and Zig toolchain. Place these
+materials for the deployed Qt libraries and Zig toolchain. Place these
 beside the runtime files in the release archive. The protected-package smoke
 test opens a saved conversation on a private desktop and checks that the
 original client loads the packaged DLLs.
@@ -75,13 +80,13 @@ original client loads the packaged DLLs.
 ### NMake
 
 Install Visual Studio with C++ and static MFC support, Python 3 and Zig
-0.17.0, and build a static x64 zlib. From an x64 Visual Studio developer
+0.17.0. From an x64 Visual Studio developer
 prompt:
 
 ```bat
 call "<VisualStudio>\VC\Auxiliary\Build\vcvars64.bat"
 cd clients/windows
-nmake /f chat.mak "CFG=chat - x64 Release" "ZLIB_LIB=C:\path\to\libzs.lib" "ARMOR_ZIG=C:\path\to\zig.exe"
+nmake /f chat.mak "CFG=chat - x64 Release" "ARMOR_ZIG=C:\path\to\zig.exe"
 ```
 
 Two configurations are provided:
@@ -330,7 +335,7 @@ notice text as the server to verify the client accepts account changes only from
 the server.
 
 ```powershell
-.\tests\test-classic-network.ps1 -TestName irc-armor -ZlibLibrary C:\path\to\libzs.lib -Zig C:\path\to\zig.exe -OnyxServer C:\path\to\onyx-server.exe
+.\tests\test-classic-network.ps1 -TestName irc-armor -Zig C:\path\to\zig.exe -OnyxServer C:\path\to\onyx-server.exe
 ```
 
 ## Onyx room calls
@@ -444,7 +449,7 @@ directory, and run the following with the pinned Onyx daemon and x64 libraries.
 ```powershell
 .\tests\test-classic-network.ps1 -TestName native-group `
   -BuildDirectory work\protected-acceptance `
-  -ArmorLibrary $armor -ZlibLibrary $zlib `
+  -ArmorLibrary $armor `
   -ReviewLibrary $bridge -ReviewWidgetTestLibrary $widgets -OnyxServer $daemon
 ```
 

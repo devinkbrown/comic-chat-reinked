@@ -1,5 +1,4 @@
-# Run in a Visual Studio x64 developer PowerShell with static MFC. Pass -ZlibLibrary
-# (an x64 static zlib) unless zlib.lib is on the LIB path.
+# Run in a Visual Studio x64 developer PowerShell with static MFC and Zig 0.17.0.
 param(
     [ValidateSet('dcc-loopback', 'irc-send-queue', 'irc-armor', 'native-review', 'native-group', 'native-width')][string]$TestName = 'dcc-loopback',
     [string]$BuildDirectory,
@@ -20,7 +19,6 @@ param(
     [switch]$TestNativeCall,
     [switch]$TestNativeCallOnly,
     [string]$OnyxServer,
-    [string]$ZlibLibrary,
     [string]$Zig = 'zig'
 )
 $ErrorActionPreference = 'Stop'
@@ -45,7 +43,6 @@ if ($ReviewWidgetTestLibrary) { $ReviewWidgetTestLibrary = (Resolve-Path -Litera
 $source = Split-Path $PSScriptRoot
 if ($OnyxServer) { $OnyxServer = (Resolve-Path -LiteralPath $OnyxServer).Path }
 if ($ArmorLibrary) { $ArmorLibrary = (Resolve-Path -LiteralPath $ArmorLibrary).Path }
-if ($ZlibLibrary) { $ZlibLibrary = (Resolve-Path -LiteralPath $ZlibLibrary).Path }
 $run = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ("comic-chat-net-" + [guid]::NewGuid()))
 Push-Location $source
 try {
@@ -65,7 +62,6 @@ try {
     if ($TestNativePairView) { $makeArgs += 'NATIVE_PAIR_VIEW_ACCEPTANCE=1' }
     if ($ReviewLibrary) { $makeArgs += "ONYX_REVIEW_LIB=$ReviewLibrary" }
     if ($ArmorLibrary) { $makeArgs += @("ARMORTLS_LIB=$ArmorLibrary", 'ARMORTLS_DEP=') }
-    if ($ZlibLibrary) { $makeArgs += "ZLIB_LIB=$ZlibLibrary" }
     $makeArgs += "ARMOR_ZIG=$Zig"
     & nmake @makeArgs
     if ($LASTEXITCODE) { throw 'Release build failed' }
@@ -115,9 +111,7 @@ try {
     $linkArgs += 'uuid.lib secur32.lib comctl32.lib ole32.lib oleaut32.lib oldnames.lib wsock32.lib shell32.lib winmm.lib imm32.lib winspool.lib comdlg32.lib oledlg.lib wininet.lib'.Split(' ')
     if (!$ArmorLibrary) { $ArmorLibrary = Join-Path $BuildDirectory 'comic_chat_armor.lib' }
     $linkArgs += @($ArmorLibrary, 'crypt32.lib', 'advapi32.lib', 'ntdll.lib')
-    if (!$ZlibLibrary) { $ZlibLibrary = 'zlib.lib' }
     if ($ReviewLibrary) { $linkArgs += @($ReviewLibrary, $ReviewWidgetTestLibrary) }
-    $linkArgs += $ZlibLibrary
     $response = Join-Path $run.FullName 'link.rsp'
     $linkArgs | ForEach-Object { '"' + $_ + '"' } | Set-Content -LiteralPath $response -Encoding ascii
     & link "@$response"

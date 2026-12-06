@@ -115,13 +115,13 @@ runs** today:
 ```bat
 call "<VS>\VC\Auxiliary\Build\vcvars64.bat"
 cd clients/windows
-nmake /f chat.mak "CFG=chat - x64 Debug" "ZLIB_LIB=C:\path\to\libzs.lib"
+nmake /f chat.mak "CFG=chat - x64 Debug"
 ```
 
 `CChat.exe` is 64-bit only. Install Python 3 and Zig 0.17.0 in addition to
-Visual Studio's x64 C++/static MFC components and a static x64 zlib. The
-makefile builds the vendored ArmorTLS adapter and links it with the Windows
-system libraries, and generates the HTML help into `Help` beside the program.
+Visual Studio's x64 C++/static MFC components. The
+makefile builds the vendored ArmorTLS adapter, which also unpacks the
+zlib-compressed character art, and links it with the Windows system libraries, and generates the HTML help into `Help` beside the program.
 The C++ compile uses
 `/std:c++latest`: that selects the latest language mode implemented by the
 installed MSVC version, and does not guarantee full support for a finalized
