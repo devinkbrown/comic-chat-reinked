@@ -2,7 +2,7 @@ name: IRC server compatibility
 
 # Builds UnrealIRCd 6, Solanum and InspIRCd 4 from their official sources,
 # starts each on 127.0.0.1 and runs the shared IRC core against it with
-# portable-client/tests/server_compat_test.cpp. Nothing leaves the runner.
+# clients/portable/tests/server_compat_test.cpp. Nothing leaves the runner.
 
 on:
   workflow_dispatch:
@@ -11,20 +11,20 @@ on:
       - '.github/workflows/server-compat.yml'
       - '.github/scripts/server-compat.sh'
       - 'tests/servers/**'
-      - 'portable-client/ircv3.cpp'
-      - 'portable-client/ircv3.h'
-      - 'portable-client/tests/server_compat_test.cpp'
-      - 'portable-client/CMakeLists.txt'
+      - 'clients/portable/ircv3.cpp'
+      - 'clients/portable/ircv3.h'
+      - 'clients/portable/tests/server_compat_test.cpp'
+      - 'clients/portable/CMakeLists.txt'
   push:
     branches: [main]
     paths:
       - '.github/workflows/server-compat.yml'
       - '.github/scripts/server-compat.sh'
       - 'tests/servers/**'
-      - 'portable-client/ircv3.cpp'
-      - 'portable-client/ircv3.h'
-      - 'portable-client/tests/server_compat_test.cpp'
-      - 'portable-client/CMakeLists.txt'
+      - 'clients/portable/ircv3.cpp'
+      - 'clients/portable/ircv3.h'
+      - 'clients/portable/tests/server_compat_test.cpp'
+      - 'clients/portable/CMakeLists.txt'
 
 permissions:
   contents: read
@@ -74,7 +74,7 @@ jobs:
 
       - name: Build the compatibility test
         run: |
-          cmake -G Ninja -S portable-client -B build/compat -DCMAKE_CXX_COMPILER=g++-14 -DCOMIC_CHAT_BUILD_QT_APP=OFF
+          cmake -G Ninja -S clients/portable -B build/compat -DCMAKE_CXX_COMPILER=g++-14 -DCOMIC_CHAT_BUILD_QT_APP=OFF
           cmake --build build/compat --target server_compat_test ircv3_test
           build/compat/ircv3_test
 

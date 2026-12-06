@@ -7,39 +7,39 @@ original comic engine and art:
 
 | Folder | Client | Toolchain |
 |---|---|---|
-| `v2.5-beta-1-modern/` | Windows `CChat.exe` (x86, x64): the 2.5 MFC client, modernized | Visual Studio 2022, Meson/Ninja or NMAKE |
-| `portable-client/` | Qt 6 client for Windows, macOS, Linux, FreeBSD | C++26, CMake or Meson |
-| `portable-client/native/macos/` | Native AppKit `Comic Chat.app` | Objective-C++ (C++23), CMake |
-| `portable-client/native/gtk/` | Native GTK 4 `comic-chat-gtk` | C++26, CMake |
-| `v1.0-pre-modern/` | Classic 1.0 client | Visual Studio 2022, NMAKE |
+| `clients/windows/` | Windows `CChat.exe` (x86, x64): the 2.5 MFC client, modernized | Visual Studio 2022, Meson/Ninja or NMAKE |
+| `clients/portable/` | Qt 6 client for Windows, macOS, Linux, FreeBSD | C++26, CMake or Meson |
+| `clients/portable/native/macos/` | Native AppKit `Comic Chat.app` | Objective-C++ (C++23), CMake |
+| `clients/portable/native/gtk/` | Native GTK 4 `comic-chat-gtk` | C++26, CMake |
+| `clients/classic/` | Classic 1.0 client | Visual Studio 2022, NMAKE |
 | `armortls/` | TLS 1.3 adapter (Onyx TLS, post-quantum hybrid) | Zig 0.17.0 |
-| `artifacts/` | Headers and libraries for the Windows builds; SDK and companion tools | various |
+| `original/` | Headers and libraries for the Windows builds; SDK and companion tools | various |
 
 The untouched 1996–1998 source snapshots were removed for 3.0 and remain in git
-history. The original art lives in `v2.5-beta-1-modern/assets/original/`; the
-remasters in `v2.5-beta-1-modern/assets/remastered/`.
+history. The original art lives in `clients/windows/assets/original/`; the
+remasters in `clients/windows/assets/remastered/`.
 
-Shared portable code: `portable-client/native/irc_session.*` (IRC session used
-by the Mac and GTK apps), `portable-client/native/comic_engine.*` (off-screen
-comic page), `portable-client/sysinfo.*` (`/sysinfo`) and
-`portable-client/floodguard.*` (flood protection) and the scripting core
+Shared portable code: `clients/portable/native/irc_session.*` (IRC session used
+by the Mac and GTK apps), `clients/portable/native/comic_engine.*` (off-screen
+comic page), `clients/portable/sysinfo.*` (`/sysinfo`) and
+`clients/portable/floodguard.*` (flood protection) and the scripting core
 (`scripting.*` manager, `msl.*` mIRC interpreter, `script_process.*`,
 `script_api.*`; see `docs/SCRIPTING.md`), all also compiled into `CChat.exe`
-(where `mfcscript.*` and `mfcdialogs.cpp` connect them), and `portable-client/version.h` (product name, version and the
+(where `mfcscript.*` and `mfcdialogs.cpp` connect them), and `clients/portable/version.h` (product name, version and the
 About-box dedication).
 
 ## Build System
 
 **Windows client** (repository root, VS developer prompt):
 ```bat
-meson setup build-mfc-x64 v2.5-beta-1-modern --buildtype=release "-Dzlib_lib=..." "-Darmor_zig=..."
+meson setup build-mfc-x64 clients/windows --buildtype=release "-Dzlib_lib=..." "-Darmor_zig=..."
 meson compile -C build-mfc-x64
 ```
 `chat.mak` (NMAKE) lists the same sources; `meson_inputs.py` reads it.
 
 **Portable clients:**
 ```sh
-cmake -S portable-client -B build -G Ninja && cmake --build build && ctest --test-dir build
+cmake -S clients/portable -B build -G Ninja && cmake --build build && ctest --test-dir build
 ```
 
 ## Architecture
@@ -50,7 +50,7 @@ The core of the application is a rule-based expert system that turns IRC message
 
 1. **`semantic.cpp`** — Central expert system. Given an incoming message, it decides: which characters appear, their gestures/expressions, balloon type and shape, panel zoom, and whether to advance to a new panel. This is the largest and most complex file.
 2. **`traj.cpp/h`**, **`vector2d.cpp/h`** — 2D character positioning and trajectory math.
-3. **`avatar.cpp/h`**, **`avatario.cpp/h`** — Character sprite loading and rendering. `avbfile.cpp/h` parses the `.avb` binary format (shared with `artifacts/avtools/`).
+3. **`avatar.cpp/h`**, **`avatario.cpp/h`** — Character sprite loading and rendering. `avbfile.cpp/h` parses the `.avb` binary format (shared with `original/avtools/`).
 4. **`balloon.cpp/h`** — Word balloon generation: outline splines, tail geometry, and text layout.
 5. **`spline.cpp/h`**, **`splinutl.cpp`** — Spline math used for balloon outlines.
 6. **`panel.cpp/h`**, **`pageview.cpp/h`** — Comic panel layout and page composition.
@@ -88,7 +88,7 @@ In v2.5, `childfrm.cpp/h` adds MDI child frame support, and `chatbars.cpp/h` + `
 - **`filesend.cpp/h`** — File transfer
 - **`jis2sjis.cpp`**, **`sjis2jis.cpp`**, **`intl.c/h`** — Japanese (Shift-JIS) and internationalization support
 
-### Companion tools (`artifacts/`)
+### Companion tools (`original/`)
 
 - **`avtools/`** — Avatar editor (`avatarfiler`), AVB file converter (`avbcvt`), record appender (`addrec`). Uses `avbfile.cpp/h` shared with v2.5.
 - **`sdk/`** — Public Chat SDK with COM interfaces (`mschatpr.idl`), samples, and documentation

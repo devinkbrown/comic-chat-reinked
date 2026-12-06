@@ -96,7 +96,7 @@ encryption, time connected, people and traffic.
 
 ### Flood protection
 
-The same flood protection in every client (`portable-client/floodguard.cpp`):
+The same flood protection in every client (`clients/portable/floodguard.cpp`):
 
 - People who flood are ignored for three minutes, by host: too many lines or
   too much text, repeated lines (colours, spacing and pose annotations don't
@@ -150,12 +150,20 @@ Accounts, protected (end-to-end encrypted) rooms with device review, and room
 voice and video calls with a device picker, in the Qt client and the x64
 Windows client.
 
+### Repository layout
+
+The clients now live together under `clients/`: `clients/windows` (was
+`v2.5-beta-1-modern`), `clients/portable` (was `portable-client`) and
+`clients/classic` (was `v1.0-pre-modern`). Microsoft's original headers,
+libraries and companion material are in `original/` (was `artifacts`), and
+the two modernized companion files moved into `clients/windows/core`.
+
 ## Removed
 
 - The untouched source snapshots of Comic Chat 1.0 pre-release, 1.0, 2.1 beta
   and 2.5 beta 1, and the `file dates.txt` listing. Nothing built from them; the
   original art the remasters come from moved to
-  `v2.5-beta-1-modern/assets/original/`. The snapshots remain in this
+  `clients/windows/assets/original/`. The snapshots remain in this
   repository's git history and in Microsoft's
   [microsoft/comic-chat](https://github.com/microsoft/comic-chat).
 - **Macros.** The Member > Macros menu, Define Macro dialog and the Alt+0 to

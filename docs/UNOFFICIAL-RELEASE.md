@@ -50,7 +50,7 @@ cannot describe local changes.
 
 1. Draft a release with a version tag such as `v3.0`.
 2. Title it **Comic Chat: Reinked 3.0** (the version in
-   `portable-client/version.h`).
+   `clients/portable/version.h`).
 3. Use [`RELEASE-NOTES.md`](RELEASE-NOTES.md) as the description, keeping the
    dedication at the top.
 4. Attach the three ZIPs, `SHA256SUMS.txt` and `comic-chat-macos.dmg`.
@@ -64,10 +64,10 @@ ZIP before starting the client so `ComicArt` stays beside it.
 
 The version lives in two places that must agree:
 
-- `portable-client/version.h`: `COMIC_CHAT_VERSION`, used by the Qt, Mac and
+- `clients/portable/version.h`: `COMIC_CHAT_VERSION`, used by the Qt, Mac and
   GTK clients, the IRC real name and `/sysinfo`.
-- `v2.5-beta-1-modern/chatver.h`: the Windows client's file version and CTCP
+- `clients/windows/chatver.h`: the Windows client's file version and CTCP
   VERSION reply.
 
-Update the bundle versions in `portable-client/CMakeLists.txt` and the Meson
+Update the bundle versions in `clients/portable/CMakeLists.txt` and the Meson
 `project()` version as well, then add a section to `RELEASE-NOTES.md`.

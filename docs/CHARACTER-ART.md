@@ -1,13 +1,13 @@
 # Remastering original Comic Chat characters
 
-The production renderer still loads AVBs, chooses an expression or gesture, joins the selected face and torso, and draws their masks, nimbus and backdrop. A remaster supplies new drawings for those existing pose records. The original AVBs stay under `v2.5-beta-1-modern/assets/original/comicart` and `v2.5-beta-1-modern/assets/original/artpack1`.
+The production renderer still loads AVBs, chooses an expression or gesture, joins the selected face and torso, and draws their masks, nimbus and backdrop. A remaster supplies new drawings for those existing pose records. The original AVBs stay under `clients/windows/assets/original/comicart` and `clients/windows/assets/original/artpack1`.
 
 ## Prepare an edit
 
 Use Python 3.10 or newer with Pillow 9.1 or newer. Run from the repository root.
 
 ```powershell
-python scripts/remaster-comic-art.py export v2.5-beta-1-modern/assets/original/comicart/bolo.avb work/bolo-poses
+python scripts/remaster-comic-art.py export clients/windows/assets/original/comicart/bolo.avb work/bolo-poses
 ```
 
 Each PNG is one original registered component. A complex character has separate face and torso PNGs. A simple character has whole-body PNGs. The registration manifest identifies each record's original emotion, intensity, attachment coordinates and dimensions. For faces the six coordinates are the neck attachment x/y, its delta x/y, and the balloon target x/y. Torso coordinates locate the neck. Simple-body coordinates locate the balloon target.
@@ -19,7 +19,7 @@ Use the exported PNG as the reference for that specific painting. Keep its canva
 Edit the exported PNGs in place and keep their filenames. Omitted or unchanged layers retain their original source bytes. The command requires the registration manifest and an output filename that does not exist.
 
 ```powershell
-python scripts/remaster-comic-art.py pack v2.5-beta-1-modern/assets/original/comicart/bolo.avb work/bolo-poses work/bolo-remastered.avb
+python scripts/remaster-comic-art.py pack clients/windows/assets/original/comicart/bolo.avb work/bolo-poses work/bolo-remastered.avb
 ```
 
 If newly drawn contours cross the original silhouette, pass `--use-edited-silhouette` after the output path. This mode requires a registered PNG with transparent margins. It derives coverage from its alpha and measures the original white nimbus from the outer edge of the character ink. The same registered canvas and joint coordinates apply. Inspect the packed character against a colored backdrop to check the hands, shoulders, feet and white rim.
@@ -59,14 +59,14 @@ Kirby uses 12 face paintings and 13 torso paintings across 28 records. Lynnea us
 
 Margaret uses 15 face paintings and nine torso paintings across 33 records. Her cream headband, nape curls, striped athletic pants and slip-on shoes follow the archived drawings.
 
-Art Pack 1 includes Maynard's nine face paintings and eight torso paintings across 41 records. The arched neck belongs to his torso. The ear, muzzle and expression come from the selected face. Rebuild his AVB from `v2.5-beta-1-modern/assets/original/artpack1/maynard.avb` using the `characters/maynard` layer directory and `--follow-shared-poses`.
+Art Pack 1 includes Maynard's nine face paintings and eight torso paintings across 41 records. The arched neck belongs to his torso. The ear, muzzle and expression come from the selected face. Rebuild his AVB from `clients/windows/assets/original/artpack1/maynard.avb` using the `characters/maynard` layer directory and `--follow-shared-poses`.
 
 Kwensa uses ten face paintings and eight torso paintings across 34 Art Pack 1 records. All eight body paintings include the necklace and neck attachment. Her headdress and earrings belong to the face layer.
 
 Kevin uses nine face paintings and eight torso paintings across 28 Art Pack 1 records. His resting face, shared by records 0 and 1, holds a small rolled joint. Those two records extend the original mask and nimbus at the lip. Rebuild this version with the following command. For the included plain-mouth variant, copy `variants/plain-mouth/faces2_000.png` over the resting face in a working copy of the layers and omit the silhouette extension.
 
 ```powershell
-python scripts/remaster-comic-art.py pack v2.5-beta-1-modern/assets/original/artpack1/kevin.avb v2.5-beta-1-modern/assets/remastered/characters/kevin work/kevin.avb --follow-shared-poses --extend-silhouette faces2_000.png
+python scripts/remaster-comic-art.py pack clients/windows/assets/original/artpack1/kevin.avb clients/windows/assets/remastered/characters/kevin work/kevin.avb --follow-shared-poses --extend-silhouette faces2_000.png
 ```
 
 The alternate Art Pack 1 editions of Bolo, Cro, Denise and Lynnea have 30, 30, 32 and 40 pose records respectively. Their files have the same basenames as the base characters. The edition builder registers 74 existing paintings to each alternate drawing's original canvas using the original ink bounds. Denise's additional wink has its own registered painting. The per-edition maps identify the matched drawings and pin the two source AVB hashes. Rebuild an alternate AVB with its own masks, nimbus, emotion tables and attachment points by substituting its name in this command.
@@ -78,7 +78,7 @@ python scripts/build-artpack-variants.py denise work/denise-artpack.avb
 Rebuild the modern AVB from the archived original and the registered paintings:
 
 ```powershell
-python scripts/remaster-comic-art.py pack v2.5-beta-1-modern/assets/original/comicart/bolo.avb v2.5-beta-1-modern/assets/remastered/characters/bolo work/bolo-remastered.avb --follow-shared-poses
+python scripts/remaster-comic-art.py pack clients/windows/assets/original/comicart/bolo.avb clients/windows/assets/remastered/characters/bolo work/bolo-remastered.avb --follow-shared-poses
 ```
 
 `--follow-shared-poses` lets an omitted record use the edited PNG of a record with identical original drawing, mask, nimbus, format and palette references. Explicit files take precedence. The packer stores identical replacement bitmaps once and points the corresponding pose records to those bytes.
@@ -86,24 +86,24 @@ python scripts/remaster-comic-art.py pack v2.5-beta-1-modern/assets/original/com
 For an x86 build with the Visual Studio MFC component, run the classic avatar GDI regression from a Visual Studio developer PowerShell.
 
 ```powershell
-./v2.5-beta-1-modern/tests/test-avatar-art.ps1
+./clients/windows/tests/test-avatar-art.ps1
 ```
 
 ## Remastering a backdrop
 
-The original seven base BGBs and two Art Pack 1 BGBs each contain one opaque drawing. Their registered PNGs and source hashes are in `v2.5-beta-1-modern/assets/remastered/backgrounds`. The registration manifest records the original dimensions, painting dimensions and rebuilt BGB hash. Clouds uses a 1280 × 960 painting on its original 640 × 480 canvas. The other eight paintings use 4× registration. Yellow retains the original uniform RGB value (225, 238, 68).
+The original seven base BGBs and two Art Pack 1 BGBs each contain one opaque drawing. Their registered PNGs and source hashes are in `clients/windows/assets/remastered/backgrounds`. The registration manifest records the original dimensions, painting dimensions and rebuilt BGB hash. Clouds uses a 1280 × 960 painting on its original 640 × 480 canvas. The other eight paintings use 4× registration. Yellow retains the original uniform RGB value (225, 238, 68).
 
 ```powershell
-python scripts/remaster-comic-art.py pack-backdrop v2.5-beta-1-modern/assets/original/comicart/room.bgb v2.5-beta-1-modern/assets/remastered/backgrounds/room.png work/room.bgb
+python scripts/remaster-comic-art.py pack-backdrop clients/windows/assets/original/comicart/room.bgb clients/windows/assets/remastered/backgrounds/room.png work/room.bgb
 ```
 
-Use `v2.5-beta-1-modern/assets/original/artpack1` for Den and Volcano. The command writes a new file, retaining the original BGB header and other records. The base BMP has the original dimensions, and the optional detail plane follows it. A larger native camera crop uses the same rounded source rectangle in detail pixels. Classic clients draw the base BMP. The unmodified background archives are the inputs for a reproducible rebuild.
+Use `clients/windows/assets/original/artpack1` for Den and Volcano. The command writes a new file, retaining the original BGB header and other records. The base BMP has the original dimensions, and the optional detail plane follows it. A larger native camera crop uses the same rounded source rectangle in detail pixels. Classic clients draw the base BMP. The unmodified background archives are the inputs for a reproducible rebuild.
 
 ## Windows interface artwork
 
 The original Windows resource table uses eleven application, document and status icons. The original `res` directory also contains 39 bitmap files covering toolbars, status images, the expression wheel and dialog illustrations. The two additional BMPs under `artpack1/archive` are background source art for the Den and Volcano BGBs.
 
-The modern source paintings live in `v2.5-beta-1-modern/assets/remastered/ui`. Its `glyphs` directory provides named transparent PNGs for shared command icons. The eight wheel DIBs have four times the original linear resolution. The Windows client loads multi-size icon groups by each command's original toolbar index. The PerMonitorV2 Windows process selects 16, 20 or 24 logical-pixel toolbar frames according to available width and loads a physical icon frame for the current monitor. Its compact layout wraps original command groups. The registered status, room-tab and wheel artwork also resizes on monitor changes. The bitmap strips retain their original dimensions, system-color palettes and transparency keys.
+The modern source paintings live in `clients/windows/assets/remastered/ui`. Its `glyphs` directory provides named transparent PNGs for shared command icons. The eight wheel DIBs have four times the original linear resolution. The Windows client loads multi-size icon groups by each command's original toolbar index. The PerMonitorV2 Windows process selects 16, 20 or 24 logical-pixel toolbar frames according to available width and loads a physical icon frame for the current monitor. Its compact layout wraps original command groups. The registered status, room-tab and wheel artwork also resizes on monitor changes. The bitmap strips retain their original dimensions, system-color palettes and transparency keys.
 
 Rebuild the Windows resources with Python and Pillow, then run their contract tests.
 

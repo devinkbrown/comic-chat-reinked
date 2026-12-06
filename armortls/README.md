@@ -52,7 +52,7 @@ The fixture runs separately from the Qt call dialog. Three native test groups co
 ```sh
 zig test armortls/media_handshake.zig -O ReleaseSafe
 node armortls/tests/media_handshake_oracle.mjs /path/to/onyx-client
-python portable-client/tests/live_onyx_media_handshake.py --daemon /path/to/onyx-server --client-source /path/to/onyx-client --cert localhost.crt --key localhost.key --ca ca.crt
+python clients/portable/tests/live_onyx_media_handshake.py --daemon /path/to/onyx-server --client-source /path/to/onyx-client --cert localhost.crt --key localhost.key --ca ca.crt
 ```
 
 The tests use the repository's Zig 0.17 toolchain, Node 24+ with WebCrypto, Git and Python. The oracle reads the first-party sender at `d32dae705b199326cfe43a2b9664bd075488d577`. The real server check used `9ce547ed1acb21ea820f71a07171020b3342fd81`.
@@ -67,7 +67,7 @@ The native primitive accepts printable ASCII `#channels` and ASCII IRC nicknames
 zig test armortls/media_pairwise.zig -O ReleaseSafe
 node armortls/tests/media_pairwise_oracle.mjs /path/to/onyx-client
 zig build-exe armortls/media_pairwise_test_peer.zig -O ReleaseSafe -femit-bin=wrap-peer
-python portable-client/tests/live_onyx_media_handshake.py --daemon /path/to/onyx-server --client-source /path/to/onyx-client --cert localhost.crt --key localhost.key --ca ca.crt --wrap-peer ./wrap-peer
+python clients/portable/tests/live_onyx_media_handshake.py --daemon /path/to/onyx-server --client-source /path/to/onyx-client --cert localhost.crt --key localhost.key --ca ca.crt --wrap-peer ./wrap-peer
 ```
 
 The oracle executes the pinned client's `MooringSession`, `MooringGroup`, replay guard and transcript helpers under Node WebCrypto. The native test checks four directional key values and two independently generated wrapped keys. The live fixture exercises both implementations on a real WSS relay with enrolled, signed handshakes. At epoch 8 the first-party importer opens the native wrap and uses the recovered key for an encrypted test challenge. At epoch 9 the native importer opens the first-party wrap and checks the full group key. Both use public fixture identities. These tests exchange keys without capturing or delivering audio or video. [First-party pairwise session](https://github.com/devinkbrown/onyx/blob/d32dae705b199326cfe43a2b9664bd075488d577/src/lib/cadence-media/MooringSession.ts) and [group wrapping](https://github.com/devinkbrown/onyx/blob/d32dae705b199326cfe43a2b9664bd075488d577/src/lib/cadence-media/MooringGroup.ts)
@@ -120,7 +120,7 @@ The server issues each participant its **own** sender MAC key. It verifies that 
 zig test armortls/media_owner.zig -O ReleaseSafe
 zig build-exe armortls/media_ws_test_peer.zig -O ReleaseSafe -femit-bin=ws-peer
 node armortls/tests/media_ws_oracle.mjs /path/to/pinned-client ./ws-peer
-python portable-client/tests/live_onyx_media_handshake.py --daemon /path/to/pinned-daemon --client-source /path/to/pinned-client --cert localhost.crt --key localhost.key --ca ca.crt --ws-peer ./ws-peer
+python clients/portable/tests/live_onyx_media_handshake.py --daemon /path/to/pinned-daemon --client-source /path/to/pinned-client --cert localhost.crt --key localhost.key --ca ca.crt --ws-peer ./ws-peer
 ```
 
 The browser's encoder and HMAC implementation produce identical signed audio, video delta and video keyframe datagrams. A disposable WSS daemon running with mandatory MACs relays synthetic signed audio between two SASL accounts with enrolled attachments. The native receiver accepts the first delivery and rejects the retransmission on the same epoch. The live test also exercises outer MAC, stream, attachment and media-kind refusals. It uses fixture device identities and an injected group key. A separate fixture exercises the real handshake and key-wrap commands.
@@ -135,7 +135,7 @@ Each owner generates its own attachment, nonce and ephemeral P-256 key. The host
 
 ```sh
 zig build-exe armortls/media_live_owner_test_peer.zig -O ReleaseSafe -femit-bin=live-owner-peer
-python portable-client/tests/live_onyx_media_handshake.py --daemon /path/to/pinned-daemon --client-source /path/to/pinned-client --cert localhost.crt --key localhost.key --ca ca.crt --owner-peer ./live-owner-peer
+python clients/portable/tests/live_onyx_media_handshake.py --daemon /path/to/pinned-daemon --client-source /path/to/pinned-client --cert localhost.crt --key localhost.key --ca ca.crt --owner-peer ./live-owner-peer
 ```
 
 The live daemon carried the two checked owners' handshakes and two independently generated epoch keys in authenticated wraps. Both directions encoded and decoded synthetic 20 ms mono audio frames with CadenceVox and 80×60 RGB332 keyframes with CadenceVis. The receiver compared all 960 decoded audio samples with a local codec reference and all 4,800 pixels with the prescribed source pattern. Replaying a frame or delivering a previous epoch's frame failed. After actual media departure, the remaining participant's queued playback and socket send both failed, and the daemon reported one remaining member. The fixture has deterministic long-term **test** identities, independent confirmation over local pipes, and synthetic payloads. Public identity selection, attachment confirmation, race-free application event dispatch for every account/permission change, more than two physical participants, real codec capture/playout, timing, and cancellation after handing bytes to an external device or socket remain unfinished. Coordinated rollback of the full device key-history store still needs an independent monotonic anchor.

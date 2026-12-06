@@ -5,18 +5,18 @@ on:
   pull_request:
     paths:
       - '.github/workflows/native-meson.yml'
-      - 'v2.5-beta-1-modern/**'
-      - 'portable-client/**'
+      - 'clients/windows/**'
+      - 'clients/portable/**'
       - 'armortls/**'
-      - 'artifacts/**'
+      - 'original/**'
   push:
     branches: [main]
     paths:
       - '.github/workflows/native-meson.yml'
-      - 'v2.5-beta-1-modern/**'
-      - 'portable-client/**'
+      - 'clients/windows/**'
+      - 'clients/portable/**'
       - 'armortls/**'
-      - 'artifacts/**'
+      - 'original/**'
 
 permissions:
   contents: read
@@ -86,9 +86,9 @@ jobs:
           call "%VSINSTALL%\VC\Auxiliary\Build\${{ matrix.vcvars }}.bat"
           if errorlevel 1 exit /b 1
           if "${{ matrix.arch }}"=="x64" (
-            meson setup native-build v2.5-beta-1-modern "--prefix=%RUNNER_TEMP%\native-stage" "-Dzlib_lib=%RUNNER_TEMP%\zlib-x64\Release\libzs.lib" -Donyx_ui=${{ matrix.ui }}
+            meson setup native-build clients\windows "--prefix=%RUNNER_TEMP%\native-stage" "-Dzlib_lib=%RUNNER_TEMP%\zlib-x64\Release\libzs.lib" -Donyx_ui=${{ matrix.ui }}
           ) else (
-            meson setup native-build v2.5-beta-1-modern "--prefix=%RUNNER_TEMP%\native-stage"
+            meson setup native-build clients\windows "--prefix=%RUNNER_TEMP%\native-stage"
           )
           if errorlevel 1 exit /b 1
           if "${{ matrix.ui }}"=="protected" (

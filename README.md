@@ -10,7 +10,7 @@ exchange, and modern IRC.
 It is not affiliated with, endorsed by or supported by Microsoft. Microsoft
 released the original Comic Chat source under the MIT license.
 
-![Comic Chat](v2.5-beta-1-modern/readme.gif)
+![Comic Chat](clients/windows/readme.gif)
 
 ## Dedication
 
@@ -40,15 +40,15 @@ with ordinary text-only IRC clients.
 
 | Client | Platforms | Source | Notes |
 |---|---|---|---|
-| **Comic Chat: Reinked** (`CChat.exe`) | Windows x64 and x86 | [`v2.5-beta-1-modern/`](v2.5-beta-1-modern/) | The original 2.5 MFC client, modernized. The x64 build adds verified TLS 1.3, IRCv3, Onyx accounts, protected rooms and room calls. |
-| **Comic Chat Qt** (`comic-chat-portable`) | Windows, macOS, Linux, FreeBSD | [`portable-client/`](portable-client/) | Qt 6 client with the original comic engine and art formats, Onyx accounts, protected rooms and voice and video calls. |
-| **Comic Chat.app** | macOS | [`portable-client/native/macos/`](portable-client/native/macos/) | Native AppKit app: sidebar, comic page, inspector with the people in the room, your character and the emotion wheel; Network.framework networking. |
-| **comic-chat-gtk** | Linux, FreeBSD | [`portable-client/native/gtk/`](portable-client/native/gtk/) | Native GTK 4 app with the original layout. |
-| **Comic Chat 1.0 classic** | Windows x86 | [`v1.0-pre-modern/`](v1.0-pre-modern/) | The 1996 client, building with today's Visual Studio, DPI-aware. Kept for those who want the first version. |
+| **Comic Chat: Reinked** (`CChat.exe`) | Windows x64 and x86 | [`clients/windows/`](clients/windows/) | The original 2.5 MFC client, modernized. The x64 build adds verified TLS 1.3, IRCv3, Onyx accounts, protected rooms and room calls. |
+| **Comic Chat Qt** (`comic-chat-portable`) | Windows, macOS, Linux, FreeBSD | [`clients/portable/`](clients/portable/) | Qt 6 client with the original comic engine and art formats, Onyx accounts, protected rooms and voice and video calls. |
+| **Comic Chat.app** | macOS | [`clients/portable/native/macos/`](clients/portable/native/macos/) | Native AppKit app: sidebar, comic page, inspector with the people in the room, your character and the emotion wheel; Network.framework networking. |
+| **comic-chat-gtk** | Linux, FreeBSD | [`clients/portable/native/gtk/`](clients/portable/native/gtk/) | Native GTK 4 app with the original layout. |
+| **Comic Chat 1.0 classic** | Windows x86 | [`clients/classic/`](clients/classic/) | The 1996 client, building with today's Visual Studio, DPI-aware. Kept for those who want the first version. |
 
 The Mac and GTK apps share one core with the Qt client: the IRC session
-(`portable-client/native/irc_session.cpp`) and an off-screen comic engine
-(`portable-client/native/comic_engine.cpp`) that runs the same page, balloon and
+(`clients/portable/native/irc_session.cpp`) and an off-screen comic engine
+(`clients/portable/native/comic_engine.cpp`) that runs the same page, balloon and
 pose code.
 
 ## What's new in 3.0
@@ -153,7 +153,7 @@ can add your own. Mermaid Elizabeth keeps a list of
 
 ## Building
 
-### Windows client (`v2.5-beta-1-modern/`)
+### Windows client (`clients/windows/`)
 
 Visual Studio 2022 with the Windows SDK and MFC (including its
 Spectre-mitigated libraries), Python 3, Meson 1.8+ and Ninja. The x64 build
@@ -161,37 +161,37 @@ also needs a static x64 zlib and Zig 0.17.0 for ArmorTLS. From the repository
 root, in an x64 developer prompt:
 
 ```bat
-meson setup build-mfc-x64 v2.5-beta-1-modern --buildtype=release "-Dzlib_lib=C:\deps\zlib\libzs.lib" "-Darmor_zig=C:\deps\zig\zig.exe"
+meson setup build-mfc-x64 clients\windows --buildtype=release "-Dzlib_lib=C:\deps\zlib\libzs.lib" "-Darmor_zig=C:\deps\zig\zig.exe"
 meson compile -C build-mfc-x64
 meson test -C build-mfc-x64 --print-errorlogs
 ```
 
-For 32-bit Windows, use an x86 prompt and `meson setup build-mfc-x86 v2.5-beta-1-modern --buildtype=release`.
+For 32-bit Windows, use an x86 prompt and `meson setup build-mfc-x86 clients/windows --buildtype=release`.
 
 The original NMAKE makefile still works (`nmake /f chat.mak CFG="chat - Win32 Release"`
-from a `vcvars32` prompt). [`v2.5-beta-1-modern/README.md`](v2.5-beta-1-modern/README.md)
+from a `vcvars32` prompt). [`clients/windows/README.md`](clients/windows/README.md)
 covers both builds, the tests and the remaining limitations.
 
-### Qt, Mac and GTK clients (`portable-client/`)
+### Qt, Mac and GTK clients (`clients/portable/`)
 
 A C++26 compiler, Qt 6 (Widgets, Network, PrintSupport, Multimedia), Python 3,
 Ninja, Zig 0.17.0 and CMake 3.25+ or Meson 1.8+. GTK 4 builds the GTK app on
 Linux and FreeBSD; Xcode's command-line tools build `Comic Chat.app` on macOS.
 
 ```sh
-cmake -S portable-client -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake -S clients/portable -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-[`portable-client/README.md`](portable-client/README.md) has per-platform
+[`clients/portable/README.md`](clients/portable/README.md) has per-platform
 packages, the Mac bundles, Onyx details and call privacy.
 
-### Classic 1.0 client (`v1.0-pre-modern/`)
+### Classic 1.0 client (`clients/classic/`)
 
 ```bat
 call "<VisualStudio>\VC\Auxiliary\Build\vcvars32.bat"
-cd v1.0-pre-modern
+cd clients/classic
 nmake /f chat.mak CFG="chat - Win32 Release"
 ```
 
@@ -209,12 +209,12 @@ releases.
 
 | Folder | What it holds |
 |---|---|
-| [`v2.5-beta-1-modern/`](v2.5-beta-1-modern/) | The Windows client: the 2.5 MFC source, modernized, with its tests, help, remastered art (`assets/remastered/`) and the original 1996–1998 art it was remastered from (`assets/original/`). |
-| [`portable-client/`](portable-client/) | The Qt client, the native Mac and GTK apps, their shared core (`native/`), `/sysinfo` (`sysinfo.cpp`), flood protection (`floodguard.cpp`) and the version (`version.h`). |
-| [`v1.0-pre-modern/`](v1.0-pre-modern/) | The classic 1.0 client, building with current tools. |
+| [`clients/windows/`](clients/windows/) | The Windows client: the 2.5 MFC source, modernized, with its tests, help, remastered art (`assets/remastered/`) and the original 1996–1998 art it was remastered from (`assets/original/`), and the modernized text view and URL code (`core/`). |
+| [`clients/portable/`](clients/portable/) | The Qt client, the native Mac and GTK apps, their shared core (`native/`), `/sysinfo` (`sysinfo.cpp`), flood protection (`floodguard.cpp`), scripting (`scripting.cpp`, `msl.cpp`) and the version (`version.h`). The Windows client builds these shared files too. |
+| [`clients/classic/`](clients/classic/) | The classic 1.0 client, building with current tools. |
 | [`armortls/`](armortls/) | ArmorTLS, the TLS 1.3 adapter built from the Onyx TLS code, with its own license. |
-| [`artifacts/`](artifacts/) | Headers and libraries the Windows builds link against, and Microsoft's companion material: the Comic Chat SDK, JChat, Betty Bot and design notes. |
-| [`artifacts-modern/`](artifacts-modern/) | Modernized pieces of the companion material. |
+| [`original/`](original/) | Headers and libraries the Windows builds link against, and Microsoft's companion material: the Comic Chat SDK, JChat, Betty Bot and design notes. |
+| [`tests/`](tests/) | Server compatibility tests against UnrealIRCd, Solanum and InspIRCd. |
 | [`scripts/`](scripts/) | Art extraction and remastering, native UI art, packaging and smoke tests. |
 | [`docs/`](docs/) | Documentation and the project web page. |
 
@@ -223,8 +223,8 @@ releases.
 | Document | Covers |
 |---|---|
 | [docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md) | What's in Comic Chat: Reinked 3.0. |
-| [portable-client/README.md](portable-client/README.md) | The Qt, Mac and GTK clients: features, building, Onyx, calls. |
-| [v2.5-beta-1-modern/README.md](v2.5-beta-1-modern/README.md) | The Windows client: features, building, tests, limitations. |
+| [clients/portable/README.md](clients/portable/README.md) | The Qt, Mac and GTK clients: features, building, Onyx, calls. |
+| [clients/windows/README.md](clients/windows/README.md) | The Windows client: features, building, tests, limitations. |
 | [docs/MODERNIZATION.md](docs/MODERNIZATION.md) | How the classic 1.0 client was brought to current Windows. |
 | [docs/CHARACTER-ART.md](docs/CHARACTER-ART.md) | Character file format and the remastering tools. |
 | [docs/SCRIPTING.md](docs/SCRIPTING.md) | mIRC, Python, JavaScript, Java and Rust scripts. |

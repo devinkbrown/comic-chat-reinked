@@ -54,36 +54,36 @@ $packages = @(
     [pscustomobject]@{
         Name = 'ComicChat-1.0-pre-unofficial-modern'
         Version = 'Comic Chat 1.0 prerelease (Beta 2), modernized'
-        Executable = 'v1.0-pre-modern\chat.exe'
-        Art = 'v1.0-pre-modern\comicart'
-        Help = 'v1.0-pre-modern\cchat.hlp'
+        Executable = 'clients\classic\chat.exe'
+        Art = 'clients\classic\comicart'
+        Help = 'clients\classic\cchat.hlp'
         Readme = 'docs\MODERNIZATION.md'
         RuntimeFiles = @(
-            'v1.0-pre-modern\cchat.cnt'
-            'v1.0-pre-modern\log.ept'
-            'v1.0-pre-modern\profile.txt'
-            'v1.0-pre-modern\readme.gif'
-            'v1.0-pre-modern\readme.htm'
-            'v1.0-pre-modern\readme.txt'
-            'v1.0-pre-modern\titles.txt'
+            'clients\classic\cchat.cnt'
+            'clients\classic\log.ept'
+            'clients\classic\profile.txt'
+            'clients\classic\readme.gif'
+            'clients\classic\readme.htm'
+            'clients\classic\readme.txt'
+            'clients\classic\titles.txt'
         )
     },
     [pscustomobject]@{
         Name = 'ComicChat-2.5-beta-1-unofficial-modern'
         Version = 'Comic Chat 2.5 beta 1, modernized'
-        Executable = 'v2.5-beta-1-modern\Release\CChat.exe'
-        Art = 'v2.5-beta-1-modern\comicart'
-        Help = 'v2.5-beta-1-modern\cchat.hlp'
-        Readme = 'v2.5-beta-1-modern\README.md'
+        Executable = 'clients\windows\Release\CChat.exe'
+        Art = 'clients\windows\comicart'
+        Help = 'clients\windows\cchat.hlp'
+        Readme = 'clients\windows\README.md'
         RuntimeFiles = @()
     },
     [pscustomobject]@{
         Name = 'ComicChat-2.5-beta-1-unofficial-modern-x64-preview'
         Version = 'Comic Chat 2.5 beta 1, modernized x64 preview'
-        Executable = 'v2.5-beta-1-modern\x64\Release\CChat.exe'
-        Art = 'v2.5-beta-1-modern\comicart'
-        Help = 'v2.5-beta-1-modern\cchat.hlp'
-        Readme = 'v2.5-beta-1-modern\README.md'
+        Executable = 'clients\windows\x64\Release\CChat.exe'
+        Art = 'clients\windows\comicart'
+        Help = 'clients\windows\cchat.hlp'
+        Readme = 'clients\windows\README.md'
         RuntimeFiles = @()
     }
 )
@@ -111,7 +111,7 @@ foreach ($package in $packages) {
     if ($package.Name -like 'ComicChat-2.5-*') {
         # Alternate editions share filenames with the base editions, so keep
         # them in a separate directory rather than overwriting the originals.
-        $packSource = Join-Path $repoRoot 'v2.5-beta-1-modern\artpack1'
+        $packSource = Join-Path $repoRoot 'clients\windows\artpack1'
         $packDestination = Join-Path $packageDirectory 'ArtPack1'
         New-Item -ItemType Directory -Path $packDestination -Force | Out-Null
         $packFiles = @(Get-ChildItem -LiteralPath $packSource -File | Where-Object { $_.Extension -in '.avb', '.bgb' })

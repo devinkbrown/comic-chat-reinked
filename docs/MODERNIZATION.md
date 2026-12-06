@@ -12,23 +12,23 @@ to the detailed write-ups and summarizes every change in one place.
 |------|-----------|
 | High-DPI rendering + UI scaling + UX polish | [`dpi-awareness.md`](dpi-awareness.md) |
 | Native TLS over IRC in the classic 1.0 client (SChannel) | [`tls.md`](tls.md) |
-| Modern build of the 2.5 beta-1 client | [`../v2.5-beta-1-modern/README.md`](../v2.5-beta-1-modern/README.md) |
-| Qt, Mac and GTK clients | [`../portable-client/README.md`](../portable-client/README.md) |
+| Modern build of the 2.5 beta-1 client | [`../clients/windows/README.md`](../clients/windows/README.md) |
+| Qt, Mac and GTK clients | [`../clients/portable/README.md`](../clients/portable/README.md) |
 | Release notes | [`RELEASE-NOTES.md`](RELEASE-NOTES.md) |
 
-Sections 1 to 5 cover the classic 1.0 client in `v1.0-pre-modern/`; section 6
+Sections 1 to 5 cover the classic 1.0 client in `clients/classic/`; section 6
 covers the 2.5 client that most of Comic Chat: Reinked is built on.
 
 ---
 
 ## 1. Building with the modern VC++ / MFC toolchain
 
-The project still uses its original `nmake` makefile (`v1.0-pre-modern/chat.mak`), but it now
+The project still uses its original `nmake` makefile (`clients/classic/chat.mak`), but it now
 compiles and links with a current Visual Studio C++/MFC toolchain:
 
 ```bat
 call "<VS>\VC\Auxiliary\Build\vcvars32.bat"
-cd v1.0-pre-modern
+cd clients/classic
 nmake /f chat.mak CFG="chat - Win32 Debug"
 ```
 
@@ -101,20 +101,20 @@ member faces / avatar preview / emotion wheel, legible Say box, mouse-wheel
 scroll, 3+ panels per row, and clean balloon word-wrap. Standard-DPI behavior is
 unchanged.
 
-## 6. The 2.5 beta-1 client (`v2.5-beta-1-modern/`)
+## 6. The 2.5 beta-1 client (`clients/windows/`)
 
-Everything above targets the `v1.0-pre-modern/` tree (the v1.0-pre client). The
+Everything above targets the `clients/classic/` tree (the v1.0-pre client). The
 repository also contains the more advanced **Microsoft Chat 2.5 beta-1** (June
 1998) source, which originally built with the **Windows NT DDK `BUILD.EXE`**
 system rather than `nmake`.
 
-[`v2.5-beta-1-modern/`](../v2.5-beta-1-modern) is a copy of that tree brought up
+[`clients/windows/`](../clients/windows) is a copy of that tree brought up
 on the modern toolchain with its own clean `nmake` makefile, so it **builds and
 runs** today:
 
 ```bat
 call "<VS>\VC\Auxiliary\Build\vcvars32.bat"
-cd v2.5-beta-1-modern
+cd clients/windows
 nmake /f chat.mak CFG="chat - Win32 Debug"
 ```
 
@@ -128,14 +128,14 @@ The C++ compile uses
 installed MSVC version, and does not guarantee full support for a finalized
 C++26 standard. ArmorTLS's vendored Onyx source is AGPL-3.0-or-later; retain its
 license and follow the source-distribution terms described in
-[`armortls/README.md`](../armortls/README.md).
+[`armortls/README.md`](../armortls/README.md)
 
 Highlights of the bring-up (full list in the folder's
-[`README.md`](../v2.5-beta-1-modern/README.md)):
+[`README.md`](../clients/windows/README.md)):
 
 - A new `chat.mak` replacing the DDK `sources`/`dirs` build; `MIDL` for the COM
   proxy; the delay-load DLL thunks compiled in; `wininet.lib` linked.
-- The same class of legacy-C++ cleanups as `v1.0-pre-modern`, plus 2.5-specific
+- The same class of legacy-C++ cleanups as `clients/classic`, plus 2.5-specific
   ones (`INT8/16/32` SDK collision, `MyGetCommandMap`, socket-handle reattach, …).
 - **Two real blockers**: removing the MFC-4.0 `tagLVITEMA → _LV_ITEMA` remap from
   `stdafx.h` (it broke linking against modern MFC common controls), and adding a

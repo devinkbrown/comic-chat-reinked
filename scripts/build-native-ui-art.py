@@ -10,8 +10,8 @@ import struct
 from PIL import Image, ImageChops, ImageDraw, ImageOps
 
 ROOT = Path(__file__).resolve().parents[1]
-ARCHIVE = ROOT / 'v2.5-beta-1-modern' / 'assets' / 'original' / 'res'
-CLIENT = ROOT / 'v2.5-beta-1-modern'
+ARCHIVE = ROOT / 'clients/windows' / 'assets' / 'original' / 'res'
+CLIENT = ROOT / 'clients/windows'
 MODERN = CLIENT / 'assets' / 'remastered'
 ART = MODERN / 'ui'
 RESOURCE = CLIENT / 'res'

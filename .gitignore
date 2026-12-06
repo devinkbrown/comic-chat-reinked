@@ -444,7 +444,7 @@ FodyWeavers.xsd
 
 # Local build trees and scratch output
 /work/
-/portable-client/build-*/
-/v2.5-beta-1-modern/work/
+/clients/portable/build-*/
+/clients/windows/work/
 .zig-cache/
 zig-out/

@@ -8,15 +8,15 @@ on:
       - "scripts/**"
       - "LICENSE"
       - "docs/MODERNIZATION.md"
-      - "v2.5-beta-1-modern/assets/original/**"
-      - "v1.0-pre-modern/**"
-      - "v2.5-beta-1-modern/**"
+      - "clients/windows/assets/original/**"
+      - "clients/classic/**"
+      - "clients/windows/**"
       - "armortls/**"
-      - "portable-client/ircv3.cpp"
-      - "portable-client/ircv3.h"
-      - "portable-client/tests/tls_fixture.h"
-      - "artifacts/inc/**"
-      - "artifacts/lib/i386/zlib.lib"
+      - "clients/portable/ircv3.cpp"
+      - "clients/portable/ircv3.h"
+      - "clients/portable/tests/tls_fixture.h"
+      - "original/inc/**"
+      - "original/lib/i386/zlib.lib"
   push:
     branches: [main]
     paths:
@@ -24,15 +24,15 @@ on:
       - "scripts/**"
       - "LICENSE"
       - "docs/MODERNIZATION.md"
-      - "v2.5-beta-1-modern/assets/original/**"
-      - "v1.0-pre-modern/**"
-      - "v2.5-beta-1-modern/**"
+      - "clients/windows/assets/original/**"
+      - "clients/classic/**"
+      - "clients/windows/**"
       - "armortls/**"
-      - "portable-client/ircv3.cpp"
-      - "portable-client/ircv3.h"
-      - "portable-client/tests/tls_fixture.h"
-      - "artifacts/inc/**"
-      - "artifacts/lib/i386/zlib.lib"
+      - "clients/portable/ircv3.cpp"
+      - "clients/portable/ircv3.h"
+      - "clients/portable/tests/tls_fixture.h"
+      - "original/inc/**"
+      - "original/lib/i386/zlib.lib"
 
 permissions:
   contents: read
@@ -68,7 +68,7 @@ jobs:
       - name: Validate remastered art assets
         shell: pwsh
         run: |
-          $assetDirectory = "v2.5-beta-1-modern/assets/remastered"
+          $assetDirectory = "clients/windows/assets/remastered"
           $pngFiles = @("comic-chat-app.png", "connect-network.png", "den-background.png", "room.png")
           $icoFiles = @("comic-chat-app.ico", "connect-network.ico", "room.ico")
 
@@ -108,14 +108,14 @@ jobs:
             exit /b 1
           )
 
-          if exist "v1.0-pre-modern\Release" rmdir /s /q "v1.0-pre-modern\Release"
-          pushd "v1.0-pre-modern"
+          if exist "clients\classic\Release" rmdir /s /q "clients\classic\Release"
+          pushd "clients\classic"
           nmake /f chat.mak CFG="chat - Win32 Release"
           if errorlevel 1 exit /b 1
           popd
 
-          if exist "v2.5-beta-1-modern\Release" rmdir /s /q "v2.5-beta-1-modern\Release"
-          pushd "v2.5-beta-1-modern"
+          if exist "clients\windows\Release" rmdir /s /q "clients\windows\Release"
+          pushd "clients\windows"
           nmake /f chat.mak CFG="chat - Win32 Release"
           if errorlevel 1 exit /b 1
           popd
@@ -127,7 +127,7 @@ jobs:
           if not defined VSINSTALL exit /b 1
           call "%VSINSTALL%\VC\Auxiliary\Build\vcvars32.bat"
           if errorlevel 1 exit /b 1
-          pwsh -NoProfile -File "v2.5-beta-1-modern\tests\test-dcc.ps1"
+          pwsh -NoProfile -File "clients\windows\tests\test-dcc.ps1"
           if errorlevel 1 exit /b 1
 
       - name: Run classic IRC send queue regression
@@ -137,7 +137,7 @@ jobs:
           if not defined VSINSTALL exit /b 1
           call "%VSINSTALL%\VC\Auxiliary\Build\vcvars32.bat"
           if errorlevel 1 exit /b 1
-          pwsh -NoProfile -File "v2.5-beta-1-modern\tests\test-classic-network.ps1" -TestName irc-send-queue
+          pwsh -NoProfile -File "clients\windows\tests\test-classic-network.ps1" -TestName irc-send-queue
           if errorlevel 1 exit /b 1
 
       - name: Build static x64 zlib
@@ -161,7 +161,7 @@ jobs:
           if not defined VSINSTALL exit /b 1
           call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat"
           if errorlevel 1 exit /b 1
-          pwsh -NoProfile -File "v2.5-beta-1-modern\tests\test-classic-network.ps1" -TestName irc-armor -ZlibLibrary "%RUNNER_TEMP%\zlib-x64\Release\libzs.lib"
+          pwsh -NoProfile -File "clients\windows\tests\test-classic-network.ps1" -TestName irc-armor -ZlibLibrary "%RUNNER_TEMP%\zlib-x64\Release\libzs.lib"
           if errorlevel 1 exit /b 1
 
       - name: Verify the native x64 MFC ArmorTLS transport
@@ -171,7 +171,7 @@ jobs:
           if not defined VSINSTALL exit /b 1
           call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat"
           if errorlevel 1 exit /b 1
-          pwsh -NoProfile -File "v2.5-beta-1-modern\tests\test-classic-armor.ps1"
+          pwsh -NoProfile -File "clients\windows\tests\test-classic-armor.ps1"
           if errorlevel 1 exit /b 1
 
       - name: Create archival ZIP files

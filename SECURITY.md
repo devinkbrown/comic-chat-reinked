@@ -10,5 +10,5 @@ IRC session, `/sysinfo`), the version (Help > About shows it) or commit, and
 steps to reproduce.
 
 Supported: the latest Comic Chat: Reinked release and `main`. The classic 1.0
-client (`v1.0-pre-modern/`) and Microsoft's companion material in `artifacts/`
+client (`clients/classic/`) and Microsoft's companion material in `original/`
 are kept for interest and receive fixes only on a best-effort basis.

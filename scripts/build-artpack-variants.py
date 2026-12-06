@@ -12,8 +12,8 @@ from PIL import Image, ImageChops
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 ART = runpy.run_path(str(HERE / "remaster-comic-art.py"))
-ARCHIVE = ROOT / "v2.5-beta-1-modern" / "assets" / "original"
-PAINTINGS = ROOT / "v2.5-beta-1-modern/assets/remastered/characters"
+ARCHIVE = ROOT / "clients/windows" / "assets" / "original"
+PAINTINGS = ROOT / "clients/windows/assets/remastered/characters"
 
 
 def ink_bounds(image):

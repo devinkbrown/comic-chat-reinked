@@ -7,9 +7,9 @@ on:
       - '.github/workflows/portable-client.yml'
       - '.github/scripts/test-secret-service.sh'
       - '.github/scripts/native-fixture-server.py'
-      - 'portable-client/**'
+      - 'clients/portable/**'
       - 'armortls/**'
-      - 'v2.5-beta-1-modern/**'
+      - 'clients/windows/**'
       - 'scripts/extract-comic-art.py'
       - 'scripts/inventory-comic-art.py'
   push:
@@ -18,9 +18,9 @@ on:
       - '.github/workflows/portable-client.yml'
       - '.github/scripts/test-secret-service.sh'
       - '.github/scripts/native-fixture-server.py'
-      - 'portable-client/**'
+      - 'clients/portable/**'
       - 'armortls/**'
-      - 'v2.5-beta-1-modern/**'
+      - 'clients/windows/**'
       - 'scripts/extract-comic-art.py'
       - 'scripts/inventory-comic-art.py'
 
@@ -68,14 +68,14 @@ jobs:
             --ip-san 127.0.0.1 --ip-san ::1
 
       - name: Build and run portable loopback tests with CMake
-        working-directory: portable-client
+        working-directory: clients/portable
         run: |
           set -eux
-          cmake -G Ninja -S . -B ../build/portable-cmake -DCMAKE_CXX_COMPILER=g++-14
-          cmake --build ../build/portable-cmake --parallel 2
-          cmake --build ../build/portable-cmake --target comic-chat-portable qt_irc_test onyx_call_test --parallel 2
-          QT_QPA_PLATFORM=offscreen ctest --test-dir ../build/portable-cmake --output-on-failure -E '^onyx_vault$'
-          sh ../.github/scripts/test-secret-service.sh ../build/portable-cmake/onyx_vault_test
+          cmake -G Ninja -S . -B ../../build/portable-cmake -DCMAKE_CXX_COMPILER=g++-14
+          cmake --build ../../build/portable-cmake --parallel 2
+          cmake --build ../../build/portable-cmake --target comic-chat-portable qt_irc_test onyx_call_test --parallel 2
+          QT_QPA_PLATFORM=offscreen ctest --test-dir ../../build/portable-cmake --output-on-failure -E '^onyx_vault$'
+          sh ../../.github/scripts/test-secret-service.sh ../../build/portable-cmake/onyx_vault_test
 
       - name: Run the GTK 4 interface against a scripted server
         run: |
@@ -97,16 +97,16 @@ jobs:
           if-no-files-found: ignore
 
       - name: Build and test with Meson
-        working-directory: portable-client
+        working-directory: clients/portable
         run: |
           set -eux
 
           python3 -m venv "$RUNNER_TEMP/meson-venv"
           "$RUNNER_TEMP/meson-venv/bin/pip" install meson
-          CXX=g++-14 "$RUNNER_TEMP/meson-venv/bin/meson" setup ../build/portable-meson . -Dqt6_app=enabled
-          "$RUNNER_TEMP/meson-venv/bin/meson" compile -C ../build/portable-meson -j 2
-          "$RUNNER_TEMP/meson-venv/bin/meson" compile -C ../build/portable-meson -j 2 qt_irc_test onyx_call_test
-          "$RUNNER_TEMP/meson-venv/bin/meson" test -C ../build/portable-meson --print-errorlogs --no-suite keyring
+          CXX=g++-14 "$RUNNER_TEMP/meson-venv/bin/meson" setup ../../build/portable-meson . -Dqt6_app=enabled
+          "$RUNNER_TEMP/meson-venv/bin/meson" compile -C ../../build/portable-meson -j 2
+          "$RUNNER_TEMP/meson-venv/bin/meson" compile -C ../../build/portable-meson -j 2 qt_irc_test onyx_call_test
+          "$RUNNER_TEMP/meson-venv/bin/meson" test -C ../../build/portable-meson --print-errorlogs --no-suite keyring
 
   freebsd:
     name: FreeBSD 15 CMake and Meson
@@ -129,14 +129,14 @@ jobs:
             test "$(sha256 -q "/tmp/$archive")" = 'a314f1cc92d098bd39caf9e5607a0de2a8fd0d00064776cb3fd5b3bee38a67c9'
             tar -C /tmp -xf "/tmp/$archive"
             export PATH="/tmp/zig-x86_64-freebsd-0.17.0:$PATH"
-            cmake -G Ninja -S portable-client -B build/portable-freebsd -DCMAKE_CXX_COMPILER=clang++
+            cmake -G Ninja -S clients/portable -B build/portable-freebsd -DCMAKE_CXX_COMPILER=clang++
             cmake --build build/portable-freebsd --parallel 2
             cmake --build build/portable-freebsd --target comic-chat-portable qt_irc_test onyx_call_test --parallel 2
             ctest --test-dir build/portable-freebsd --output-on-failure -E '^onyx_vault$'
             dbus-uuidgen --ensure
             sh .github/scripts/test-secret-service.sh build/portable-freebsd/onyx_vault_test
 
-            meson setup build/portable-meson portable-client -Dqt6_app=enabled
+            meson setup build/portable-meson clients/portable -Dqt6_app=enabled
             meson compile -C build/portable-meson -j 2
             meson compile -C build/portable-meson -j 2 qt_irc_test onyx_call_test
             meson test -C build/portable-meson --print-errorlogs --no-suite keyring
@@ -162,16 +162,16 @@ jobs:
           echo "$PWD/zig-aarch64-macos-0.17.0" >> "$GITHUB_PATH"
 
       - name: Build and run portable tests
-        working-directory: portable-client
+        working-directory: clients/portable
         run: |
           set -eux
-          cmake -G Ninja -S . -B ../build/portable-macos -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"
-          cmake --build ../build/portable-macos --parallel 3
-          cmake --build ../build/portable-macos --target comic-chat-portable qt_irc_test onyx_call_test --parallel 3
-          QT_QPA_PLATFORM=offscreen ctest --test-dir ../build/portable-macos --output-on-failure --timeout 300 -E '^onyx_vault$'
+          cmake -G Ninja -S . -B ../../build/portable-macos -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"
+          cmake --build ../../build/portable-macos --parallel 3
+          cmake --build ../../build/portable-macos --target comic-chat-portable qt_irc_test onyx_call_test --parallel 3
+          QT_QPA_PLATFORM=offscreen ctest --test-dir ../../build/portable-macos --output-on-failure --timeout 300 -E '^onyx_vault$'
           for app in "Comic Chat" "Comic Chat Qt"; do
-            test -f "../build/portable-macos/$app.app/Contents/Resources/comic-chat-art.rcc"
-            test -f "../build/portable-macos/$app.app/Contents/Resources/comic-chat.icns"
+            test -f "../../build/portable-macos/$app.app/Contents/Resources/comic-chat-art.rcc"
+            test -f "../../build/portable-macos/$app.app/Contents/Resources/comic-chat.icns"
           done
 
       - name: Test the Keychain vault in a disposable keychain

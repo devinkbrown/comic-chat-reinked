@@ -17,7 +17,7 @@ import tempfile
 from PIL import Image
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-ART = ROOT / "v2.5-beta-1-modern" / "assets" / "remastered" / "ui" / "illustrations"
+ART = ROOT / "clients/windows" / "assets" / "remastered" / "ui" / "illustrations"
 BROWSERS = [
     shutil.which("chrome"), shutil.which("msedge"), shutil.which("chromium"),
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
