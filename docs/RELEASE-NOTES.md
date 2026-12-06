@@ -87,6 +87,13 @@ properties.
     shows an accent underline while you type in it; drop-down lists look like
     Windows 11's, with a chevron. Buttons, check boxes and radio buttons have
     smooth, anti-aliased corners.
+  - The comic, member list and compose panes have rounded frames, and the
+    compose box shows an accent underline while you type in it.
+  - The title bar's menus and title are drawn in full-strength text whenever
+    the window (or one of its own windows) is in front; they no longer look
+    faded while you use the program.
+  - Dialogs no longer have the old **?** button, which opened help files
+    current Windows cannot show.
   - Tooltips with Windows 11's rounded corners.
   - When a whisper, or a message that names you, arrives while you are in
     another window, the taskbar button lights up and gets a dot in your

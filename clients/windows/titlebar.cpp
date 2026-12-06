@@ -484,7 +484,7 @@ void CTitleBar::Render(CDC& dc, const CRect& client, COLORREF back)
 	{
 		CString caption;
 		GetParent()->GetWindowText(caption);
-		dc.SetTextColor(quiet);
+		dc.SetTextColor(m_bActive ? text : quiet);
 		dc.DrawText(caption, &title, DT_SINGLELINE | DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
 	}
 

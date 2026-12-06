@@ -355,6 +355,8 @@ LRESULT CMainFrame::WindowProc( UINT message, WPARAM wParam, LPARAM lParam )
 
     if (message == WM_ACTIVATEAPP && wParam)
         ui::ClearAttention(m_hWnd);
+    if (message == WM_ACTIVATEAPP && ::IsWindow(m_titleBar.GetSafeHwnd()))
+        m_titleBar.SetActive(wParam != FALSE);
     if (message == WM_DPICHANGED && LOWORD(wParam) && lParam) {
         const int oldDpi = g_screenDpi;
         g_screenDpi = LOWORD(wParam);
@@ -568,8 +570,14 @@ LRESULT CMainFrame::CustomFrameMessage(UINT message, WPARAM wParam, LPARAM lPara
 		break;
 	case WM_NCACTIVATE:
 	{
-		// Repaint the bar, not a caption that is no longer there.
-		m_titleBar.SetActive(wParam != FALSE);
+		// Repaint the bar, not a caption that is no longer there. The bar
+		// looks active whenever this window, or a window it owns, is the
+		// one in front (as MFC keeps the frame active for its own pop-ups).
+		{
+			HWND front = ::GetForegroundWindow();
+			const bool ours = front && (front == m_hWnd || ::GetAncestor(front, GA_ROOTOWNER) == m_hWnd);
+			m_titleBar.SetActive(wParam != FALSE || (m_nFlags & WF_STAYACTIVE) != 0 || ours);
+		}
 		AfxGetThreadState()->m_lastSentMsg.lParam = -1;
 		const LRESULT result = CMDIFrameWnd::WindowProc(message, wParam, -1);
 		handled = true;

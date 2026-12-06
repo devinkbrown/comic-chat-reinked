@@ -1791,6 +1791,12 @@ void ThemeDialog(HWND dialog)
 {
     if (HostsShellView(dialog))
         return;     // the Explorer file dialogs look after themselves
+    // Windows 11 dialogs have no ? button; this one opened WinHelp, which
+    // current Windows cannot show.
+    if (GetWindowLong(dialog, GWL_EXSTYLE) & WS_EX_CONTEXTHELP) {
+        SetWindowLong(dialog, GWL_EXSTYLE, GetWindowLong(dialog, GWL_EXSTYLE) & ~WS_EX_CONTEXTHELP);
+        SetWindowPos(dialog, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
     SetWindowSubclass(dialog, DialogProc, kSubclassId, 0);
     // Property pages would otherwise paint the light tab-page texture.
     EnableThemeDialogTexture(dialog, ETDT_DISABLE);
@@ -2423,6 +2429,23 @@ void RequestAttention(HWND top, const char* why)
         MultiByteToWideChar(CP_ACP, 0, why ? why : "", -1, text, 128);
         if (SUCCEEDED(taskbar->SetOverlayIcon(top, BadgeIcon(), text))) s_attention = true;
     }
+}
+
+void PaneFrame(HDC dc, const RECT& rect, int border, COLORREF around, COLORREF fill, bool field, bool focused)
+{
+    if (rect.right - rect.left <= 2 * border || rect.bottom - rect.top <= 2 * border) return;
+    const int saved = SaveDC(dc);
+    // Only the border: the pane draws its inside.
+    ExcludeClipRect(dc, rect.left + border, rect.top + border, rect.right - border, rect.bottom - border);
+    HBRUSH back = CreateSolidBrush(around);
+    FillRect(dc, &rect, back);
+    DeleteObject(back);
+    const int radius = min(Scale(WindowFromDC(dc), 4), border * 2 + 1);
+    const COLORREF ink = WindowText();
+    Box(dc, rect, radius, fill, Mix(fill, ink, DarkMode() ? 16 : 12));
+    if (field)
+        Underline(dc, rect, float(radius), focused ? Highlight() : Mix(fill, ink, DarkMode() ? 48 : 52), focused ? min(2, border) : 1);
+    RestoreDC(dc, saved);
 }
 
 void ClearAttention(HWND top)

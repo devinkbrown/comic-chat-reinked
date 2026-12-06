@@ -70,7 +70,6 @@ LRESULT CCSDialog::OnHelpContextMenu(WPARAM wParam, LPARAM)
 BOOL CCSDialog::OnInitDialog() 
 {
 	CDialog::OnInitDialog();
-	ModifyStyleEx(0, WS_EX_CONTEXTHELP);		
 	return TRUE;  // return TRUE unless you set the focus to a control
 	              // EXCEPTION: OCX Property Pages should return FALSE
 }

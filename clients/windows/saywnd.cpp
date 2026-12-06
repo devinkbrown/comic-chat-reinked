@@ -304,14 +304,29 @@ void CSayCtrl::OnChar(UINT nChar, UINT nRepCnt, UINT nFlags)
 }
 
 
+// The pane frame around the compose box shows whether you are typing in it.
+static void RedrawComposeFrame(CWnd* ctrl)
+{
+	CWnd* say = ctrl->GetParent();
+	CWnd* split = say ? say->GetParent() : NULL;
+	if (!split)
+		return;
+	CRect rect;
+	say->GetWindowRect(&rect);
+	split->ScreenToClient(&rect);
+	rect.InflateRect(3, 3);
+	split->RedrawWindow(rect, NULL, RDW_INVALIDATE | RDW_NOCHILDREN | RDW_UPDATENOW);
+}
+
 extern HWND hgPrevFocus;
-void CSayCtrl::OnKillFocus(CWnd* pNewWnd) 
+void CSayCtrl::OnKillFocus(CWnd* pNewWnd)
 {
 	ValidateIMEEntry();
 
 	CRichEditCtrl::OnKillFocus(pNewWnd);
-	
+
 	hgPrevFocus = m_hWnd;
+	RedrawComposeFrame(this);
 	
 }
 
@@ -321,6 +336,7 @@ void CSayCtrl::OnSetFocus(CWnd* pOldWnd)
 	ValidateIMEEntry();
 
 	CRichEditCtrl::OnSetFocus(pOldWnd);
+	RedrawComposeFrame(this);
 }
 
 

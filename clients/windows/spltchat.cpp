@@ -12,7 +12,7 @@
 // Flat splitters in the style of the rest of the window: each pane gets a
 // one-pixel line and the bars between panes are the window face. High
 // contrast keeps the system drawing.
-static bool DrawFlatSplitter(CWnd* wnd, CDC* dc, bool border, const CRect& rect)
+static bool DrawFlatSplitter(CWnd* wnd, CDC* dc, bool border, const CRect& rect, bool field = false)
 {
 	if (ui::HighContrast())
 		return false;
@@ -23,11 +23,14 @@ static bool DrawFlatSplitter(CWnd* wnd, CDC* dc, bool border, const CRect& rect)
 	}
 	if (border)
 	{
-		const COLORREF line = ui::Mix(ui::Face(), ui::FaceText(), 18);
-		CRect edge(rect);
-		dc->Draw3dRect(edge, line, line);
-		edge.DeflateRect(1, 1);
-		dc->Draw3dRect(edge, ui::Window(), ui::Window());
+		// Windows 11 panes: rounded, and the compose box a text field.
+		bool focused = false;
+		if (field)
+		{
+			HWND focus = ::GetFocus();
+			focused = focus && ::IsChild(wnd->m_hWnd, focus);
+		}
+		ui::PaneFrame(dc->m_hDC, rect, 2, ui::Face(), ui::Window(), field, focused);
 		return true;
 	}
 	dc->FillSolidRect(rect, ui::Face());
@@ -48,7 +51,17 @@ void CSplitChatV::OnDrawSplitter(CDC* pDC, ESplitType nType, const CRect& rect)
 
 void CSplitSay::OnDrawSplitter(CDC* pDC, ESplitType nType, const CRect& rect)
 {
-	if (!DrawFlatSplitter(this, pDC, nType == splitBorder, rect))
+	// The lower pane is where you type.
+	bool field = false;
+	if (nType == splitBorder && GetRowCount() > 1)
+		if (CWnd* say = GetPane(1, 0))
+		{
+			CRect pane;
+			say->GetWindowRect(&pane);
+			ScreenToClient(&pane);
+			field = rect.PtInRect(pane.CenterPoint()) != FALSE;
+		}
+	if (!DrawFlatSplitter(this, pDC, nType == splitBorder, rect, field))
 		CSplitterWnd::OnDrawSplitter(pDC, nType, rect);
 }
 

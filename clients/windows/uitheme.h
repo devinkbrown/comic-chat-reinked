@@ -160,6 +160,11 @@ const char* UiFaceName();
 void RequestAttention(HWND top, const char* why);
 // You are back: the badge goes.
 void ClearAttention(HWND top);
+// The frame Windows 11 gives a pane or text field, drawn in the border of
+// `rect` (the pane is inside it, `border` pixels in): rounded, with
+// `around` in the corners. A text field also gets a darker bottom edge, in
+// the accent colour while you type in it.
+void PaneFrame(HDC dc, const RECT& rect, int border, COLORREF around, COLORREF fill, bool field, bool focused);
 // Text already in a rich edit control, coloured for the other palette,
 // recoloured for this one (links and formatting are kept).
 void RecolorRichText(HWND edit, bool madeForDark);
