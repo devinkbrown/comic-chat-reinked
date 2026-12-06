@@ -12,7 +12,9 @@
 #include "../irc_session.h"
 #include "../script_host.h"
 
+#include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -157,6 +159,10 @@ static void ApplyTheme(NSString* theme) {
 - (void)setPanelSize:(int)size;
 - (void)quitServer;
 - (void)selfTest;
+- (comic_flood::Guard*)floodGuard;
+- (void)saveFlood;
+- (comic_script::Manager*)scriptManager;
+@property(nonatomic, strong) id sheetController;  // the open Flood Protection or Scripts sheet
 @end
 
 @implementation CCWheelView
@@ -346,6 +352,449 @@ static NSTextField* SectionLabel(NSString* text) {
     if (preset) [self use:*preset];
     else if (!_servers.empty()) [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
     [parent beginSheet:_panel completionHandler:^(NSModalResponse) {}];
+}
+@end
+
+
+// ---------------------------------------------------------------- flood and scripts panels
+static NSPanel* SheetPanel(NSString* title, NSView* content) {
+    NSPanel* panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, content.fittingSize.width, content.fittingSize.height)
+                                                styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:YES];
+    panel.title = title;
+    panel.contentView = content;
+    return panel;
+}
+
+static NSStackView* PaddedStack(NSArray<NSView*>* views) {
+    NSStackView* stack = [NSStackView stackViewWithViews:views];
+    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.alignment = NSLayoutAttributeLeading;
+    stack.spacing = 8;
+    stack.edgeInsets = NSEdgeInsetsMake(16, 18, 16, 18);
+    return stack;
+}
+
+static NSTextField* NumberField(int value) {
+    NSTextField* field = [NSTextField textFieldWithString:[NSString stringWithFormat:@"%d", value]];
+    field.alignment = NSTextAlignmentRight;
+    [field.widthAnchor constraintEqualToConstant:64].active = YES;
+    return field;
+}
+
+static NSButton* PlainButton(NSString* title, id target, SEL action) {
+    NSButton* button = [NSButton buttonWithTitle:title target:target action:action];
+    return button;
+}
+
+struct FloodLimit {
+    NSString* label;
+    int comic_flood::Settings::*count;
+    int comic_flood::Settings::*seconds;
+    int most;
+};
+
+static const FloodLimit* FloodLimits(size_t& count) {
+    static const FloodLimit limits[] = {
+        {@"Lines from one person", &comic_flood::Settings::lines, &comic_flood::Settings::lineSeconds, 100},
+        {@"Bytes of text from one person", &comic_flood::Settings::bytes, &comic_flood::Settings::byteSeconds, 100000},
+        {@"The same line again", &comic_flood::Settings::repeats, &comic_flood::Settings::repeatSeconds, 100},
+        {@"The same line from several people", &comic_flood::Settings::spam, &comic_flood::Settings::spamSeconds, 100},
+        {@"CTCP requests from one person", &comic_flood::Settings::ctcps, &comic_flood::Settings::ctcpSeconds, 100},
+        {@"Nick changes", &comic_flood::Settings::nicks, &comic_flood::Settings::nickSeconds, 100},
+        {@"Joins and leaves", &comic_flood::Settings::cycles, &comic_flood::Settings::cycleSeconds, 100},
+        {@"Lines from everyone in the room", &comic_flood::Settings::roomLines, &comic_flood::Settings::roomSeconds, 1000},
+    };
+    count = sizeof(limits) / sizeof(limits[0]);
+    return limits;
+}
+
+@interface CCFloodPanel : NSObject <NSTableViewDataSource, NSTableViewDelegate>
+@property(nonatomic, strong) NSPanel* panel;
+@property(nonatomic, weak) CCChatWindow* owner;
+- (instancetype)initWithOwner:(CCChatWindow*)owner;
+@end
+
+@implementation CCFloodPanel {
+    NSButton *_enabled, *_pace, *_remove, *_clear;
+    NSMutableArray<NSTextField*>* _fields;
+    NSGridView* _grid;
+    NSTableView* _table;
+    std::vector<std::string> _masks;
+    std::vector<std::string> _lines;
+    NSTimer* _timer;
+}
+- (instancetype)initWithOwner:(CCChatWindow*)owner {
+    if (!(self = [super init])) return nil;
+    _owner = owner;
+    _fields = [NSMutableArray array];
+    _enabled = [NSButton checkboxWithTitle:@"Ignore people who flood" target:self action:@selector(enabledChanged:)];
+    _pace = [NSButton checkboxWithTitle:@"Pace what I send, so the server never drops me for flooding" target:nil action:nil];
+    NSMutableArray<NSArray<NSView*>*>* rows = [NSMutableArray array];
+    size_t count = 0;
+    const FloodLimit* limits = FloodLimits(count);
+    for (size_t i = 0; i < count; ++i) {
+        NSTextField* times = NumberField(0);
+        NSTextField* seconds = NumberField(0);
+        [_fields addObject:times];
+        [_fields addObject:seconds];
+        [rows addObject:@[[NSTextField labelWithString:limits[i].label], times, [NSTextField labelWithString:@"in"], seconds,
+                          [NSTextField labelWithString:@"s"]]];
+    }
+    NSTextField* newcomer = NumberField(0);
+    NSTextField* minutes = NumberField(0);
+    [_fields addObject:newcomer];
+    [_fields addObject:minutes];
+    [rows addObject:@[[NSTextField labelWithString:@"Hold back newcomers while the room floods for"], NSGridCell.emptyContentView,
+                      NSGridCell.emptyContentView, newcomer, [NSTextField labelWithString:@"s"]]];
+    [rows addObject:@[[NSTextField labelWithString:@"Ignore a flooder for"], NSGridCell.emptyContentView,
+                      NSGridCell.emptyContentView, minutes, [NSTextField labelWithString:@"min"]]];
+    _grid = [NSGridView gridViewWithViews:rows];
+    _grid.rowSpacing = 6;
+    _grid.columnSpacing = 8;
+    for (NSInteger r = count; r < NSInteger(count) + 2; ++r) [_grid mergeCellsInHorizontalRange:NSMakeRange(0, 3) verticalRange:NSMakeRange(r, 1)];
+
+    _table = [[NSTableView alloc] init];
+    NSTableColumn* column = [[NSTableColumn alloc] initWithIdentifier:@"ignore"];
+    column.title = @"Ignored now";
+    column.width = 360;
+    [_table addTableColumn:column];
+    _table.allowsMultipleSelection = YES;
+    _table.dataSource = self;
+    _table.delegate = self;
+    NSScrollView* scroll = [[NSScrollView alloc] init];
+    scroll.documentView = _table;
+    scroll.hasVerticalScroller = YES;
+    scroll.borderType = NSBezelBorder;
+    [scroll.heightAnchor constraintEqualToConstant:120].active = YES;
+    [scroll.widthAnchor constraintEqualToConstant:380].active = YES;
+    _remove = PlainButton(@"Remove", self, @selector(removeIgnores:));
+    _clear = PlainButton(@"Remove All", self, @selector(clearIgnores:));
+    NSStackView* ignoreButtons = [NSStackView stackViewWithViews:@[_remove, _clear]];
+    ignoreButtons.orientation = NSUserInterfaceLayoutOrientationVertical;
+    ignoreButtons.alignment = NSLayoutAttributeLeading;
+    NSStackView* ignores = [NSStackView stackViewWithViews:@[scroll, ignoreButtons]];
+    ignores.alignment = NSLayoutAttributeTop;
+
+    NSButton* defaults = PlainButton(@"Restore Defaults", self, @selector(restoreDefaults:));
+    NSButton* cancel = PlainButton(@"Cancel", self, @selector(cancel:));
+    cancel.keyEquivalent = @"\033";
+    NSButton* ok = PlainButton(@"OK", self, @selector(ok:));
+    ok.keyEquivalent = @"\r";
+    NSView* spring = [[NSView alloc] init];
+    [spring setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSStackView* buttons = [NSStackView stackViewWithViews:@[defaults, spring, cancel, ok]];
+    NSTextField* floodHeading = SectionLabel(@"A FLOOD IS");
+    NSTextField* ignoreHeading = SectionLabel(@"IGNORED NOW");
+    NSStackView* content = PaddedStack(@[_enabled, floodHeading, _grid, _pace, ignoreHeading, ignores, buttons]);
+    [buttons.widthAnchor constraintEqualToAnchor:ignores.widthAnchor].active = YES;
+    _panel = SheetPanel(@"Flood Protection", content);
+    [self fill:[owner floodGuard]->settings()];
+    [self refresh];
+    __weak CCFloodPanel* weakSelf = self;
+    _timer = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer*) { [weakSelf refresh]; }];
+    return self;
+}
+- (void)fill:(const comic_flood::Settings&)s {
+    _enabled.state = s.enabled ? NSControlStateValueOn : NSControlStateValueOff;
+    _pace.state = s.pace ? NSControlStateValueOn : NSControlStateValueOff;
+    size_t count = 0, at = 0;
+    const FloodLimit* limits = FloodLimits(count);
+    for (size_t i = 0; i < count; ++i) {
+        _fields[at++].integerValue = s.*limits[i].count;
+        _fields[at++].integerValue = s.*limits[i].seconds;
+    }
+    _fields[at++].integerValue = s.newcomerSeconds;
+    _fields[at++].integerValue = s.ignoreMinutes;
+    [self enabledChanged:nil];
+}
+- (void)enabledChanged:(id)sender {
+    const BOOL on = _enabled.state == NSControlStateValueOn;
+    for (NSTextField* field in _fields) field.enabled = on;
+}
+- (void)refresh {
+    CCChatWindow* owner = _owner;
+    if (!owner) return;
+    __block std::vector<std::string> chosen;
+    [_table.selectedRowIndexes enumerateIndexesUsingBlock:^(NSUInteger row, BOOL*) {
+        if (row < self->_masks.size()) chosen.push_back(self->_masks[row]);
+    }];
+    _masks.clear();
+    _lines.clear();
+    const auto now = comic_flood::Clock::now();
+    for (const auto& ignore : [owner floodGuard]->ignores(now)) {
+        std::string when = "until removed";
+        if (ignore.until) {
+            const long long left = std::chrono::duration_cast<std::chrono::seconds>(*ignore.until - now).count();
+            when = left >= 60 ? std::to_string((left + 59) / 60) + " min left" : std::to_string(std::max(left, 0LL)) + " s left";
+        }
+        _masks.push_back(ignore.mask);
+        _lines.push_back(ignore.mask + " — " + ignore.reason + " (" + when + ")");
+    }
+    if (_masks.empty()) _lines.push_back("Nobody is ignored.");
+    [_table reloadData];
+    NSMutableIndexSet* keep = [NSMutableIndexSet indexSet];
+    for (size_t i = 0; i < _masks.size(); ++i)
+        if (std::find(chosen.begin(), chosen.end(), _masks[i]) != chosen.end()) [keep addIndex:i];
+    [_table selectRowIndexes:keep byExtendingSelection:NO];
+    _clear.enabled = !_masks.empty();
+    _remove.enabled = keep.count > 0;
+}
+- (NSInteger)numberOfRowsInTableView:(NSTableView*)table { return NSInteger(_lines.size()); }
+- (id)tableView:(NSTableView*)table objectValueForTableColumn:(NSTableColumn*)column row:(NSInteger)row {
+    return row >= 0 && size_t(row) < _lines.size() ? NS(_lines[size_t(row)]) : @"";
+}
+- (BOOL)tableView:(NSTableView*)table shouldSelectRow:(NSInteger)row { return !_masks.empty(); }
+- (BOOL)tableView:(NSTableView*)table shouldEditTableColumn:(NSTableColumn*)column row:(NSInteger)row { return NO; }
+- (void)tableViewSelectionDidChange:(NSNotification*)note { _remove.enabled = _table.selectedRowIndexes.count > 0 && !_masks.empty(); }
+- (void)removeIgnores:(id)sender {
+    CCChatWindow* owner = _owner;
+    if (!owner) return;
+    [_table.selectedRowIndexes enumerateIndexesUsingBlock:^(NSUInteger row, BOOL*) {
+        if (row < self->_masks.size()) [owner floodGuard]->unignore(self->_masks[row]);
+    }];
+    [self refresh];
+}
+- (void)clearIgnores:(id)sender {
+    if (CCChatWindow* owner = _owner) [owner floodGuard]->clearIgnores();
+    [self refresh];
+}
+- (void)restoreDefaults:(id)sender { [self fill:comic_flood::Settings{}]; }
+- (void)close {
+    [_timer invalidate];
+    _timer = nil;
+    [_panel.sheetParent endSheet:_panel];
+}
+- (void)cancel:(id)sender { [self close]; }
+- (void)ok:(id)sender {
+    CCChatWindow* owner = _owner;
+    if (owner) {
+        comic_flood::Settings s = [owner floodGuard]->settings();
+        s.enabled = _enabled.state == NSControlStateValueOn;
+        s.pace = _pace.state == NSControlStateValueOn;
+        size_t count = 0, at = 0;
+        const FloodLimit* limits = FloodLimits(count);
+        auto value = [&](int least, int most) { return std::clamp(int(_fields[at++].integerValue), least, most); };
+        for (size_t i = 0; i < count; ++i) {
+            s.*limits[i].count = value(1, limits[i].most);
+            s.*limits[i].seconds = value(1, 3600);
+        }
+        s.newcomerSeconds = value(0, 3600);
+        s.ignoreMinutes = value(1, 1440);
+        [owner floodGuard]->settings() = comic_flood::load(comic_flood::save(s));
+        [owner saveFlood];
+    }
+    [self close];
+}
+@end
+
+@interface CCScriptsPanel : NSObject <NSTableViewDataSource, NSTableViewDelegate>
+@property(nonatomic, strong) NSPanel* panel;
+@property(nonatomic, weak) CCChatWindow* owner;
+- (instancetype)initWithOwner:(CCChatWindow*)owner;
+@end
+
+@implementation CCScriptsPanel {
+    NSTableView* _table;
+    NSTextView* _log;
+    NSButton *_edit, *_reload, *_remove;
+    std::vector<comic_script::ScriptInfo> _scripts;
+    NSTimer* _timer;
+}
+- (comic_script::Manager*)manager {
+    CCChatWindow* owner = _owner;
+    return owner ? [owner scriptManager] : nullptr;
+}
+- (instancetype)initWithOwner:(CCChatWindow*)owner {
+    if (!(self = [super init])) return nil;
+    _owner = owner;
+    _table = [[NSTableView alloc] init];
+    for (NSArray* c in @[@[@"on", @"", @28], @[@"name", @"Script", @220], @[@"language", @"Language", @90], @[@"status", @"Status", @170]]) {
+        NSTableColumn* column = [[NSTableColumn alloc] initWithIdentifier:c[0]];
+        column.title = c[1];
+        column.width = [c[2] doubleValue];
+        if ([c[0] isEqual:@"on"]) {
+            NSButtonCell* check = [[NSButtonCell alloc] init];
+            check.buttonType = NSButtonTypeSwitch;
+            check.title = @"";
+            column.dataCell = check;
+        }
+        [_table addTableColumn:column];
+    }
+    _table.dataSource = self;
+    _table.delegate = self;
+    _table.doubleAction = @selector(editScript:);
+    _table.target = self;
+    NSScrollView* scroll = [[NSScrollView alloc] init];
+    scroll.documentView = _table;
+    scroll.hasVerticalScroller = YES;
+    scroll.borderType = NSBezelBorder;
+    [scroll.widthAnchor constraintEqualToConstant:520].active = YES;
+    [scroll.heightAnchor constraintEqualToConstant:200].active = YES;
+    NSButton* create = PlainButton(@"New…", self, @selector(newScript:));
+    _edit = PlainButton(@"Edit", self, @selector(editScript:));
+    _reload = PlainButton(@"Reload", self, @selector(reloadScript:));
+    NSButton* reloadAll = PlainButton(@"Reload All", self, @selector(reloadAll:));
+    _remove = PlainButton(@"Remove…", self, @selector(removeScript:));
+    NSButton* folder = PlainButton(@"Open Folder", self, @selector(openFolder:));
+    NSStackView* side = [NSStackView stackViewWithViews:@[create, _edit, _reload, reloadAll, _remove, folder]];
+    side.orientation = NSUserInterfaceLayoutOrientationVertical;
+    side.alignment = NSLayoutAttributeLeading;
+    [side setCustomSpacing:24 afterView:_remove];
+    NSStackView* top = [NSStackView stackViewWithViews:@[scroll, side]];
+    top.alignment = NSLayoutAttributeTop;
+    comic_script::Manager* scripts = [owner scriptManager];
+    NSTextField* where = [NSTextField wrappingLabelWithString:[@"Scripts folder: " stringByAppendingString:NS(scripts ? scripts->folder() : std::string())]];
+    where.selectable = YES;
+    [where.widthAnchor constraintEqualToConstant:620].active = YES;
+    NSScrollView* logScroll = [NSTextView scrollableTextView];
+    _log = logScroll.documentView;
+    _log.editable = NO;
+    _log.font = [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
+    [logScroll.heightAnchor constraintEqualToConstant:130].active = YES;
+    [logScroll.widthAnchor constraintEqualToConstant:620].active = YES;
+    NSButton* close = PlainButton(@"Close", self, @selector(closePanel:));
+    close.keyEquivalent = @"\033";
+    NSStackView* closeRow = [NSStackView stackViewWithViews:@[[[NSView alloc] init], close]];
+    [closeRow.widthAnchor constraintEqualToConstant:620].active = YES;
+    NSStackView* content = PaddedStack(@[top, where, SectionLabel(@"WHAT SCRIPTS PRINTED AND REPORTED"), logScroll, closeRow]);
+    _panel = SheetPanel(@"Scripts", content);
+    [self refresh];
+    __weak CCScriptsPanel* weakSelf = self;
+    _timer = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer*) { [weakSelf refresh]; }];
+    return self;
+}
+- (std::string)selected {
+    const NSInteger row = _table.selectedRow;
+    return row >= 0 && size_t(row) < _scripts.size() ? _scripts[size_t(row)].name : std::string();
+}
+- (void)refresh {
+    comic_script::Manager* scripts = [self manager];
+    if (!scripts) return;
+    const std::string chosen = [self selected];
+    _scripts = scripts->scripts();
+    [_table reloadData];
+    for (size_t i = 0; i < _scripts.size(); ++i)
+        if (_scripts[i].name == chosen) [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:i] byExtendingSelection:NO];
+    std::string text;
+    for (const auto& line : scripts->log()) text += line + "\n";
+    NSString* shown = NS(text);
+    if (![_log.string isEqualToString:shown]) {
+        _log.string = shown;
+        [_log scrollToEndOfDocument:nil];
+    }
+    [self tableViewSelectionDidChange:nil];
+}
+- (NSInteger)numberOfRowsInTableView:(NSTableView*)table { return NSInteger(_scripts.size()); }
+- (id)tableView:(NSTableView*)table objectValueForTableColumn:(NSTableColumn*)column row:(NSInteger)row {
+    if (row < 0 || size_t(row) >= _scripts.size()) return nil;
+    const auto& info = _scripts[size_t(row)];
+    if ([column.identifier isEqual:@"on"]) return @(info.enabled ? NSControlStateValueOn : NSControlStateValueOff);
+    if ([column.identifier isEqual:@"name"]) return NS(info.name);
+    if ([column.identifier isEqual:@"language"]) return NS(info.language);
+    return NS(info.status);
+}
+- (BOOL)tableView:(NSTableView*)table shouldEditTableColumn:(NSTableColumn*)column row:(NSInteger)row {
+    return [column.identifier isEqual:@"on"];
+}
+- (void)tableView:(NSTableView*)table setObjectValue:(id)value forTableColumn:(NSTableColumn*)column row:(NSInteger)row {
+    comic_script::Manager* scripts = [self manager];
+    if (!scripts || row < 0 || size_t(row) >= _scripts.size() || ![column.identifier isEqual:@"on"]) return;
+    scripts->setEnabled(_scripts[size_t(row)].name, [value integerValue] == NSControlStateValueOn);
+    [self refresh];
+}
+- (void)tableViewSelectionDidChange:(NSNotification*)note {
+    const BOOL any = !self.selected.empty();
+    _edit.enabled = _reload.enabled = _remove.enabled = any;
+}
+- (void)openForEditing:(const std::string&)path {
+    NSURL* url = [NSURL fileURLWithPath:NS(path)];
+    NSURL* editor = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:@"com.apple.TextEdit"];
+    if (editor) {
+        [NSWorkspace.sharedWorkspace openURLs:@[url] withApplicationAtURL:editor
+                                configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
+    } else {
+        [NSWorkspace.sharedWorkspace openURL:url];
+    }
+}
+- (void)editScript:(id)sender {
+    comic_script::Manager* scripts = [self manager];
+    const std::string name = self.selected;
+    if (scripts && !name.empty()) [self openForEditing:scripts->path(name)];
+}
+- (void)reloadScript:(id)sender {
+    comic_script::Manager* scripts = [self manager];
+    const std::string name = self.selected;
+    if (scripts && !name.empty()) scripts->reload(name);
+    [self refresh];
+}
+- (void)reloadAll:(id)sender {
+    if (comic_script::Manager* scripts = [self manager]) scripts->reload();
+    [self refresh];
+}
+- (void)removeScript:(id)sender {
+    const std::string name = self.selected;
+    if (name.empty()) return;
+    NSAlert* alert = [[NSAlert alloc] init];
+    alert.messageText = [NSString stringWithFormat:@"Delete %@?", NS(name)];
+    alert.informativeText = @"This cannot be undone.";
+    [alert addButtonWithTitle:@"Delete"];
+    [alert addButtonWithTitle:@"Cancel"];
+    if (@available(macOS 11.0, *)) alert.buttons[0].hasDestructiveAction = YES;
+    __weak CCScriptsPanel* weakSelf = self;
+    [alert beginSheetModalForWindow:_panel completionHandler:^(NSModalResponse response) {
+        CCScriptsPanel* panel = weakSelf;
+        if (!panel || response != NSAlertFirstButtonReturn) return;
+        if (comic_script::Manager* scripts = [panel manager]) scripts->remove(name);
+        [panel refresh];
+    }];
+}
+- (void)openFolder:(id)sender {
+    comic_script::Manager* scripts = [self manager];
+    if (!scripts) return;
+    NSString* folder = NS(scripts->folder());
+    [NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
+    [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:folder isDirectory:YES]];
+}
+- (void)newScript:(id)sender {
+    NSAlert* alert = [[NSAlert alloc] init];
+    alert.messageText = @"New Script";
+    alert.informativeText = @"mIRC scripts run inside Comic Chat. Python, JavaScript, Java and Rust scripts run with the "
+                            @"language installed on this Mac.";
+    NSTextField* name = [NSTextField textFieldWithString:@""];
+    name.placeholderString = @"Name, such as greeter";
+    NSPopUpButton* language = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+    for (const auto& l : comic_script::languages()) [language addItemWithTitle:NS(l)];
+    NSStackView* fields = [NSStackView stackViewWithViews:@[name, language]];
+    fields.orientation = NSUserInterfaceLayoutOrientationVertical;
+    fields.alignment = NSLayoutAttributeLeading;
+    fields.frame = NSMakeRect(0, 0, 260, 56);
+    [name.widthAnchor constraintEqualToConstant:260].active = YES;
+    alert.accessoryView = fields;
+    [alert addButtonWithTitle:@"Create"];
+    [alert addButtonWithTitle:@"Cancel"];
+    alert.window.initialFirstResponder = name;
+    __weak CCScriptsPanel* weakSelf = self;
+    [alert beginSheetModalForWindow:_panel completionHandler:^(NSModalResponse response) {
+        CCScriptsPanel* panel = weakSelf;
+        comic_script::Manager* scripts = panel ? [panel manager] : nullptr;
+        if (!scripts || response != NSAlertFirstButtonReturn || name.stringValue.length == 0) return;
+        std::string error;
+        const std::string made = scripts->create(STD(name.stringValue), STD(language.titleOfSelectedItem), error);
+        if (made.empty()) {
+            NSAlert* failed = [[NSAlert alloc] init];
+            failed.messageText = @"The script could not be made";
+            failed.informativeText = NS(error);
+            [failed beginSheetModalForWindow:panel.panel completionHandler:nil];
+            return;
+        }
+        [panel refresh];
+        [panel openForEditing:scripts->path(made)];
+    }];
+}
+- (void)closePanel:(id)sender {
+    [_timer invalidate];
+    _timer = nil;
+    [_panel.sheetParent endSheet:_panel];
 }
 @end
 
@@ -1205,6 +1654,23 @@ static NSString* const kToolItems[][3] = {
 - (IBAction)disconnectAction:(id)sender {
     if (_session) { _session->quit(); [self lost:@"Disconnected"]; }
 }
+- (comic_flood::Guard*)floodGuard { return &_flood; }
+- (comic_script::Manager*)scriptManager { return _scripts.get(); }
+- (void)presentSheetOf:(id)controller panel:(NSPanel*)panel {
+    if (self.sheetController || self.window.attachedSheet) return;
+    self.sheetController = controller;
+    __weak CCChatWindow* weakSelf = self;
+    [self.window beginSheet:panel completionHandler:^(NSModalResponse) { weakSelf.sheetController = nil; }];
+}
+- (IBAction)floodAction:(id)sender {
+    CCFloodPanel* sheet = [[CCFloodPanel alloc] initWithOwner:self];
+    [self presentSheetOf:sheet panel:sheet.panel];
+}
+- (IBAction)scriptsAction:(id)sender {
+    if (!_scripts) return;
+    CCScriptsPanel* sheet = [[CCScriptsPanel alloc] initWithOwner:self];
+    [self presentSheetOf:sheet panel:sheet.panel];
+}
 - (IBAction)joinAction:(id)sender {
     if (!_session || !_session->registered()) { [self appendStatus:@"Connect to a server first"]; return; }
     _input.stringValue = @"/join #";
@@ -1419,6 +1885,9 @@ static NSMenuItem* Chosen(id sender) {
     top([self menu:@"Room" items:@[
         [self item:@"Join Room…" action:@selector(joinAction:) key:@"j"],
         [self item:@"Leave Room" action:@selector(leaveAction:) key:nil]]]);
+    top([self menu:@"Tools" items:@[
+        [self item:@"Flood Protection…" action:@selector(floodAction:) key:nil],
+        [self item:@"Scripts…" action:@selector(scriptsAction:) key:nil]]]);
     top([self menu:@"Favorites" items:@[
         [self item:@"Add to Favorites" action:@selector(favoriteAction:) key:@"d"],
         [self item:@"Open Favorites…" action:@selector(openFavoritesAction:) key:nil]]]);
