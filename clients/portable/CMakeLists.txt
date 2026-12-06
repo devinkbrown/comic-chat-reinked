@@ -337,3 +337,18 @@ if(BUILD_TESTING)
         add_test(NAME posix_transport COMMAND posix_transport_test)
     endif()
 endif()
+
+# On Windows a test finds Qt's DLLs through PATH. Put this build's Qt first,
+# so another program's Qt on PATH (with mismatched plugins) cannot load
+# instead and stop the test on an error box.
+if(WIN32 AND TARGET Qt6::Core)
+    get_target_property(comic_qt_core Qt6::Core IMPORTED_LOCATION_RELEASE)
+    if(NOT comic_qt_core)
+        get_target_property(comic_qt_core Qt6::Core IMPORTED_LOCATION)
+    endif()
+    get_property(comic_tests DIRECTORY PROPERTY TESTS)
+    if(comic_qt_core AND comic_tests)
+        get_filename_component(comic_qt_bin "${comic_qt_core}" DIRECTORY)
+        set_property(TEST ${comic_tests} APPEND PROPERTY ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${comic_qt_bin}")
+    endif()
+endif()
