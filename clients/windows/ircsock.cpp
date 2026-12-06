@@ -1325,9 +1325,18 @@ BOOL CIrcSocket::QueueLine(const char* line) {
 #endif
 #endif
 #endif
+#ifdef COMIC_CHAT_NATIVE_DEVICE_REVIEW
+// classic_onyx_review.dll (and the Qt it uses) is delay-loaded: without it the
+// client still starts, and device review, protected rooms and calls stay off.
+static bool NativeReviewLoaded() {
+    static const bool loaded = LoadLibraryW(L"classic_onyx_review.dll") != nullptr;
+    return loaded;
+}
+static const bool nativeReviewAtStart = NativeReviewLoaded();  // load it as the client starts, when it is there
+#endif
 bool CIrcSocket::CanReviewDevices() const {
 #ifdef COMIC_CHAT_NATIVE_DEVICE_REVIEW
-    return AuthenticatedAccount() && m_hSocket != INVALID_SOCKET && !m_accountServer.empty() &&
+    return NativeReviewLoaded() && AuthenticatedAccount() && m_hSocket != INVALID_SOCKET && !m_accountServer.empty() &&
            m_roomPolicies->active() && m_capabilities->auth() == ircv3::Capabilities::Auth::authenticated;
 #else
     return false;
@@ -1424,7 +1433,7 @@ bool CIrcSocket::ShowRoomCall(CWnd* owner, const char* room) {
 void CIrcSocket::PollDeviceReview() {
 #ifdef COMIC_CHAT_NATIVE_DEVICE_REVIEW
     if (m_nativeReview && !CanReviewDevices()) ResetDeviceReview();
-    if (!cc_review_poll() && !m_nativeReview)
+    if ((!NativeReviewLoaded() || !cc_review_poll()) && !m_nativeReview)
         if (auto* window = AfxGetMainWnd()) window->KillTimer(ID_ONYX_DEVICE_POLL);
 #endif
 }

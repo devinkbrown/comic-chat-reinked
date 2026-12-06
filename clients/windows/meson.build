@@ -65,6 +65,7 @@ if x64
   endforeach
   libs += armor_system
 endif
+bridge_link = []
 if ui != 'base'
   qt = dependency('qt6', modules: ['Core', 'Gui', 'Widgets', 'Network'], version: '>=6.2')
   # Room calls use the shared Qt call dialog when Qt Multimedia 6.4 or newer is installed.
@@ -82,6 +83,9 @@ if ui != 'base'
     cpp_args: bridge_args, dependencies: [qt, qt_media] + armor_system,
     link_with: armor, override_options: ['b_vscrt=from_buildtype'], install: true)
   link_targets += bridge
+  # Delay-loaded, so the client starts (without Onyx review) when the DLL or Qt is missing.
+  libs += cpp.find_library('delayimp')
+  bridge_link = ['/DELAYLOAD:classic_onyx_review.dll']
   defines += 'COMIC_CHAT_NATIVE_DEVICE_REVIEW'
   if ui == 'protected'
     defines += 'COMIC_CHAT_NATIVE_GROUP_ACCEPTANCE'
@@ -109,7 +113,7 @@ scripting = static_library('comic_mfc_script',
   cpp_args: flags + ['/EHsc'])
 link_targets += scripting
 native_deps = declare_dependency(include_directories: includes, dependencies: libs, link_with: link_targets,
-  link_args: ['/FORCE:MULTIPLE', '/NODEFAULTLIB:libc', '/LIBPATH:' + mfc_lib, zlib])
+  link_args: ['/FORCE:MULTIPLE', '/NODEFAULTLIB:libc', '/LIBPATH:' + mfc_lib, zlib] + bridge_link)
 app = executable('CChat', sources, midl[0], midl[1], resources, dependencies: native_deps,
   c_args: flags, cpp_args: cpp_flags, link_depends: manifest + files(zlib),
   link_args: ['/MANIFEST:EMBED', '/MANIFESTINPUT:' + manifest[0].full_path()], win_subsystem: 'windows', install: true)
