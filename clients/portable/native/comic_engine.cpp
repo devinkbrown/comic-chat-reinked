@@ -134,6 +134,7 @@ int ComicEngine::bubbleStyle() const { return d->canvas->bubbleStyle(); }
 void ComicEngine::setPanelColumns(int columns) { d->canvas->setPanelColumns(columns); d->laidOut = {}; }
 void ComicEngine::setPanelSize(int size) { d->canvas->setPanelSize(size); d->laidOut = {}; }
 bool ComicEngine::setBackdrop(const std::string& name) { return d->canvas->setBackdrop(q(name)); }
+bool ComicEngine::setRoomBackdrop(const std::string& name) { return d->canvas->setRoomBackdrop(q(name)); }
 std::string ComicEngine::backdrop() const { return s(d->canvas->currentBackdrop()); }
 std::vector<std::string> ComicEngine::backdrops() const {
     std::vector<std::string> out;

@@ -319,30 +319,47 @@ static void backdropProfileFlow() {
     CHECK(clean_profile(std::string(500, 'x')).size() == max_profile);
     CHECK(clean_profile(std::string(399, 'x') + "\xC3\xA9").size() == 399);  // never half a character
     CHECK(profile_of("# HeresInfo: hi there") == "hi there" && !profile_of("# GetInfo"));
+    CHECK(clean_profile("   ") == default_profile && clean_profile(" a  b ") == "a  b");
+    CHECK(backdrop_title("field") == "Field" && backdrop_title("my_den") == "My den" && backdrop_title("") == "");
+    {
+        // Each backdrop arrives twice (BDrop2, then BDrop); one counts.
+        BackdropPairs pairs;
+        CHECK(pairs.fresh("op", "# BDrop2: field.bgb,", "field") && !pairs.fresh("op", "# BDrop:  field", "field"));
+        CHECK(pairs.fresh("op", "# BDrop:  field", "field"));                 // an older client's, alone
+        CHECK(pairs.fresh("op", "# BDrop2: den.bgb,", "den") && pairs.fresh("other", "# BDrop:  den", "den"));
+        CHECK(pairs.fresh("op", "# BDrop2: den.bgb,", "den") && pairs.fresh("op", "# BDrop2: den.bgb,", "den"));
+    }
 
     std::string sent;
     std::vector<std::string> backdrops, profiles;
+    std::vector<bool> operatorChanges;
     std::string myProfile = "I draw the comics";
     IrcSession::Events events;
     events.send = [&](std::string_view bytes) { sent.append(bytes); };
     events.backdrop = [&](const std::string& who, const std::string& name) { backdrops.push_back(who + ">" + name); };
     events.profile = [&] { return myProfile; };
     events.profileArrived = [&](const std::string& nick, const std::string& text) { profiles.push_back(nick + ": " + text); };
+    events.operatorChanged = [&](bool now) { operatorChanges.push_back(now); };
     IrcSession session({"irc.example", "Tester", "#room", false, false, {}}, events);
     session.connected();
     session.receive(":srv 001 Tester :Welcome\r\n:Tester!u@h JOIN #room\r\n:srv 353 Tester = #room :@Op Plain Tester\r\n:srv 366 Tester #room :End\r\n");
     // Only an operator sets the room's backdrop; the lines are never shown.
     session.receive(":Plain!u@h PRIVMSG #room :# BDrop2: space.bgb,\r\n:Op!u@h PRIVMSG #room :# BDrop2: field.bgb,\r\n"
                     ":Op!u@h PRIVMSG #room :# BDrop:  field\r\n");
-    CHECK((backdrops == std::vector<std::string>{"Op>field", "Op>field"}));
+    CHECK((backdrops == std::vector<std::string>{"Op>field"}));  // one change, not one per copy
     session.receive(":Op!u@h PROP #room bk :clouds.bgb,\r\n:srv 818 Tester #room bk :yellow,\r\n");
-    CHECK(backdrops.size() == 4 && backdrops[2] == ">clouds" && backdrops[3] == ">yellow");
+    CHECK(backdrops.size() == 3 && backdrops[1] == ">clouds" && backdrops[2] == ">yellow");
     // Sending needs operator status too.
     sent.clear();
     CHECK(!session.syncBackdrop("room") && sent.empty());
+    CHECK(operatorChanges.empty());
     session.receive(":Op!u@h MODE #room +o Tester\r\n");
+    CHECK((operatorChanges == std::vector<bool>{true}));
     CHECK(session.isOperator() && session.syncBackdrop("Room"));
     CHECK(sent == "PRIVMSG #room :# BDrop2: room.bgb,\r\nPRIVMSG #room :# BDrop:  room\r\n");
+    // Your own, echoed back, is not news.
+    session.receive(":Tester!u@h PRIVMSG #room :# BDrop2: room.bgb,\r\n:Tester!u@h PRIVMSG #room :# BDrop:  room\r\n");
+    CHECK(backdrops.size() == 3);
     // Profiles: ours on request; theirs only when asked for.
     sent.clear();
     session.receive(":Plain!u@h PRIVMSG Tester :# GetInfo\r\n");
@@ -350,10 +367,18 @@ static void backdropProfileFlow() {
     session.receive(":Plain!u@h PRIVMSG Tester :# HeresInfo: unasked\r\n");
     CHECK(profiles.empty());
     sent.clear();
-    session.requestProfile("Plain");
+    CHECK(session.requestProfile("Plain"));
     CHECK(sent == "PRIVMSG Plain :# GetInfo\r\n");
     session.receive(":Plain!u@h PRIVMSG Tester :# HeresInfo: Likes long walks\r\n:Plain!u@h PRIVMSG Tester :# HeresInfo: again\r\n");
     CHECK((profiles == std::vector<std::string>{"Plain: Likes long walks"}));
+    // Your own needs no round trip; a member is asked at most four times at once.
+    sent.clear();
+    CHECK(session.requestProfile("tester") && sent.empty() && profiles.back() == "Tester: I draw the comics");
+    for (int i = 0; i < 4; ++i) CHECK(session.requestProfile("Plain"));
+    CHECK(!session.requestProfile("Plain") && !session.requestProfile("bad nick"));
+    // A new connection starts over: no operator status, no requests waiting.
+    session.disconnected("bye");
+    CHECK(!session.isOperator() && (operatorChanges == std::vector<bool>{true, false}));
 }
 
 int main(int argc, char** argv) {

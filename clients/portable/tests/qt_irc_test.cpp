@@ -576,6 +576,24 @@ static bool backdropProfileFlow(QApplication& app) {
     if (!action("Get &Profile") || !waitFor(app, [&] { return received.contains("PRIVMSG Plain :# GetInfo\r\n"); })) return step("profile not requested");
     peer->write(":Plain!u@h PRIVMSG Guest :# HeresInfo: Likes long walks\r\n");
     if (!waitFor(app, [&] { return window.statusBar()->currentMessage() == "Plain's profile:  Likes long walks"; })) return step("profile not shown");
+    // Your own profile needs no round trip.
+    const auto self = members->findItems("Guest", Qt::MatchExactly);
+    if (self.isEmpty()) return step("self missing");
+    members->setCurrentItem(self.front());
+    received.clear();
+    if (!action("Get &Profile") || window.statusBar()->currentMessage() != "Guest's profile:  I draw the comics" ||
+        !synced(8) || received.contains("GetInfo")) return step("own profile not shown locally");
+    // History never turns backdrop lines into panels.
+    ircv3::HistoryEntry old;
+    old.sender = "Op";
+    old.text = "# BDrop2: space.bgb,";
+    old.time = "2026-01-01T00:00:00.000Z";
+    const auto before = canvas->messageCount();
+    canvas->prependHistory({old});
+    if (canvas->messageCount() != before) return step("history backdrop shown");
+    // A room's backdrop stays with the room: leaving brings back your own.
+    peer->write(":Guest!u@h PART #room\r\n");
+    if (!synced(9) || canvas->currentBackdrop() != "room" || chooser->currentText() != "room") return step("own backdrop not restored");
     QSettings().remove("profile");
     return true;
 }

@@ -50,8 +50,12 @@ public:
     void setPanelColumns(int columns);
     // Smallest automatic panel: 0 small, 1 classic, 2 large.
     void setPanelSize(int size);
-    // False for a backdrop the art does not have.
+    // Your own backdrop. False for a backdrop the art does not have.
     bool setBackdrop(const std::string& name);
+    // The room's backdrop from an operator, shown until you choose your own
+    // or beginChannel() starts another room.
+    bool setRoomBackdrop(const std::string& name);
+    // The backdrop on the page now.
     std::string backdrop() const;
     std::vector<std::string> backdrops() const;
 

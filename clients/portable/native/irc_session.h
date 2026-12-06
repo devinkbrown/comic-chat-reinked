@@ -15,6 +15,7 @@
 #include <string_view>
 #include <vector>
 
+#include "../comic_data.h"
 #include "../floodguard.h"
 #include "../ircv3.h"
 #include "../sysinfo.h"
@@ -81,6 +82,8 @@ public:
         std::function<std::string()> profile;
         // A profile you asked for with requestProfile() arrived.
         std::function<void(const std::string& nick, const std::string& profile)> profileArrived;
+        // You became, or stopped being, a room operator.
+        std::function<void(bool isOperator)> operatorChanged;
     };
 
     IrcSession(Options options, Events events);
@@ -104,8 +107,9 @@ public:
     // joining and when you change character.
     void announceCharacter();
     // Asks a member for their profile ("# GetInfo"); the answer comes to
-    // Events::profileArrived. Unasked answers are dropped, as in the original.
-    void requestProfile(const std::string& nick);
+    // Events::profileArrived (at once for your own). Unasked answers are
+    // dropped, as in the original. False when nothing was asked.
+    bool requestProfile(const std::string& nick);
     // Gives the room your backdrop, for every Comic Chat user in it. Only a
     // room operator can; false when you are not one.
     bool syncBackdrop(const std::string& backdrop);
@@ -148,6 +152,9 @@ private:
     std::set<std::string> comicPeers_;  // folded nicks whose announcement we answered
     std::map<std::string, int> profileRequests_;  // folded nick -> answers still expected
     ircv3::Session roster_;         // the room's members and their status, for operators
+    comic_data::BackdropPairs backdropPairs_;  // one event per backdrop, not per copy
+    bool operator_ = false;         // last reported to Events::operatorChanged
+    void noteOperator();
     // A private comic data message ("# GetCharInfo" and the like): answered
     // and kept out of the status tab. True when it was one.
     bool privateComicData(const std::string& who, const std::string& text);

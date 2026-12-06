@@ -80,6 +80,8 @@ public:
         departed.clear();
         self=localNick.toCaseFolded();
         localAvatar.clear();
+        // A room's backdrop stays with the room.
+        if (backdrop != ownBackdrop) { backdrop = ownBackdrop; update(); }
         pickTitle();
         if (!localNick.isEmpty()) joinUser(localNick);
         rebuildCast();
@@ -210,6 +212,7 @@ public:
         for (const auto &entry : entries) {
             const QString who=QString::fromStdString(entry.sender);
             if (avatarAnnouncement(who,entry.text)) continue;
+            if (comic_data::is_backdrop(entry.text)) continue;  // data, never a panel
             const QString id = QString::fromStdString(entry.msgid);
             if (!id.isEmpty()) {
                 if (messageIds.contains(id)) continue;
@@ -277,12 +280,22 @@ public:
     // Columns the current width gives.
     int columnsInUse() const { return columnsNow; }
     const QStringList& backdrops() const { return art.backdrops; }
-    // False for a backdrop this art does not have.
+    // Your own backdrop choice. False for a backdrop this art does not have.
     bool setBackdrop(const QString& name) {
+        if (!art.backdrops.contains(name)) return false;
+        ownBackdrop = name;
+        if (backdrop != name) { backdrop = name; update(); }
+        return true;
+    }
+    // The room's backdrop, set by an operator: shown until you choose your
+    // own or the room changes. False for a backdrop this art does not have.
+    bool setRoomBackdrop(const QString& name) {
         if (!art.backdrops.contains(name)) return false;
         if (backdrop != name) { backdrop = name; update(); }
         return true;
     }
+    // Back to your own backdrop, as on leaving a room.
+    void clearRoomBackdrop() { if (backdrop != ownBackdrop) { backdrop = ownBackdrop; update(); } }
     const QString& currentBackdrop() const { return backdrop; }
     int panelCount() const { return panels.size(); }
     QRect titleRect() const {return {18,18,cellSize,cellSize};}
@@ -617,7 +630,7 @@ private:
         return out;
     }
     ClassicArt art;
-    QString backdrop{"room"};
+    QString backdrop{"room"}, ownBackdrop{"room"};
     QVector<ComicMessage> messages;
     QVector<Panel> panels;
     QVector<ComicMessage> segments; // drawable pieces of transcript entries, including continuations

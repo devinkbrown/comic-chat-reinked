@@ -3,6 +3,7 @@
 // (protsupp.cpp and ircproto.h in the 2.5 source), shared by every client.
 #pragma once
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -27,7 +28,7 @@ inline std::string clean_profile(std::string_view text) {
         else if (u >= 0x20 && u != 0x7f) out += c;
     }
     while (!out.empty() && out.back() == ' ') out.pop_back();
-    while (!out.empty() && out.front() == ' ') out.erase(out.begin());
+    out.erase(0, std::min(out.find_first_not_of(' '), out.size()));
     if (out.size() > max_profile) {
         std::size_t end = max_profile;
         while (end > 0 && (static_cast<unsigned char>(out[end]) & 0xC0) == 0x80) --end;
@@ -79,6 +80,32 @@ inline std::optional<std::string> backdrop_of(std::string_view text) {
 
 // The room property "bk" ("name,url") the original also sets.
 inline std::string backdrop_of_property(std::string_view value) { return backdrop_key(value.substr(0, value.find(','))); }
+
+// A backdrop as people read it: "field" -> "Field", "my_den" -> "My den".
+inline std::string backdrop_title(std::string_view key) {
+    std::string out(key);
+    for (char& c : out) if (c == '_' || c == '-') c = ' ';
+    if (!out.empty() && out.front() >= 'a' && out.front() <= 'z') out.front() = char(out.front() - 'a' + 'A');
+    return out;
+}
+
+// The original sends each backdrop twice, "# BDrop2:" and then "# BDrop:" for
+// older clients. Newer clients act on the first: this says whether a room
+// backdrop line is new, and not the older copy of the one just before it.
+class BackdropPairs {
+public:
+    bool fresh(std::string_view folded_sender, std::string_view text, std::string_view key) {
+        const bool older = text.starts_with(backdrop_old);
+        const bool copy = older && !sender_.empty() && sender_ == folded_sender && key_ == key;
+        if (older) sender_.clear(), key_.clear();
+        else sender_ = folded_sender, key_ = key;
+        return !copy;
+    }
+    void reset() { sender_.clear(); key_.clear(); }
+
+private:
+    std::string sender_, key_;
+};
 
 // What an operator sends to give the room a backdrop, newest form first, as
 // ChatSyncBackDrop does: newer clients take the first and ignore the second.

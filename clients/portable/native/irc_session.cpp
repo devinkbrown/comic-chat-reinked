@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "irc_session.h"
 
-#include "../comic_data.h"
 #include "../scripting.h"
 
 #include "../../../armortls/armor_tls.h"
@@ -196,6 +195,10 @@ void IrcSession::disconnected(const std::string& reason) {
     if (options_.flood) options_.flood->reset();
     if (!channel_.empty() && events_.left) events_.left(channel_);
     channel_.clear();
+    roster_.reset(nick_);
+    profileRequests_.clear();
+    backdropPairs_.reset();
+    noteOperator();
     if (!was && events_.status) events_.status(reason.empty() ? "Disconnected" : reason);
 }
 
@@ -210,6 +213,7 @@ void IrcSession::plain(std::string_view bytes) {
         line_ = &line;
         scriptsSaw_ = held_ = false;
         handle(*message);
+        noteOperator();
         if (!closing_ && !held_) scripted();
         line_ = nullptr;
     }
@@ -287,6 +291,7 @@ void IrcSession::handle(const ircv3::Message& m) {
             if (events_.joined) events_.joined(room);
             if (events_.status) events_.status("Joined " + room);
             comicPeers_.clear();
+            backdropPairs_.reset();
             announceCharacter();
         } else if (fold(room) == fold(channel_)) {
             flooded(comic_flood::Event::join, m.prefix);
@@ -319,7 +324,7 @@ void IrcSession::handle(const ircv3::Message& m) {
         if (events_.renamed) events_.renamed(who, param(0));
         return;
     }
-    if (!channel_.empty() && ((cmd == "PROP" && p.size() >= 3 && fold(param(0)) == fold(channel_) && who != nick_) ||
+    if (!channel_.empty() && ((cmd == "PROP" && p.size() >= 3 && fold(param(0)) == fold(channel_)) ||
                               (cmd == "818" && p.size() >= 4 && fold(param(1)) == fold(channel_)))) {
         const std::string& key = cmd == "PROP" ? p[1] : p[2];
         if (key.size() == 2 && (key[0] == 'b' || key[0] == 'B') && (key[1] == 'k' || key[1] == 'K')) {
@@ -362,10 +367,12 @@ void IrcSession::handle(const ircv3::Message& m) {
             if (fold(target) == fold(nick_) && privateComicData(who, text)) return;
             if (!channel_.empty() && fold(target) == fold(channel_) && text.rfind("# Appears as ", 0) == 0)
                 answerComicUser(who);
-            // A backdrop for the room counts only from an operator; it is never shown.
+            // A backdrop for the room counts only from an operator; it is never
+            // shown. Your own comes back with echo-message: you have it already.
             if (!channel_.empty() && fold(target) == fold(channel_) && comic_data::is_backdrop(text)) {
                 const auto backdrop = comic_data::backdrop_of(text);
-                if (backdrop && !backdrop->empty() && roster_.is_operator(who) && events_.backdrop)
+                if (backdrop && !backdrop->empty() && fold(who) != fold(nick_) && roster_.is_operator(who) &&
+                    backdropPairs_.fresh(fold(who), text, *backdrop) && events_.backdrop)
                     events_.backdrop(who, *backdrop);
                 return;
             }
@@ -446,12 +453,27 @@ bool IrcSession::privateComicData(const std::string& who, const std::string& tex
     return false;
 }
 
-void IrcSession::requestProfile(const std::string& nick) {
-    if (nick.empty() || nick.find_first_of(" ,:\r\n") != std::string::npos || !registered_) return;
-    auto& asked = profileRequests_[fold(nick)];
-    if (profileRequests_.size() > 256 || asked >= 4) return;
-    ++asked;
+bool IrcSession::requestProfile(const std::string& nick) {
+    if (nick.empty() || nick.find_first_of(" ,:\r\n") != std::string::npos || !registered_) return false;
+    if (fold(nick) == fold(nick_)) {
+        // Your own needs no round trip.
+        if (events_.profileArrived)
+            events_.profileArrived(nick_, comic_data::clean_profile(events_.profile ? events_.profile() : std::string()));
+        return true;
+    }
+    const auto key = fold(nick);
+    const auto found = profileRequests_.find(key);
+    if (found == profileRequests_.end() ? profileRequests_.size() >= 256 : found->second >= 4) return false;
+    ++profileRequests_[key];
     queue("PRIVMSG " + nick + " :" + std::string(comic_data::get_info));
+    return true;
+}
+
+void IrcSession::noteOperator() {
+    const bool now = registered_ && !channel_.empty() && roster_.is_operator(nick_);
+    if (now == operator_) return;
+    operator_ = now;
+    if (events_.operatorChanged) events_.operatorChanged(now);
 }
 
 bool IrcSession::syncBackdrop(const std::string& backdrop) {

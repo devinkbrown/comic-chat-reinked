@@ -56,9 +56,10 @@ properties.
   clients now speak the rest of the original's comic data. They tell the room
   your character when you join, and a room operator can give everyone the
   same backdrop with **Room > Send Backdrop to Room** (backdrops from anyone
-  else are ignored, as before). Set **Tools > Your Profile** and use **Get
-  Profile** on a member to read theirs. Older Comic Chat clients understand
-  all of it.
+  else are ignored, as before). A room's backdrop stays with the room: leaving
+  brings back your own, and it never turns into a panel, even in room
+  history. Set **Tools > Your Profile** and use **Get Profile** on a member to
+  read theirs. Older Comic Chat clients understand all of it.
 
 ### Look and feel
 

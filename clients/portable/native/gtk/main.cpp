@@ -219,9 +219,25 @@ public:
     // Room > Send Backdrop to Room: the original's operator backdrop sync.
     void syncBackdrop() {
         if (!session || session->channel().empty()) { appendStatus("Join a room first"); return; }
-        const std::string backdrop = engine.backdrop();
-        if (session->syncBackdrop(backdrop)) appendStatus("Sent the backdrop " + backdrop + " to " + session->channel());
-        else appendStatus("Only room operators can set the room's backdrop");
+        const std::string title = comic_data::backdrop_title(engine.backdrop());
+        if (session->syncBackdrop(engine.backdrop())) appendRoom("You gave " + session->channel() + " the backdrop " + title);
+        else appendRoom("Only room operators can set the room's backdrop");
+    }
+    // Member > Get Profile.
+    void requestProfile(const std::string& nick) {
+        if (!session) return;
+        const bool own = !session->nick().empty() && g_ascii_strcasecmp(nick.c_str(), session->nick().c_str()) == 0;
+        if (!session->requestProfile(nick)) appendRoom("Still waiting for " + nick + "'s profile");
+        else if (!own) appendStatus("Asked " + nick + " for their profile. Only Comic Chat users answer.");
+    }
+    // A line in the room's transcript, or the status tab outside a room.
+    void appendRoom(const std::string& text) {
+        if (session && !session->channel().empty()) append(roomView, text);
+        appendStatus(text);
+    }
+    void setActionEnabled(const char* name, bool enabled) {
+        if (GAction* action = g_action_map_lookup_action(G_ACTION_MAP(window), name))
+            g_simple_action_set_enabled(G_SIMPLE_ACTION(action), enabled);
     }
     void connectTo(const SavedServer& server, const std::string& nick);
     void quitServer() { if (session) session->quit(); }
@@ -895,15 +911,17 @@ private:
         e.character = [this] { return engine.characterName(); };
         e.profile = [] { return configString("profile", "text"); };
         e.profileArrived = [this](const std::string& nick, const std::string& profile) {
-            append(roomView, nick + "'s profile:  " + profile);
-            appendStatus(nick + "'s profile:  " + profile);
+            appendRoom(nick + "'s profile:  " + profile);
         };
+        e.operatorChanged = [this](bool isOperator) { setActionEnabled("sync-backdrop", isOperator); };
         e.backdrop = [this](const std::string& who, const std::string& backdrop) {
-            if (!engine.setBackdrop(backdrop)) {
-                appendStatus((who.empty() ? std::string("This room") : who) + " uses the backdrop " + backdrop + ", which your art doesn't have");
+            const std::string title = comic_data::backdrop_title(backdrop);
+            if (!engine.setRoomBackdrop(backdrop)) {
+                appendStatus((who.empty() ? std::string("This room") : who) + " uses the backdrop " + title +
+                             ", which your art doesn't have");
                 return;
             }
-            if (!who.empty()) append(roomView, who + " changed the room's backdrop to " + backdrop);
+            if (!who.empty()) append(roomView, who + " changed the room's backdrop to " + title);
             pageDirty = true;
         };
         return e;
@@ -944,11 +962,7 @@ void ChatWindow::addActions() {
         {"profile", +[](GSimpleAction*, GVariant*, gpointer self) { static_cast<ChatWindow*>(self)->showProfileDialog(); }, nullptr, nullptr, nullptr, {}},
         {"sync-backdrop", +[](GSimpleAction*, GVariant*, gpointer self) { static_cast<ChatWindow*>(self)->syncBackdrop(); }, nullptr, nullptr, nullptr, {}},
         {"get-profile", +[](GSimpleAction*, GVariant* nick, gpointer self) {
-            auto* w = static_cast<ChatWindow*>(self);
-            if (!w->session || !nick) return;
-            const std::string who = g_variant_get_string(nick, nullptr);
-            w->session->requestProfile(who);
-            w->appendStatus("Asked " + who + " for their profile");
+            if (nick) static_cast<ChatWindow*>(self)->requestProfile(g_variant_get_string(nick, nullptr));
         }, "s", nullptr, nullptr, {}},
         {"script-menu", +[](GSimpleAction*, GVariant* id, gpointer self) {
             auto* w = static_cast<ChatWindow*>(self);
@@ -998,6 +1012,7 @@ void ChatWindow::addActions() {
         }, nullptr, nullptr, nullptr, {}},
     };
     g_action_map_add_action_entries(G_ACTION_MAP(window), entries, G_N_ELEMENTS(entries), this);
+    setActionEnabled("sync-backdrop", false);  // until you are a room operator
     const std::string character = configString("view", "character");
     if (!character.empty()) engine.selectLocalAvatar(character);
 }
@@ -1116,7 +1131,8 @@ void confirm(GtkWidget* parent, const std::string& question, const char* yes, st
 void ChatWindow::showProfileDialog() {
     GtkWidget* ask = modalWindow(window, "Your Profile", 440, -1);
     GtkWidget* form = paddedBox(ask);
-    GtkWidget* note = leftLabel("People in a room see this when they ask for your profile.");
+    GtkWidget* note = leftLabel("People see this when they choose Get Profile on you. Leave it empty for "
+                                "Comic Chat's usual line.");
     gtk_label_set_wrap(GTK_LABEL(note), TRUE);
     gtk_box_append(GTK_BOX(form), note);
     GtkWidget* entry = gtk_entry_new();
@@ -1137,7 +1153,10 @@ void ChatWindow::showProfileDialog() {
     g_signal_connect_swapped(cancel, "clicked", G_CALLBACK(gtk_window_destroy), ask);
     auto save = +[](GtkWidget*, gpointer ask) {
         GtkWidget* entry = GTK_WIDGET(g_object_get_data(G_OBJECT(ask), "entry"));
-        setConfigString("profile", "text", gtk_editable_get_text(GTK_EDITABLE(entry)));
+        std::string text = gtk_editable_get_text(GTK_EDITABLE(entry));
+        text.erase(0, std::min(text.find_first_not_of(" \t"), text.size()));
+        text.erase(text.find_last_not_of(" \t") + 1);
+        setConfigString("profile", "text", text);
         gtk_window_destroy(GTK_WINDOW(ask));
     };
     g_signal_connect(ok, "clicked", G_CALLBACK(save), ask);

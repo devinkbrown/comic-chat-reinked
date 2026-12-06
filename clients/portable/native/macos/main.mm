@@ -1596,19 +1596,18 @@ static NSString* const kToolItems[][3] = {
     e.profileArrived = [weakSelf](const std::string& nick, const std::string& profile) {
         CCChatWindow* w = weakSelf;
         if (!w) return;
-        NSString* line = NS(nick + "'s profile:  " + profile);
-        [w append:line to:w->_roomView];
-        [w appendStatus:line];
+        [w appendRoom:NS(nick + "'s profile:  " + profile)];
     };
     e.backdrop = [weakSelf](const std::string& who, const std::string& backdrop) {
         CCChatWindow* w = weakSelf;
         if (!w) return;
-        if (!w->_engine->setBackdrop(backdrop)) {
-            [w appendStatus:NS((who.empty() ? std::string("This room") : who) + " uses the backdrop " + backdrop +
+        const std::string title = comic_data::backdrop_title(backdrop);
+        if (!w->_engine->setRoomBackdrop(backdrop)) {
+            [w appendStatus:NS((who.empty() ? std::string("This room") : who) + " uses the backdrop " + title +
                                ", which your art doesn't have")];
             return;
         }
-        if (!who.empty()) [w append:NS(who + " changed the room's backdrop to " + backdrop) to:w->_roomView];
+        if (!who.empty()) [w append:NS(who + " changed the room's backdrop to " + title) to:w->_roomView];
         w->_pageDirty = true;
     };
     return e;
@@ -1731,14 +1730,22 @@ static NSString* const kToolItems[][3] = {
 - (IBAction)getProfileAction:(id)sender {
     NSString* nick = [sender representedObject];
     if (!_session || ![nick isKindOfClass:NSString.class]) return;
-    _session->requestProfile(STD(nick));
-    [self appendStatus:[NSString stringWithFormat:@"Asked %@ for their profile", nick]];
+    const bool own = [nick caseInsensitiveCompare:NS(_session->nick())] == NSOrderedSame;
+    if (!_session->requestProfile(STD(nick)))
+        [self appendRoom:[NSString stringWithFormat:@"Still waiting for %@'s profile", nick]];
+    else if (!own)
+        [self appendStatus:[NSString stringWithFormat:@"Asked %@ for their profile. Only Comic Chat users answer.", nick]];
+}
+// A line in the room's transcript, or the status view outside a room.
+- (void)appendRoom:(NSString*)line {
+    if (_session && !_session->channel().empty()) [self append:line to:_roomView];
+    [self appendStatus:line];
 }
 // Tools > Your Profile: what others see when they ask for it ("# GetInfo").
 - (IBAction)profileAction:(id)sender {
     NSAlert* alert = [[NSAlert alloc] init];
     alert.messageText = @"Your Profile";
-    alert.informativeText = @"People in a room see this when they ask for your profile.";
+    alert.informativeText = @"People see this when they choose Get Profile on you. Leave it empty for Comic Chat's usual line.";
     NSTextField* field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 380, 24)];
     field.stringValue = [Defaults() stringForKey:@"profile"] ?: @"";
     field.placeholderString = NS(std::string(comic_data::default_profile));
@@ -1748,9 +1755,9 @@ static NSString* const kToolItems[][3] = {
     alert.window.initialFirstResponder = field;
     [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
         if (response != NSAlertFirstButtonReturn) return;
-        NSString* text = field.stringValue;
-        if (text.length > comic_data::max_profile) text = [text substringToIndex:comic_data::max_profile];
-        [Defaults() setObject:text forKey:@"profile"];
+        // Trimmed to one line of at most max_profile bytes when it is sent.
+        [Defaults() setObject:[field.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
+                       forKey:@"profile"];
     }];
 }
 // Room > Send Backdrop to Room: the original's operator backdrop sync.
@@ -1758,9 +1765,15 @@ static NSString* const kToolItems[][3] = {
     if (!_session || _session->channel().empty()) { [self appendStatus:@"Join a room first"]; return; }
     const std::string backdrop = _engine->backdrop();
     if (_session->syncBackdrop(backdrop))
-        [self appendStatus:NS("Sent the backdrop " + backdrop + " to " + _session->channel())];
+        [self appendRoom:NS("You gave " + _session->channel() + " the backdrop " + comic_data::backdrop_title(backdrop))];
     else
-        [self appendStatus:@"Only room operators can set the room's backdrop"];
+        [self appendRoom:@"Only room operators can set the room's backdrop"];
+}
+- (BOOL)validateMenuItem:(NSMenuItem*)item {
+    // The original's backdrop sync is for room operators only.
+    if (item.action == @selector(syncBackdropAction:)) return _session && _session->isOperator();
+    if (item.action == @selector(getProfileAction:)) return _session && _session->registered();
+    return YES;
 }
 - (IBAction)scriptMenuAction:(id)sender {
     if (_scripts) _scripts->runMenu(int([sender tag]));
@@ -1840,7 +1853,7 @@ static NSString* const kToolItems[][3] = {
 }
 - (IBAction)backdropAction:(id)sender {
     __weak CCChatWindow* weakSelf = self;
-    [self choose:@"Choose a backdrop" from:_engine->backdrops() current:std::string() then:^(NSString* name) {
+    [self choose:@"Choose a backdrop" from:_engine->backdrops() current:_engine->backdrop() then:^(NSString* name) {
         CCChatWindow* w = weakSelf;
         if (!w) return;
         w->_engine->setBackdrop(STD(name));
