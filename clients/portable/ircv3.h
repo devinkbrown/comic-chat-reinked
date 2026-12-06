@@ -325,6 +325,10 @@ public:
     bool same(std::string_view a, std::string_view b) const;
     bool member(std::string_view nick) const { return members_.contains(fold(nick)); }
     std::vector<std::string> members() const;
+    // A room operator (or higher: admin, owner), from NAMES and MODE. Half-
+    // operators and voiced members are not. The original Comic Chat accepts a
+    // room's backdrop only from one of these.
+    bool is_operator(std::string_view nick) const;
     static constexpr std::size_t max_members = 4096;
 
 private:
@@ -334,6 +338,7 @@ private:
     ServerSyntax syntax_;
     bool registered_ = false;
     std::map<std::string, std::string, std::less<>> members_;  // folded -> displayed
+    std::map<std::string, std::string, std::less<>> status_;   // folded -> member mode letters
 };
 
 } // namespace ircv3

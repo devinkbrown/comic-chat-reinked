@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "irc_session.h"
+
+#include "../comic_data.h"
 #include "../scripting.h"
 
 #include "../../../armortls/armor_tls.h"
@@ -224,6 +226,7 @@ void IrcSession::handle(const ircv3::Message& m) {
     const std::string& cmd = m.command;
     const std::string who = nickOf(m.prefix);
     auto param = [&](size_t i) { return i < p.size() ? p[i] : std::string{}; };
+    roster_.receive(m);
     for (const auto& reply : caps_.receive(m)) writeLine(reply);
     if (cmd == "CAP") return;
     if (cmd == "PING") { writeLine("PONG :" + param(0)); return; }
@@ -316,6 +319,15 @@ void IrcSession::handle(const ircv3::Message& m) {
         if (events_.renamed) events_.renamed(who, param(0));
         return;
     }
+    if (!channel_.empty() && ((cmd == "PROP" && p.size() >= 3 && fold(param(0)) == fold(channel_) && who != nick_) ||
+                              (cmd == "818" && p.size() >= 4 && fold(param(1)) == fold(channel_)))) {
+        const std::string& key = cmd == "PROP" ? p[1] : p[2];
+        if (key.size() == 2 && (key[0] == 'b' || key[0] == 'B') && (key[1] == 'k' || key[1] == 'K')) {
+            const auto backdrop = comic_data::backdrop_of_property(p.back());
+            if (!backdrop.empty() && events_.backdrop) events_.backdrop({}, backdrop);
+            return;
+        }
+    }
     if (cmd == "INVITE" && p.size() >= 2) {
         if (events_.status) events_.status(who + " invites you to " + param(1));
         return;
@@ -350,6 +362,13 @@ void IrcSession::handle(const ircv3::Message& m) {
             if (fold(target) == fold(nick_) && privateComicData(who, text)) return;
             if (!channel_.empty() && fold(target) == fold(channel_) && text.rfind("# Appears as ", 0) == 0)
                 answerComicUser(who);
+            // A backdrop for the room counts only from an operator; it is never shown.
+            if (!channel_.empty() && fold(target) == fold(channel_) && comic_data::is_backdrop(text)) {
+                const auto backdrop = comic_data::backdrop_of(text);
+                if (backdrop && !backdrop->empty() && roster_.is_operator(who) && events_.backdrop)
+                    events_.backdrop(who, *backdrop);
+                return;
+            }
         }
         if (cmd == "PRIVMSG" && !channel_.empty() && fold(target) == fold(channel_)) {
             if (events_.message) events_.message(who, text, action, false);
@@ -411,10 +430,35 @@ bool IrcSession::privateComicData(const std::string& who, const std::string& tex
         return true;
     }
     if (text.rfind("# GetInfo", 0) == 0) {
-        queue("PRIVMSG " + who + " :# HeresInfo: This person is too lazy to create a profile entry.");
+        queue("PRIVMSG " + who + " :" + comic_data::profile_reply(events_.profile ? events_.profile() : std::string()));
         return true;
     }
-    return text.rfind("# HeresInfo: ", 0) == 0;
+    if (const auto profile = comic_data::profile_of(text)) {
+        // Only answers to a request of ours are shown (the original's Beta1 fix).
+        const auto asked = profileRequests_.find(fold(who));
+        if (asked != profileRequests_.end()) {
+            if (--asked->second <= 0) profileRequests_.erase(asked);
+            if (events_.profileArrived) events_.profileArrived(who, *profile);
+            else if (events_.status) events_.status(who + "'s profile:  " + *profile);
+        }
+        return true;
+    }
+    return false;
+}
+
+void IrcSession::requestProfile(const std::string& nick) {
+    if (nick.empty() || nick.find_first_of(" ,:\r\n") != std::string::npos || !registered_) return;
+    auto& asked = profileRequests_[fold(nick)];
+    if (profileRequests_.size() > 256 || asked >= 4) return;
+    ++asked;
+    queue("PRIVMSG " + nick + " :" + std::string(comic_data::get_info));
+}
+
+bool IrcSession::syncBackdrop(const std::string& backdrop) {
+    const auto key = comic_data::backdrop_key(backdrop);
+    if (channel_.empty() || key.empty() || !roster_.is_operator(nick_)) return false;
+    for (const auto& line : comic_data::backdrop_messages(key)) queue("PRIVMSG " + channel_ + " :" + line);
+    return true;
 }
 
 void IrcSession::join(const std::string& channel) {

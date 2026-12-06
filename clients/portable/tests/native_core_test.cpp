@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The shared core of the native GTK 4 and macOS interfaces: the IRC session
 // against scripted server lines, and the off-screen comic engine.
+#include "../comic_data.h"
 #include "../native/comic_engine.h"
 #include "../native/irc_session.h"
 #include "../native/script_host.h"
@@ -304,9 +305,61 @@ static void comicDataFlow() {
     CHECK(sent == "PRIVMSG #room :# Appears as Tiki\r\n");
 }
 
+// The original's backdrop and profile messages (protsupp.cpp).
+static void backdropProfileFlow() {
+    using namespace comic_data;
+    CHECK(backdrop_of("# BDrop2: Field.BGB,http://example.com/field.bgb") == "field");
+    CHECK(backdrop_of("# BDrop:  space") == "space");
+    CHECK(backdrop_of("# BDrop2: ../../evil,") == "evil" && backdrop_of("# BDrop2: bad name,") == "");
+    CHECK(!backdrop_of("hello") && !is_backdrop("# Appears as Tiki"));
+    CHECK(backdrop_of_property("pastoral.bgb,") == "pastoral");
+    CHECK((backdrop_messages("room") == std::vector<std::string>{"# BDrop2: room.bgb,", "# BDrop:  room"}));
+    CHECK(profile_reply("") == "# HeresInfo: This person is too lazy to create a profile entry.");
+    CHECK(profile_reply("  Likes\r\ncomics  ") == "# HeresInfo: Likes comics");
+    CHECK(clean_profile(std::string(500, 'x')).size() == max_profile);
+    CHECK(clean_profile(std::string(399, 'x') + "\xC3\xA9").size() == 399);  // never half a character
+    CHECK(profile_of("# HeresInfo: hi there") == "hi there" && !profile_of("# GetInfo"));
+
+    std::string sent;
+    std::vector<std::string> backdrops, profiles;
+    std::string myProfile = "I draw the comics";
+    IrcSession::Events events;
+    events.send = [&](std::string_view bytes) { sent.append(bytes); };
+    events.backdrop = [&](const std::string& who, const std::string& name) { backdrops.push_back(who + ">" + name); };
+    events.profile = [&] { return myProfile; };
+    events.profileArrived = [&](const std::string& nick, const std::string& text) { profiles.push_back(nick + ": " + text); };
+    IrcSession session({"irc.example", "Tester", "#room", false, false, {}}, events);
+    session.connected();
+    session.receive(":srv 001 Tester :Welcome\r\n:Tester!u@h JOIN #room\r\n:srv 353 Tester = #room :@Op Plain Tester\r\n:srv 366 Tester #room :End\r\n");
+    // Only an operator sets the room's backdrop; the lines are never shown.
+    session.receive(":Plain!u@h PRIVMSG #room :# BDrop2: space.bgb,\r\n:Op!u@h PRIVMSG #room :# BDrop2: field.bgb,\r\n"
+                    ":Op!u@h PRIVMSG #room :# BDrop:  field\r\n");
+    CHECK((backdrops == std::vector<std::string>{"Op>field", "Op>field"}));
+    session.receive(":Op!u@h PROP #room bk :clouds.bgb,\r\n:srv 818 Tester #room bk :yellow,\r\n");
+    CHECK(backdrops.size() == 4 && backdrops[2] == ">clouds" && backdrops[3] == ">yellow");
+    // Sending needs operator status too.
+    sent.clear();
+    CHECK(!session.syncBackdrop("room") && sent.empty());
+    session.receive(":Op!u@h MODE #room +o Tester\r\n");
+    CHECK(session.isOperator() && session.syncBackdrop("Room"));
+    CHECK(sent == "PRIVMSG #room :# BDrop2: room.bgb,\r\nPRIVMSG #room :# BDrop:  room\r\n");
+    // Profiles: ours on request; theirs only when asked for.
+    sent.clear();
+    session.receive(":Plain!u@h PRIVMSG Tester :# GetInfo\r\n");
+    CHECK(sent == "PRIVMSG Plain :# HeresInfo: I draw the comics\r\n");
+    session.receive(":Plain!u@h PRIVMSG Tester :# HeresInfo: unasked\r\n");
+    CHECK(profiles.empty());
+    sent.clear();
+    session.requestProfile("Plain");
+    CHECK(sent == "PRIVMSG Plain :# GetInfo\r\n");
+    session.receive(":Plain!u@h PRIVMSG Tester :# HeresInfo: Likes long walks\r\n:Plain!u@h PRIVMSG Tester :# HeresInfo: again\r\n");
+    CHECK((profiles == std::vector<std::string>{"Plain: Likes long walks"}));
+}
+
 int main(int argc, char** argv) {
     sessionFlow();
     comicDataFlow();
+    backdropProfileFlow();
     serverFamilyFlow();
     floodFlow();
     scriptFlow();

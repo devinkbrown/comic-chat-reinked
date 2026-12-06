@@ -1,6 +1,7 @@
 #pragma once
 #include "classic_art.h"
 #include "classic_text.h"
+#include "comic_data.h"
 #include <QDesktopServices>
 #include <QClipboard>
 #include <QGuiApplication>
@@ -148,6 +149,8 @@ public:
     void addWireMessage(const QString& who,std::string_view wire,const QDateTime& time={},const QString& id={},const QString& poseEdition={}) {
         if (!id.isEmpty() && messageIds.contains(id)) return;
         if (avatarAnnouncement(who,wire)) return;
+        // A room backdrop change is data, never a panel (history included).
+        if (comic_data::is_backdrop(wire)) return;
         auto message=decode(who,wire,time);
         if (!message) return;
         if (who.toCaseFolded()==self) {
@@ -274,7 +277,13 @@ public:
     // Columns the current width gives.
     int columnsInUse() const { return columnsNow; }
     const QStringList& backdrops() const { return art.backdrops; }
-    void setBackdrop(const QString& name) { if (art.backdrops.contains(name)) { backdrop = name; update(); } }
+    // False for a backdrop this art does not have.
+    bool setBackdrop(const QString& name) {
+        if (!art.backdrops.contains(name)) return false;
+        if (backdrop != name) { backdrop = name; update(); }
+        return true;
+    }
+    const QString& currentBackdrop() const { return backdrop; }
     int panelCount() const { return panels.size(); }
     QRect titleRect() const {return {18,18,cellSize,cellSize};}
     const QString& documentTitle() const {return title;}

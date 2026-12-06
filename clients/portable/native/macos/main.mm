@@ -8,6 +8,7 @@
 #import <Security/Security.h>
 #include <netinet/in.h>
 
+#include "../../comic_data.h"
 #include "../comic_engine.h"
 #include "../irc_session.h"
 #include "../script_host.h"
@@ -1591,6 +1592,25 @@ static NSString* const kToolItems[][3] = {
     e.closed = [weakSelf](const std::string&) { [weakSelf closeConnection]; };
     e.announce = [weakSelf]() -> std::string { CCChatWindow* w = weakSelf; return w ? w->_engine->announcement() : std::string(); };
     e.character = [weakSelf]() -> std::string { CCChatWindow* w = weakSelf; return w ? w->_engine->characterName() : std::string(); };
+    e.profile = []() -> std::string { return STD([Defaults() stringForKey:@"profile"]); };
+    e.profileArrived = [weakSelf](const std::string& nick, const std::string& profile) {
+        CCChatWindow* w = weakSelf;
+        if (!w) return;
+        NSString* line = NS(nick + "'s profile:  " + profile);
+        [w append:line to:w->_roomView];
+        [w appendStatus:line];
+    };
+    e.backdrop = [weakSelf](const std::string& who, const std::string& backdrop) {
+        CCChatWindow* w = weakSelf;
+        if (!w) return;
+        if (!w->_engine->setBackdrop(backdrop)) {
+            [w appendStatus:NS((who.empty() ? std::string("This room") : who) + " uses the backdrop " + backdrop +
+                               ", which your art doesn't have")];
+            return;
+        }
+        if (!who.empty()) [w append:NS(who + " changed the room's backdrop to " + backdrop) to:w->_roomView];
+        w->_pageDirty = true;
+    };
     return e;
 }
 - (void)connectTo:(const SavedServer&)target nick:(const std::string&)nick {
@@ -1695,7 +1715,52 @@ static NSString* const kToolItems[][3] = {
     [menu removeAllItems];
     const NSInteger row = _members.clickedRow;
     if (row < 0 || size_t(row) >= _memberNames.size()) return;
-    [self fillMenu:menu kind:"nicklist" selection:std::vector<std::string>(1, _memberNames[size_t(row)])];
+    NSMenuItem* profile = [[NSMenuItem alloc] initWithTitle:@"Get Profile" action:@selector(getProfileAction:) keyEquivalent:@""];
+    profile.target = self;
+    profile.representedObject = NS(_memberNames[size_t(row)]);
+    [menu addItem:profile];
+    NSMenu* scripted = [[NSMenu alloc] initWithTitle:@""];
+    if ([self fillMenu:scripted kind:"nicklist" selection:std::vector<std::string>(1, _memberNames[size_t(row)])]) {
+        [menu addItem:NSMenuItem.separatorItem];
+        for (NSMenuItem* item in [scripted.itemArray copy]) {
+            [scripted removeItem:item];
+            [menu addItem:item];
+        }
+    }
+}
+- (IBAction)getProfileAction:(id)sender {
+    NSString* nick = [sender representedObject];
+    if (!_session || ![nick isKindOfClass:NSString.class]) return;
+    _session->requestProfile(STD(nick));
+    [self appendStatus:[NSString stringWithFormat:@"Asked %@ for their profile", nick]];
+}
+// Tools > Your Profile: what others see when they ask for it ("# GetInfo").
+- (IBAction)profileAction:(id)sender {
+    NSAlert* alert = [[NSAlert alloc] init];
+    alert.messageText = @"Your Profile";
+    alert.informativeText = @"People in a room see this when they ask for your profile.";
+    NSTextField* field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 380, 24)];
+    field.stringValue = [Defaults() stringForKey:@"profile"] ?: @"";
+    field.placeholderString = NS(std::string(comic_data::default_profile));
+    alert.accessoryView = field;
+    [alert addButtonWithTitle:@"Save"];
+    [alert addButtonWithTitle:@"Cancel"];
+    alert.window.initialFirstResponder = field;
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response != NSAlertFirstButtonReturn) return;
+        NSString* text = field.stringValue;
+        if (text.length > comic_data::max_profile) text = [text substringToIndex:comic_data::max_profile];
+        [Defaults() setObject:text forKey:@"profile"];
+    }];
+}
+// Room > Send Backdrop to Room: the original's operator backdrop sync.
+- (IBAction)syncBackdropAction:(id)sender {
+    if (!_session || _session->channel().empty()) { [self appendStatus:@"Join a room first"]; return; }
+    const std::string backdrop = _engine->backdrop();
+    if (_session->syncBackdrop(backdrop))
+        [self appendStatus:NS("Sent the backdrop " + backdrop + " to " + _session->channel())];
+    else
+        [self appendStatus:@"Only room operators can set the room's backdrop"];
 }
 - (IBAction)scriptMenuAction:(id)sender {
     if (_scripts) _scripts->runMenu(int([sender tag]));
@@ -1935,11 +2000,13 @@ static NSMenuItem* Chosen(id sender) {
         [self item:@"Choose Backdrop…" action:@selector(backdropAction:) key:nil]]]]);
     top([self menu:@"Room" items:@[
         [self item:@"Join Room…" action:@selector(joinAction:) key:@"j"],
-        [self item:@"Leave Room" action:@selector(leaveAction:) key:nil]]]);
+        [self item:@"Leave Room" action:@selector(leaveAction:) key:nil], NSMenuItem.separatorItem,
+        [self item:@"Send Backdrop to Room" action:@selector(syncBackdropAction:) key:nil]]]);
     NSMenuItem* commandsItem = [self item:@"Script Commands" action:nil key:nil];
     commandsItem.submenu = [[NSMenu alloc] initWithTitle:@"Script Commands"];
     commandsItem.submenu.delegate = self;  // the scripts' menubar menu, as it opens
     top([self menu:@"Tools" items:@[
+        [self item:@"Your Profile…" action:@selector(profileAction:) key:nil], NSMenuItem.separatorItem,
         [self item:@"Flood Protection…" action:@selector(floodAction:) key:nil],
         [self item:@"Scripts…" action:@selector(scriptsAction:) key:nil], commandsItem]]);
     top([self menu:@"Favorites" items:@[

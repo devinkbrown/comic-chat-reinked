@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <map>
 #include <set>
 #include <string>
 #include <string_view>
@@ -73,6 +74,13 @@ public:
         // the character's wire name for private replies.
         std::function<std::string()> announce;
         std::function<std::string()> character;
+        // A room operator (who) or the room's "bk" property (who empty) set
+        // the room's backdrop: an art name such as "field".
+        std::function<void(const std::string& who, const std::string& backdrop)> backdrop;
+        // Your profile, for "# GetInfo" (empty: the original's default line).
+        std::function<std::string()> profile;
+        // A profile you asked for with requestProfile() arrived.
+        std::function<void(const std::string& nick, const std::string& profile)> profileArrived;
     };
 
     IrcSession(Options options, Events events);
@@ -95,6 +103,15 @@ public:
     // Tells the room which character you are, as the original does on
     // joining and when you change character.
     void announceCharacter();
+    // Asks a member for their profile ("# GetInfo"); the answer comes to
+    // Events::profileArrived. Unasked answers are dropped, as in the original.
+    void requestProfile(const std::string& nick);
+    // Gives the room your backdrop, for every Comic Chat user in it. Only a
+    // room operator can; false when you are not one.
+    bool syncBackdrop(const std::string& backdrop);
+    // Whether you, or a member, are a room operator.
+    bool isOperator() const { return roster_.is_operator(nick_); }
+    bool isOperator(const std::string& nick) const { return roster_.is_operator(nick); }
     void part();
     void quit();
     void raw(const std::string& line);
@@ -129,6 +146,8 @@ private:
     std::string casemapping_ = "rfc1459";
     unsigned nickAttempts_ = 0;     // nicknames refused before registration
     std::set<std::string> comicPeers_;  // folded nicks whose announcement we answered
+    std::map<std::string, int> profileRequests_;  // folded nick -> answers still expected
+    ircv3::Session roster_;         // the room's members and their status, for operators
     // A private comic data message ("# GetCharInfo" and the like): answered
     // and kept out of the status tab. True when it was one.
     bool privateComicData(const std::string& who, const std::string& text);

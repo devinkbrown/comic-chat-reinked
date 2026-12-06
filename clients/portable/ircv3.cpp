@@ -1039,6 +1039,7 @@ void Session::reset(std::string nick) {
     syntax_ = {};
     registered_ = false;
     members_.clear();
+    status_.clear();
 }
 
 std::string fold_name(std::string_view name, std::string_view casemapping) {
@@ -1094,6 +1095,14 @@ bool Session::add(std::string_view nick) {
     return true;
 }
 
+bool Session::is_operator(std::string_view nick) const {
+    const auto found = status_.find(fold(nick));
+    if (found == status_.end()) return false;
+    for (const char mode : found->second)
+        if (mode != 'h' && syntax_.rank(mode) >= 2) return true;
+    return false;
+}
+
 std::vector<std::string> Session::members() const {
     std::vector<std::string> result;
     result.reserve(members_.size());
@@ -1145,7 +1154,7 @@ Session::Change Session::receive(const Message& message) {
             change.self = true;
             change.changed = !joined() || !same(room, channel_);
             channel_ = room;
-            if (change.changed) members_.clear();
+            if (change.changed) members_.clear(), status_.clear();
             add(nick_);
         } else if (joined() && same(room, channel_) && add(who)) {
             change.kind = Kind::member_joined;
@@ -1160,11 +1169,19 @@ Session::Change Session::receive(const Message& message) {
             const auto space = list.find(' ');
             auto entry = list.substr(0, space);
             list = space == std::string_view::npos ? std::string_view{} : list.substr(space + 1);
-            syntax_.strip_prefixes(entry);
-            while (!entry.empty() && std::string_view("~&@%+").find(entry.front()) != std::string_view::npos)
+            auto modes = syntax_.strip_prefixes(entry);
+            // Symbols the server's PREFIX did not list, in the usual order.
+            static constexpr std::string_view symbols = "~&@%+", letters = "qaohv";
+            while (!entry.empty() && symbols.find(entry.front()) != std::string_view::npos) {
+                modes += letters[symbols.find(entry.front())];
                 entry.remove_prefix(1);
+            }
             entry = nick_of(entry);
-            if (add(entry)) change.members.emplace_back(entry);
+            if (add(entry)) {
+                change.members.emplace_back(entry);
+                if (modes.empty()) status_.erase(fold(entry));
+                else status_.insert_or_assign(fold(entry), std::move(modes));
+            }
         }
         return change;
     }
@@ -1177,9 +1194,24 @@ Session::Change Session::receive(const Message& message) {
             change.changed = true;
             channel_.clear();
             members_.clear();
+            status_.clear();
         } else {
             change.kind = Kind::member_left;
             change.changed = members_.erase(fold(change.who)) != 0;
+            status_.erase(fold(change.who));
+        }
+        return change;
+    }
+    // Member status changes: +o, -o and the rest of the server's PREFIX modes.
+    if (command == "MODE" && joined() && p.size() >= 2 && same(p[0], channel_)) {
+        const std::vector<std::string> arguments(p.begin() + 2, p.end());
+        for (const auto& item : syntax_.parse(p[1], arguments)) {
+            if (!syntax_.is_prefix_mode(item.mode) || !member(item.argument)) continue;
+            auto& modes = status_[fold(item.argument)];
+            const auto at = modes.find(item.mode);
+            if (item.add && at == std::string::npos) modes += item.mode;
+            else if (!item.add && at != std::string::npos) modes.erase(at, 1);
+            if (modes.empty()) status_.erase(fold(item.argument));
         }
         return change;
     }
@@ -1195,6 +1227,11 @@ Session::Change Session::receive(const Message& message) {
             members_.insert_or_assign(fold(p[0]), p[0]);
             change.changed = true;
         }
+        if (const auto status = status_.find(fold(who)); status != status_.end()) {
+            auto modes = std::move(status->second);
+            status_.erase(status);
+            status_.insert_or_assign(fold(p[0]), std::move(modes));
+        }
         return change;
     }
     if (command == "QUIT" && !who.empty()) {
@@ -1202,6 +1239,7 @@ Session::Change Session::receive(const Message& message) {
         change.who = who;
         change.self = same(who, nick_);
         change.changed = members_.erase(fold(who)) != 0;
+        status_.erase(fold(who));
         return change;
     }
     return change;

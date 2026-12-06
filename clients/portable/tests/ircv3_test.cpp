@@ -122,6 +122,36 @@ int main() {
         CHECK(feed(":A[1]!u@h JOIN #FORWARD").kind == ircv3::Session::Change::Kind::member_joined);
         CHECK(session.member("a{1}"));
         CHECK(feed(":solanum.test 353 Me = #forward :@Me +b!u@h c").members.size() == 3 && session.member("b"));
+        // Operators, for the original's operator-only room backdrop.
+        CHECK(session.is_operator("ME") && !session.is_operator("b") && !session.is_operator("c"));
+        feed(":Me!u@h MODE #forward +o-o+v c Me b");
+        CHECK(session.is_operator("c") && !session.is_operator("Me") && !session.is_operator("b"));
+        feed(":c!u@h NICK :d");
+        CHECK(session.is_operator("d") && !session.is_operator("c"));
+        feed(":d!u@h PART #forward");
+        CHECK(!session.is_operator("d"));
+        feed(":d!u@h JOIN #forward");
+        CHECK(!session.is_operator("d"));  // a returning member starts without status
+        feed(":srv MODE #forward +h d");
+        CHECK(!session.is_operator("d"));  // half-operators are not operators
+        feed(":srv MODE #other +o b");
+        CHECK(!session.is_operator("b"));  // another room's modes
+    }
+    {
+        // Owner and admin symbols count; IRCX owners (".") too.
+        ircv3::Session session;
+        session.reset("Me");
+        auto feed = [&](const char* text) { return session.receive(*ircv3::parse(text)); };
+        feed(":onyx.test 001 Me :hi");
+        feed(":onyx.test 005 Me PREFIX=(qaohv).&@%+ :are supported");
+        feed(":Me!u@h JOIN #room");
+        feed(":onyx.test 353 Me = #room :.owner &admin %half +voice plain Me");
+        CHECK(session.is_operator("owner") && session.is_operator("admin"));
+        CHECK(!session.is_operator("half") && !session.is_operator("voice") && !session.is_operator("plain"));
+        feed(":owner!u@h KICK #room admin :bye");
+        CHECK(!session.is_operator("admin"));
+        feed(":owner!u@h QUIT :gone");
+        CHECK(!session.is_operator("owner"));
     }
 
     ircv3::LineBuffer buffer;

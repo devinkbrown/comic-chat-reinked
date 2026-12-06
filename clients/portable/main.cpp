@@ -534,6 +534,7 @@ private:
             memberList->setCurrentItem(item);
             QMenu menu(this);
             connect(menu.addAction(tr("&Whisper")), &QAction::triggered, this, [this] { whisperSelected(); });
+            connect(menu.addAction(tr("Get &Profile")), &QAction::triggered, this, [this] { requestProfileSelected(); });
             addScriptMenu(menu, "nicklist", {item->text().toStdString()});
             menu.exec(memberList->viewport()->mapToGlobal(at));
         });
@@ -881,7 +882,8 @@ private:
             input->setFocus();
         });
         bar->addSeparator();
-        auto* backdrop = new QComboBox(bar);
+        auto* backdrop = backdropBox = new QComboBox(bar);
+        backdrop->setObjectName("backdropChooser");
         backdrop->setAccessibleName("Panel backdrop");
         backdrop->setToolTip("Panel backdrop");
         backdrop->addItems(canvas->backdrops());
@@ -1136,18 +1138,22 @@ private:
         room->addSeparator();
         if (markReadAction) room->addAction(markReadAction);
         if (historyAction) room->addAction(historyAction);
+        add(room, tr("Send &Backdrop to Room"), [this] { syncBackdrop(); });
         room->addSeparator();
         room->addAction(a.protectedRoom);
         if (callAction) room->addAction(callAction);
 
         auto* member = bar->addMenu(tr("&Member"));
         add(member, tr("&Whisper..."), [this] { whisperSelected(); });
+        add(member, tr("Get &Profile"), [this] { requestProfileSelected(); });
         member->addAction(a.messages);
         member->addAction(a.pose);
         member->addSeparator();
         member->addAction(a.reviewDevices);
 
         auto* tools = bar->addMenu(tr("&Tools"));
+        add(tools, tr("Your &Profile..."), [this] { editProfile(); });
+        tools->addSeparator();
         add(tools, tr("&Flood Protection..."), [this] { showFloodDialog(); });
         add(tools, tr("&Scripts..."), [this] { showScriptsDialog(); });
         auto* commands = tools->addMenu(tr("&Commands"));
@@ -2521,6 +2527,13 @@ private:
                         if(!decoded.isEmpty())displayProtected(who,decoded,timestamp,msgid);
                     }
                     const auto displayed=groupRequired()?std::string("[Encrypted room message]"):ircv3::display_room_message(message);
+                    if (comic_data::is_backdrop(displayed)) {
+                        const auto backdrop=comic_data::backdrop_of(displayed);
+                        if (backdrop && !backdrop->empty() && who.compare(nickName,Qt::CaseInsensitive)!=0 &&
+                            session.is_operator(who.toStdString()))
+                            applyRoomBackdrop(who,QString::fromStdString(*backdrop));
+                        continue;
+                    }
                     if (displayed.starts_with("# Appears as ") && who.compare(nickName,Qt::CaseInsensitive)!=0 &&
                         !comicPeers.contains(who.toCaseFolded()) && comicPeers.size()<4096) {
                         comicPeers.insert(who.toCaseFolded());
@@ -2623,6 +2636,14 @@ private:
             } else if (command == "INVITE" && registered && message.parameters.size() >= 2 &&
                        session.same(message.parameters[0], session.nick())) {
                 serverReply(tr("%1 invites you to %2").arg(QString::fromStdString(message.prefix).section('!', 0, 0), parameter(1)));
+            } else if (joined && ((command == "PROP" && message.parameters.size() >= 3 &&
+                                   session.same(message.parameters[0], session.channel()) &&
+                                   parameter(1).compare("bk", Qt::CaseInsensitive) == 0) ||
+                                  (command == "818" && message.parameters.size() >= 4 &&
+                                   session.same(message.parameters[1], session.channel()) &&
+                                   parameter(2).compare("bk", Qt::CaseInsensitive) == 0))) {
+                const auto backdrop = comic_data::backdrop_of_property(message.parameters.back());
+                if (!backdrop.empty()) applyRoomBackdrop({}, QString::fromStdString(backdrop));
             } else if (command == "MODE" && joined && message.parameters.size() >= 2 &&
                        session.same(message.parameters[0], session.channel())) {
                 // Channel modes, extbans included (~account:name, $a:name, account:name).
@@ -3135,6 +3156,8 @@ private:
     }
     QString lastPoseAvatar,announcedSelf;
     QSet<QString> comicPeers;  // case-folded nicks whose "# Appears as" we have answered
+    QHash<QString, int> profileRequests;  // case-folded nick -> profile answers still expected
+    QComboBox* backdropBox = nullptr;
     QList<std::pair<QByteArray,QString>> poseEchoes;
     int lastFace{},lastGesture{};
     QByteArray composerPayload() const {
@@ -3192,9 +3215,76 @@ private:
         } else if (isGetChar) {
             announceCharacter(sender);
         } else if (isGetInfo) {
-            sendRawBytes("PRIVMSG " + sender.toUtf8() + " :# HeresInfo: This person is too lazy to create a profile entry.");
+            const auto reply = comic_data::profile_reply(QSettings().value("profile").toString().toStdString());
+            sendRawBytes("PRIVMSG " + sender.toUtf8() + " :" + QByteArray::fromStdString(reply));
+        } else if (isHeres) {
+            // Only answers to a request of ours are shown (the original's Beta1 fix).
+            const auto key = sender.toCaseFolded();
+            const auto asked = profileRequests.find(key);
+            if (asked == profileRequests.end()) return true;
+            if (--asked.value() <= 0) profileRequests.erase(asked);
+            const auto profile = QString::fromStdString(comic_data::profile_of(text).value_or(std::string()));
+            const auto shown = tr("%1's profile:  %2").arg(sender, profile);
+            textView->event(TextTranscript::Kind::info, {}, shown);
+            statusBar()->showMessage(shown);
         }
         return true;
+    }
+    // Member > Get Profile: asks the selected member ("# GetInfo").
+    void requestProfileSelected() {
+        auto* item = memberList ? memberList->currentItem() : nullptr;
+        if (!item || !registered) return;
+        const QString nick = item->text();
+        auto& asked = profileRequests[nick.toCaseFolded()];
+        if (profileRequests.size() > 256 || asked >= 4) return;
+        if (!sendRawBytes("PRIVMSG " + nick.toUtf8() + " :" + QByteArray(comic_data::get_info.data(), qsizetype(comic_data::get_info.size())))) return;
+        ++asked;
+        statusBar()->showMessage(tr("Asked %1 for their profile").arg(nick));
+    }
+    // Tools > Your Profile: what others see when they ask for it.
+    void editProfile() {
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("Your Profile"));
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* note = new QLabel(tr("People in a room see this when they ask for your profile."));
+        note->setWordWrap(true);
+        layout->addWidget(note);
+        auto* text = new QLineEdit(QSettings().value("profile").toString());
+        text->setObjectName("profileText");
+        text->setMaxLength(int(comic_data::max_profile));
+        text->setPlaceholderText(QString::fromUtf8(comic_data::default_profile.data(), qsizetype(comic_data::default_profile.size())));
+        text->setMinimumWidth(380);
+        layout->addWidget(text);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        layout->addWidget(buttons);
+        if (dialog.exec() == QDialog::Accepted) QSettings().setValue("profile", text->text().trimmed());
+    }
+    // A room operator, or the room's property, set the room's backdrop.
+    void applyRoomBackdrop(const QString& who, const QString& backdrop) {
+        if (!canvas->setBackdrop(backdrop)) {
+            statusBar()->showMessage(tr("%1 uses the backdrop %2, which your art doesn't have")
+                .arg(who.isEmpty() ? tr("This room") : who, backdrop));
+            return;
+        }
+        if (backdropBox) { const QSignalBlocker quiet(backdropBox); backdropBox->setCurrentText(backdrop); }
+        if (!who.isEmpty()) textView->event(TextTranscript::Kind::info, {}, tr("%1 changed the room's backdrop to %2").arg(who, backdrop));
+    }
+    // Room > Send Backdrop to Room: the original's operator backdrop sync
+    // (ChatSyncBackDrop), newest message form first.
+    void syncBackdrop() {
+        if (!registered || !joined || currentChannel.isEmpty()) { statusBar()->showMessage(tr("Join a room first")); return; }
+        if (!session.is_operator(nickName.toStdString())) {
+            statusBar()->showMessage(tr("Only room operators can set the room's backdrop"));
+            return;
+        }
+        if (!maySendTo(currentChannel.toStdString())) return;
+        const auto key = comic_data::backdrop_key(canvas->currentBackdrop().toStdString());
+        if (key.empty()) return;
+        for (const auto& line : comic_data::backdrop_messages(key))
+            if (!sendRawBytes("PRIVMSG " + currentChannel.toUtf8() + " :" + QByteArray::fromStdString(line))) return;
+        statusBar()->showMessage(tr("Sent the backdrop %1 to %2").arg(QString::fromStdString(key), currentChannel));
     }
     void sendMessage(QScrollArea *scroll) {
         if (scripts && editingId.isEmpty()) {

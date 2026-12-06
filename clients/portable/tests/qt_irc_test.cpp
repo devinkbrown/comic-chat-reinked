@@ -504,6 +504,82 @@ static bool dialogFlow(QApplication& app, const QString& folder) {
 
 // Flood protection on: a flooding host is ignored and the user told once;
 // typed lines go out in a burst and then at the server's pace.
+// The original's room backdrop (operators only) and profiles (protsupp.cpp).
+static bool backdropProfileFlow(QApplication& app) {
+    QSettings().setValue("profile", "I draw the comics");
+    QTcpServer server;
+    if (!server.listen(QHostAddress::LocalHost, 0)) return false;
+    QByteArray received;
+    QPointer<QTcpSocket> peer;
+    QObject::connect(&server, &QTcpServer::newConnection, &app, [&] {
+        peer = server.nextPendingConnection();
+        QObject::connect(peer, &QTcpSocket::readyRead, &app, [&] { received += peer->readAll(); });
+    });
+    ChatWindow window;
+    window.show();
+    QTimer::singleShot(0, &window, [&] {
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        dialog->findChild<QLineEdit*>("ircServer")->setText("127.0.0.1");
+        dialog->findChild<QSpinBox*>("ircPort")->setValue(server.serverPort());
+        dialog->findChild<QLineEdit*>("ircNickname")->setText("Guest");
+        dialog->findChild<QLineEdit*>("ircChannel")->setText("#room");
+        dialog->findChild<QCheckBox*>("ircTls")->setChecked(false);
+        dialog->accept();
+    });
+    for (auto* action : window.findChildren<QAction*>())
+        if (action->text() == "Connect") { action->trigger(); break; }
+    auto step = [](const char* what) { std::cerr << "Backdrop/profile: " << what << std::endl; return false; };
+    auto action = [&](const QString& text) {
+        for (auto* a : window.findChildren<QAction*>()) if (a->text() == text) { a->trigger(); return true; }
+        return false;
+    };
+    auto synced = [&](int n) {
+        const auto id = QByteArray::number(n);
+        peer->write("PING :sync" + id + "\r\n");
+        return waitFor(app, [&] { return received.contains("PONG :sync" + id + "\r\n"); });
+    };
+    if (!waitFor(app, [&] { return peer && received.contains("CAP LS 302\r\n"); })) return step("no CAP LS");
+    peer->write(":s CAP * LS :server-time\r\n");
+    if (!waitFor(app, [&] { return received.contains("CAP REQ"); })) return step("caps not requested");
+    peer->write(":s CAP * ACK :server-time\r\n:s 001 Guest :welcome\r\n");
+    if (!waitFor(app, [&] { return received.contains("JOIN #room\r\n"); })) return step("no JOIN");
+    peer->write(":Guest!u@h JOIN #room\r\n:s 353 Guest = #room :@Op Plain Guest\r\n:s 366 Guest #room :End\r\n");
+    auto* chooser = window.findChild<QComboBox*>("backdropChooser");
+    auto* canvas = dynamic_cast<ComicCanvas*>(window.findChild<QWidget*>("transcriptCanvas"));
+    if (!chooser || !canvas || !synced(1)) return step("not joined");
+    const auto shown = canvas->messageCount();
+    // Only an operator's backdrop counts, and the lines never become panels.
+    peer->write(":Plain!u@h PRIVMSG #room :# BDrop2: space.bgb,\r\n");
+    if (!synced(2) || canvas->currentBackdrop() != "room") return step("non-operator changed the backdrop");
+    peer->write(":Op!u@h PRIVMSG #room :# BDrop2: field.bgb,\r\n:Op!u@h PRIVMSG #room :# BDrop:  field\r\n");
+    if (!synced(3) || canvas->currentBackdrop() != "field" || chooser->currentText() != "field") return step("operator backdrop not applied");
+    if (canvas->messageCount() != shown) return step("backdrop lines shown");
+    peer->write(":Op!u@h PROP #room bk :clouds.bgb,\r\n");
+    if (!synced(4) || canvas->currentBackdrop() != "clouds") return step("room property not applied");
+    // Sending needs operator status.
+    received.clear();
+    if (!action("Send &Backdrop to Room") || !synced(5) || received.contains("BDrop")) return step("sent without operator status");
+    peer->write(":Op!u@h MODE #room +o Guest\r\n");
+    if (!synced(6) || !action("Send &Backdrop to Room") ||
+        !waitFor(app, [&] { return received.contains("PRIVMSG #room :# BDrop2: clouds.bgb,\r\nPRIVMSG #room :# BDrop:  clouds\r\n"); }))
+        return step("operator backdrop not sent");
+    // Profiles: ours on request, theirs only when asked for.
+    peer->write(":Plain!u@h PRIVMSG Guest :# GetInfo\r\n");
+    if (!waitFor(app, [&] { return received.contains("PRIVMSG Plain :# HeresInfo: I draw the comics\r\n"); })) return step("profile not answered");
+    peer->write(":Plain!u@h PRIVMSG Guest :# HeresInfo: unasked\r\n");
+    if (!synced(7) || window.statusBar()->currentMessage().contains("unasked")) return step("unasked profile shown");
+    auto* members = window.findChild<QListWidget*>("memberList");
+    const auto found = members ? members->findItems("Plain", Qt::MatchExactly) : QList<QListWidgetItem*>{};
+    if (found.isEmpty()) return step("member missing");
+    members->setCurrentItem(found.front());
+    if (!action("Get &Profile") || !waitFor(app, [&] { return received.contains("PRIVMSG Plain :# GetInfo\r\n"); })) return step("profile not requested");
+    peer->write(":Plain!u@h PRIVMSG Guest :# HeresInfo: Likes long walks\r\n");
+    if (!waitFor(app, [&] { return window.statusBar()->currentMessage() == "Plain's profile:  Likes long walks"; })) return step("profile not shown");
+    QSettings().remove("profile");
+    return true;
+}
+
 static bool floodFlow(QApplication& app) {
     QSettings().setValue("chat/flood", "enabled=1 pace=1");
     QTcpServer server;
@@ -1481,6 +1557,7 @@ int main(int argc, char **argv) {
     if (!scramFlow(app, true)) { std::cerr << "Onyx two-factor login test failed" << std::endl; return 36; }
     if (!dialogFlow(app, scriptFolder.path())) { std::cerr << "Flood and script dialog test failed" << std::endl; return 94; }
     if (!floodFlow(app)) { std::cerr << "Flood protection test failed" << std::endl; return 93; }
+    if (!backdropProfileFlow(app)) { std::cerr << "Backdrop and profile test failed" << std::endl; return 95; }
     if (!scriptFlow(app, scriptFolder.path())) { std::cerr << "Script test failed" << std::endl; return 91; }
     if (!messagingFlow(app)) { std::cerr << "Typing, reply, reaction and edit test failed" << std::endl; return 81; }
     std::cout << "Qt IRC, TLS certificate verification and SASL account flows passed\n";

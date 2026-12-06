@@ -2,6 +2,7 @@
 // Comic Chat for GTK 4: the original client's layout with native GTK
 // widgets. The comic page comes from the shared engine; the connection uses
 // GIO's GSocketClient, which races IPv6 and IPv4 (Happy Eyeballs, RFC 8305).
+#include "../../comic_data.h"
 #include "../comic_engine.h"
 #include "../irc_session.h"
 #include "../script_host.h"
@@ -214,6 +215,14 @@ public:
     void showConnectDialog(std::optional<SavedServer> preset = std::nullopt);
     void showFloodDialog();
     void showScriptsDialog();
+    void showProfileDialog();
+    // Room > Send Backdrop to Room: the original's operator backdrop sync.
+    void syncBackdrop() {
+        if (!session || session->channel().empty()) { appendStatus("Join a room first"); return; }
+        const std::string backdrop = engine.backdrop();
+        if (session->syncBackdrop(backdrop)) appendStatus("Sent the backdrop " + backdrop + " to " + session->channel());
+        else appendStatus("Only room operators can set the room's backdrop");
+    }
     void connectTo(const SavedServer& server, const std::string& nick);
     void quitServer() { if (session) session->quit(); }
 
@@ -541,9 +550,17 @@ private:
         if (!nick) return;
         gtk_flow_box_select_child(GTK_FLOW_BOX(memberList), child);
         const auto items = scriptMenu("nicklist", {nick});
-        if (items.empty()) return;
         GMenu* model = g_menu_new();
-        fillMenu(model, items);
+        GMenuItem* profile = g_menu_item_new("Get _Profile", nullptr);
+        g_menu_item_set_action_and_target_value(profile, "win.get-profile", g_variant_new_string(nick));
+        g_menu_append_item(model, profile);
+        g_object_unref(profile);
+        if (!items.empty()) {
+            GMenu* scripted = g_menu_new();
+            fillMenu(scripted, items);
+            g_menu_append_section(model, nullptr, G_MENU_MODEL(scripted));
+            g_object_unref(scripted);
+        }
         GtkWidget* popover = gtk_popover_menu_new_from_model(G_MENU_MODEL(model));
         g_object_unref(model);
         gtk_widget_set_parent(popover, memberList);
@@ -876,6 +893,19 @@ private:
         e.closed = [this](const std::string&) { closeConnection(); };
         e.announce = [this] { return engine.announcement(); };
         e.character = [this] { return engine.characterName(); };
+        e.profile = [] { return configString("profile", "text"); };
+        e.profileArrived = [this](const std::string& nick, const std::string& profile) {
+            append(roomView, nick + "'s profile:  " + profile);
+            appendStatus(nick + "'s profile:  " + profile);
+        };
+        e.backdrop = [this](const std::string& who, const std::string& backdrop) {
+            if (!engine.setBackdrop(backdrop)) {
+                appendStatus((who.empty() ? std::string("This room") : who) + " uses the backdrop " + backdrop + ", which your art doesn't have");
+                return;
+            }
+            if (!who.empty()) append(roomView, who + " changed the room's backdrop to " + backdrop);
+            pageDirty = true;
+        };
         return e;
     }
 
@@ -911,6 +941,15 @@ void ChatWindow::addActions() {
         {"connect", +[](GSimpleAction*, GVariant*, gpointer self) { static_cast<ChatWindow*>(self)->showConnectDialog(); }, nullptr, nullptr, nullptr, {}},
         {"flood", +[](GSimpleAction*, GVariant*, gpointer self) { static_cast<ChatWindow*>(self)->showFloodDialog(); }, nullptr, nullptr, nullptr, {}},
         {"scripts", +[](GSimpleAction*, GVariant*, gpointer self) { static_cast<ChatWindow*>(self)->showScriptsDialog(); }, nullptr, nullptr, nullptr, {}},
+        {"profile", +[](GSimpleAction*, GVariant*, gpointer self) { static_cast<ChatWindow*>(self)->showProfileDialog(); }, nullptr, nullptr, nullptr, {}},
+        {"sync-backdrop", +[](GSimpleAction*, GVariant*, gpointer self) { static_cast<ChatWindow*>(self)->syncBackdrop(); }, nullptr, nullptr, nullptr, {}},
+        {"get-profile", +[](GSimpleAction*, GVariant* nick, gpointer self) {
+            auto* w = static_cast<ChatWindow*>(self);
+            if (!w->session || !nick) return;
+            const std::string who = g_variant_get_string(nick, nullptr);
+            w->session->requestProfile(who);
+            w->appendStatus("Asked " + who + " for their profile");
+        }, "s", nullptr, nullptr, {}},
         {"script-menu", +[](GSimpleAction*, GVariant* id, gpointer self) {
             auto* w = static_cast<ChatWindow*>(self);
             if (w->scripts) w->scripts->runMenu(g_variant_get_int32(id));
@@ -1071,6 +1110,39 @@ void confirm(GtkWidget* parent, const std::string& question, const char* yes, st
         gtk_window_destroy(GTK_WINDOW(dialog));
     }), dialog);
     gtk_window_present(GTK_WINDOW(dialog));
+}
+
+// Your profile: what others see when they ask for it ("# GetInfo").
+void ChatWindow::showProfileDialog() {
+    GtkWidget* ask = modalWindow(window, "Your Profile", 440, -1);
+    GtkWidget* form = paddedBox(ask);
+    GtkWidget* note = leftLabel("People in a room see this when they ask for your profile.");
+    gtk_label_set_wrap(GTK_LABEL(note), TRUE);
+    gtk_box_append(GTK_BOX(form), note);
+    GtkWidget* entry = gtk_entry_new();
+    gtk_entry_set_max_length(GTK_ENTRY(entry), int(comic_data::max_profile));
+    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), std::string(comic_data::default_profile).c_str());
+    gtk_editable_set_text(GTK_EDITABLE(entry), configString("profile", "text").c_str());
+    gtk_widget_set_hexpand(entry, TRUE);
+    gtk_box_append(GTK_BOX(form), entry);
+    GtkWidget* buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    GtkWidget* cancel = gtk_button_new_with_mnemonic("_Cancel");
+    GtkWidget* ok = gtk_button_new_with_mnemonic("_Save");
+    gtk_widget_add_css_class(ok, "suggested-action");
+    gtk_box_append(GTK_BOX(buttons), cancel);
+    gtk_box_append(GTK_BOX(buttons), ok);
+    gtk_box_append(GTK_BOX(form), buttons);
+    g_object_set_data(G_OBJECT(ask), "entry", entry);
+    g_signal_connect_swapped(cancel, "clicked", G_CALLBACK(gtk_window_destroy), ask);
+    auto save = +[](GtkWidget*, gpointer ask) {
+        GtkWidget* entry = GTK_WIDGET(g_object_get_data(G_OBJECT(ask), "entry"));
+        setConfigString("profile", "text", gtk_editable_get_text(GTK_EDITABLE(entry)));
+        gtk_window_destroy(GTK_WINDOW(ask));
+    };
+    g_signal_connect(ok, "clicked", G_CALLBACK(save), ask);
+    g_signal_connect(entry, "activate", G_CALLBACK(save), ask);
+    gtk_window_present(GTK_WINDOW(ask));
 }
 
 void ChatWindow::showFloodDialog() {
@@ -1923,8 +1995,10 @@ GMenu* buildMenu() {
     submenu("_View", view);
     GMenu* room = g_menu_new();
     section(room, {{"_Join Room…", "win.join"}, {"_Leave Room", "win.leave"}});
+    section(room, {{"Send _Backdrop to Room", "win.sync-backdrop"}});
     submenu("_Room", room);
     GMenu* tools = g_menu_new();
+    section(tools, {{"Your _Profile…", "win.profile"}});
     section(tools, {{"_Flood Protection…", "win.flood"}, {"_Scripts…", "win.scripts"}});
     g_scriptCommands = g_menu_new();
     g_menu_append_submenu(tools, "Script _Commands", G_MENU_MODEL(g_scriptCommands));

@@ -52,6 +52,13 @@ properties.
   Square and Soft.
 - **Remastered heads everywhere**: member lists and title-panel casts use the
   remastered colour faces.
+- **Room backdrops and profiles, as in the original**: the Qt, GTK and Mac
+  clients now speak the rest of the original's comic data. They tell the room
+  your character when you join, and a room operator can give everyone the
+  same backdrop with **Room > Send Backdrop to Room** (backdrops from anyone
+  else are ignored, as before). Set **Tools > Your Profile** and use **Get
+  Profile** on a member to read theirs. Older Comic Chat clients understand
+  all of it.
 
 ### Look and feel
 

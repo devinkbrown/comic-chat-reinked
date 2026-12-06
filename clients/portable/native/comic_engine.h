@@ -50,7 +50,9 @@ public:
     void setPanelColumns(int columns);
     // Smallest automatic panel: 0 small, 1 classic, 2 large.
     void setPanelSize(int size);
-    void setBackdrop(const std::string& name);
+    // False for a backdrop the art does not have.
+    bool setBackdrop(const std::string& name);
+    std::string backdrop() const;
     std::vector<std::string> backdrops() const;
 
     void beginChannel(const std::string& localNick);
