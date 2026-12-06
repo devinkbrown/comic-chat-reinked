@@ -22,6 +22,7 @@
 #include "colordlg.h"
 #include "protsupp.h"
 #include "whisprbx.h"
+#include "mfcscript.h"
 #include <imm.h>
 
 #ifdef _DEBUG
@@ -239,7 +240,7 @@ void CSayCtrl::OnChar(UINT nChar, UINT nRepCnt, UINT nFlags)
 		if (m_bWhisperSay) 
 			bZap = bWhisperInBox("", str, prgdwFormatting, BM_WHISPER);
 		else 
-			bZap = bChatSendText(str, BM_SAY, TRUE, prgdwFormatting);
+			bZap = ScriptsInput(str) || bChatSendText(str, BM_SAY, TRUE, prgdwFormatting);
 
 		//if (bZap)	// Attention! window may have been destroyed by a /part or /join command!
 		//	bEmptyAndIndent();

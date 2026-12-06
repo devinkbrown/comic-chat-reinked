@@ -16,6 +16,7 @@
 extern "C" BOOLEAN NTAPI SystemFunction036(PVOID buffer, ULONG length);
 #pragma comment(lib, "advapi32.lib")
 #include "chatprot.h"
+#include "mfcscript.h"
 #include "chat.h"
 #include "chatdoc.h"
 #include "ircsock.h"
@@ -1438,6 +1439,7 @@ void CIrcSocket::ResetDeviceReview() {
 #endif
 }
 void CIrcSocket::Close() {
+    if (m_hSocket != INVALID_SOCKET) ScriptsDisconnected();
     m_extendedRoomFrame.clear();
     ResetDeviceReview();
     CClassicIrcTransport::Close();
@@ -2074,6 +2076,10 @@ void CIrcSocket::ProcessMessage(char *szLine) {
     std::string locked;
     if (FilterRoomTraffic(szLine,locked)) return;
     if (FloodBlocked(szLine)) return;
+    // Scripts see the line first, so a ^ handler can hide it; what they say
+    // about it goes out once the client has shown it.
+    struct ScriptScope { ~ScriptScope() { ScriptsLineDone(); } } scriptScope;
+    if (ScriptsIncoming(szLine)) return;
 
 	IRCPARSE	parse;
 	CIrcPrint	ircPrint;

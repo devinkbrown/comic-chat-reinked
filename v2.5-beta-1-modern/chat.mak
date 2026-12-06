@@ -174,6 +174,11 @@ ZLIB_LIB=zlib.lib
 CPP_PROJ=/std:c++latest /nologo $(CPP_CFG) $(REVIEW_CPP) $(GROUP_CPP) $(POSE_CPP) $(VIEW_CPP) $(NAV_CPP) $(LATIN_CPP) $(PAIR_CPP) /W3 /GX /Zi /Zc:forScope- /Zc:strictStrings- /D "WIN32" /D "_WINDOWS" /D "_MBCS" $(CPP_ARCH) \
  /I "." /I "$(ARTINC)" /Fo"$(INTDIR)\\" /Fd"$(INTDIR)\\" /c
 
+# Scripting is shared with the portable clients and written for standard C++
+# (for-loop scope, conforming strings), so it does not take the legacy flags.
+SCRIPT_PROJ=/std:c++latest /nologo $(CPP_CFG) /W3 /EHsc /Zi /D "WIN32" /D "_WINDOWS" $(CPP_ARCH) \
+ /I "." /Fo"$(INTDIR)\\" /Fd"$(INTDIR)\\" /c
+
 C_PROJ=/nologo $(CPP_CFG) /W3 /GX /Zi /Zc:forScope- /Zc:strictStrings- /D "WIN32" /D "_WINDOWS" /D "_MBCS" \
  /I "." /I "$(ARTINC)" /Fo"$(INTDIR)\\" /Fd"$(INTDIR)\\" /c
 
@@ -236,6 +241,10 @@ OBJS= $(VIEW_OBJ) $(NAV_OBJ) $(PAIR_OBJ) \
 	"$(INTDIR)\ircv3.obj" \
 	"$(INTDIR)\sysinfo.obj" \
 	"$(INTDIR)\floodguard.obj" \
+	"$(INTDIR)\scripting.obj" \
+	"$(INTDIR)\msl.obj" \
+	"$(INTDIR)\script_process.obj" \
+	"$(INTDIR)\script_api.obj" \
 	"$(INTDIR)\MainFrm.obj" \
 	"$(INTDIR)\memblst.obj" \
 	"$(INTDIR)\mfcbind.obj" \
@@ -246,6 +255,7 @@ OBJS= $(VIEW_OBJ) $(NAV_OBJ) $(PAIR_OBJ) \
 	"$(INTDIR)\PageView.obj" \
 	"$(INTDIR)\panel.obj" \
 	"$(INTDIR)\print.obj" \
+	"$(INTDIR)\mfcscript.obj" \
 	"$(INTDIR)\proppage.obj" \
 	"$(INTDIR)\protsupp.obj" \
 	"$(INTDIR)\query.obj" \
@@ -375,6 +385,18 @@ icchat_i.c icchat.h : base\icchat.idl
 
 "$(INTDIR)\floodguard.obj" : ..\portable-client\floodguard.cpp ..\portable-client\floodguard.h
 	$(CPP) $(CPP_PROJ) ..\portable-client\floodguard.cpp
+
+"$(INTDIR)\scripting.obj" : ..\portable-client\scripting.cpp ..\portable-client\scripting.h ..\portable-client\msl.h ..\portable-client\script_api.h ..\portable-client\script_process.h ..\portable-client\ircv3.h
+	$(CPP) $(SCRIPT_PROJ) ..\portable-client\scripting.cpp
+
+"$(INTDIR)\msl.obj" : ..\portable-client\msl.cpp ..\portable-client\msl.h ..\portable-client\scripting.h
+	$(CPP) $(SCRIPT_PROJ) ..\portable-client\msl.cpp
+
+"$(INTDIR)\script_process.obj" : ..\portable-client\script_process.cpp ..\portable-client\script_process.h
+	$(CPP) $(SCRIPT_PROJ) ..\portable-client\script_process.cpp
+
+"$(INTDIR)\script_api.obj" : ..\portable-client\script_api.cpp ..\portable-client\script_api.h
+	$(CPP) $(SCRIPT_PROJ) ..\portable-client\script_api.cpp
 
 "$(INTDIR)\ircsock.obj" : ..\portable-client\ircv3.h
 

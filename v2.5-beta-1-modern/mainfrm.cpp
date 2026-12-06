@@ -28,6 +28,7 @@
 #pragma comment(lib, "uxtheme.lib")
 #include "memblst.h"
 #include "protsupp.h"
+#include "mfcscript.h"
 
 #ifdef _DEBUG
 #define new DEBUG_NEW
@@ -239,6 +240,7 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpCreateStruct)
 		PostMessage(WM_HIDE_CHILD_MENU);	// after LoadFrame has noted the default menu
 	}
 
+	ScriptsStart(this);
 	return 0;
 }
 
@@ -293,6 +295,8 @@ void CMainFrame::OnClose()
 	// Settings are saved from the first connection (its nickname and so on).
 	SetCurrentConnection(ConnectionAt(0));
 	theApp.SaveToReg(FALSE /*bShort*/);
+	KillTimer(ID_SCRIPT_TICK);
+	ScriptsStop();
 	CMDIFrameWnd::OnClose();
 }
 
@@ -696,6 +700,9 @@ void CMainFrame::OnTimer(UINT_PTR nIDEvent)
         break;
     case ID_FLOOD_PACE:
         serverConn.SendPacedLines();
+        break;
+    case ID_SCRIPT_TICK:
+        ScriptsTick();
         break;
     case ID_SECOND_FACTOR:
         ConnectionTimerWindow()->KillTimer(ID_SECOND_FACTOR);

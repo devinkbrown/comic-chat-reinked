@@ -1,0 +1,20 @@
+// Scripting in the Windows client: mIRC scripts run inside the client, and
+// Python, JavaScript, Java and Rust scripts as their own processes (see
+// ../portable-client/scripting.h). Scripts live in %APPDATA%\Comic Chat\Scripts.
+#pragma once
+
+#define ID_SCRIPT_TICK 32494  // the main window's timer for scripts
+
+void ScriptsStart(CWnd* timerOwner);
+void ScriptsStop();
+// Each server line, after flood protection. TRUE when a script hid it.
+BOOL ScriptsIncoming(const char* line);
+// After the client has handled the line: what scripts said about it goes out.
+void ScriptsLineDone();
+// What the user typed in a room. TRUE when scripts handled it.
+BOOL ScriptsInput(const CString& text);
+void ScriptsTick();
+void ScriptsDisconnected();
+// The scripts dialog needs the manager itself.
+namespace comic_script { class Manager; }
+comic_script::Manager* Scripts();

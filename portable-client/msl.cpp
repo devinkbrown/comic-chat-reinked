@@ -2808,7 +2808,7 @@ bool MircEngine::Impl::builtin(const std::string& name, Call& c, std::string& ou
             if (c.prop == "reps") return text(std::to_string(t->second.reps));
             if (c.prop == "delay") return text(numberText(t->second.delayMs / 1000.0));
             if (c.prop == "com") return text(t->second.command);
-            if (c.prop == "secs") return text(numberText(std::max<long long>(0, t->second.nextMs - nowMs) / 1000));
+            if (c.prop == "secs") return text(numberText(static_cast<double>(std::max<long long>(0, t->second.nextMs - nowMs) / 1000)));
             return text(t->first);
         }
         break;

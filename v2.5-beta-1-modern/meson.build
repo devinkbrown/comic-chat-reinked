@@ -103,6 +103,11 @@ foreach name : ['uuid', 'secur32', 'comctl32', 'ole32', 'oleaut32', 'oldnames',
 endforeach
 manifest = files('chat-dpi.manifest')
 cpp_flags = flags + ['/Zc:forScope-', '/Zc:strictStrings-']
+# Scripting, shared with the portable clients, keeps standard C++ rules.
+scripting = static_library('comic_mfc_script',
+  run_command(python, inputs, 'scripting', files('chat.mak'), check: true).stdout().strip().split('\n'),
+  cpp_args: flags + ['/EHsc'])
+link_targets += scripting
 native_deps = declare_dependency(include_directories: includes, dependencies: libs, link_with: link_targets,
   link_args: ['/FORCE:MULTIPLE', '/NODEFAULTLIB:libc', '/LIBPATH:' + mfc_lib, zlib])
 app = executable('CChat', sources, midl[0], midl[1], resources, dependencies: native_deps,
