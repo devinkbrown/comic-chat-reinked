@@ -145,6 +145,29 @@ int main() {
         CHECK(guard.sendDelay(400, now).count() == 0);
     }
 
+    // Settings saved as one line come back the same; bad values are clamped
+    // or skipped, and a full burst returns after signing in.
+    {
+        Settings custom;
+        custom.enabled = false;
+        custom.pace = false;
+        custom.lines = 12;
+        custom.ignoreMinutes = 0;
+        custom.ctcpSeconds = 30;
+        const Settings back = load(save(custom));
+        CHECK(!back.enabled && !back.pace && back.lines == 12 && back.ignoreMinutes == 0 && back.ctcpSeconds == 30);
+        CHECK(back.bytes == Settings{}.bytes);
+        const Settings odd = load("lines=1 bytes=99999999999 junk ctcps=-3 unknown=5 roomLines=40");
+        CHECK(odd.lines == 2 && odd.bytes == Settings{}.bytes && odd.ctcps == Settings{}.ctcps && odd.roomLines == 40);
+        CHECK(load("").enabled && load("").pace);
+        Guard guard;
+        const auto now = Clock::now();
+        for (int i = 0; i < 6; ++i) guard.sent(100, now);
+        CHECK(guard.sendDelay(100, now).count() > 0);
+        guard.restartPacing();
+        CHECK(guard.sendDelay(100, now).count() == 0);
+    }
+
     if (failures) std::fprintf(stderr, "%d check(s) failed\n", failures);
     else std::printf("flood guard: all checks passed\n");
     return failures ? 1 : 0;

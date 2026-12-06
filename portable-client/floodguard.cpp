@@ -353,4 +353,44 @@ std::vector<std::string> command(Guard& guard, std::string_view name, std::strin
     return {};
 }
 
+namespace {
+struct Field { const char* name; int Settings::*value; int low, high; };
+constexpr Field kFields[] = {
+    {"lines", &Settings::lines, 2, 1000}, {"lineSeconds", &Settings::lineSeconds, 1, 3600},
+    {"bytes", &Settings::bytes, 100, 100000}, {"byteSeconds", &Settings::byteSeconds, 1, 3600},
+    {"repeats", &Settings::repeats, 2, 1000}, {"repeatSeconds", &Settings::repeatSeconds, 1, 3600},
+    {"spam", &Settings::spam, 2, 1000}, {"spamSeconds", &Settings::spamSeconds, 1, 3600},
+    {"ctcps", &Settings::ctcps, 1, 1000}, {"ctcpSeconds", &Settings::ctcpSeconds, 1, 3600},
+    {"nicks", &Settings::nicks, 1, 1000}, {"nickSeconds", &Settings::nickSeconds, 1, 3600},
+    {"cycles", &Settings::cycles, 1, 1000}, {"cycleSeconds", &Settings::cycleSeconds, 1, 3600},
+    {"roomLines", &Settings::roomLines, 2, 10000}, {"roomSeconds", &Settings::roomSeconds, 1, 3600},
+    {"newcomerSeconds", &Settings::newcomerSeconds, 0, 3600}, {"ignoreMinutes", &Settings::ignoreMinutes, 0, 10080},
+};
+} // namespace
+
+std::string save(const Settings& settings) {
+    std::string out = std::string("enabled=") + (settings.enabled ? "1" : "0") + " pace=" + (settings.pace ? "1" : "0");
+    for (const auto& field : kFields) out += std::string(" ") + field.name + "=" + std::to_string(settings.*field.value);
+    return out;
+}
+
+Settings load(std::string_view text) {
+    Settings settings;
+    while (!text.empty()) {
+        const size_t space = text.find(' ');
+        const std::string_view pair = text.substr(0, space);
+        text = space == std::string_view::npos ? std::string_view() : text.substr(space + 1);
+        const size_t equals = pair.find('=');
+        if (equals == std::string_view::npos) continue;
+        const std::string_view name = pair.substr(0, equals), value = pair.substr(equals + 1);
+        if (value.empty() || value.size() > 9 || value.find_first_not_of("0123456789") != std::string_view::npos) continue;
+        const int number = std::stoi(std::string(value));
+        if (name == "enabled") { settings.enabled = number != 0; continue; }
+        if (name == "pace") { settings.pace = number != 0; continue; }
+        for (const auto& field : kFields)
+            if (name == field.name) settings.*field.value = std::clamp(number, field.low, field.high);
+    }
+    return settings;
+}
+
 } // namespace comic_flood

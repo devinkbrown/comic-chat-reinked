@@ -1157,13 +1157,16 @@ static bool PacedLine(const char* line) {
 // encrypted rooms, go at once. Lines that wait are checked again when sent.
 BOOL CIrcSocket::QueuePacedLine(const char* line) {
     if (!line) return FALSE;
-    if (!m_floodState->guard.settings().pace || !PacedLine(line) || m_roomPolicies->active() ||
-        (m_floodState->waiting.empty() && m_floodState->guard.sendDelay(strlen(line)).count() == 0))
+    // Only what you send uses the allowance; protocol replies do not.
+    const bool paced = PacedLine(line);
+    if (!m_floodState->guard.settings().pace || !paced || m_roomPolicies->active() ||
+        (m_floodState->waiting.empty() && m_floodState->guard.sendDelay(strlen(line)).count() == 0)) {
+        if (paced) m_floodState->guard.sent(strlen(line));
         return QueueLine(line);
+    }
     if (m_floodState->waiting.size() >= 200) return FALSE;
+    // No status message: the status bar carries the connection's own state.
     m_floodState->waiting.push_back(line);
-    if (auto* frame = DYNAMIC_DOWNCAST(CFrameWnd, AfxGetMainWnd()))
-        frame->SetMessageText("Sending at a safe pace so the server does not disconnect you for flooding.");
     if (m_floodState->waiting.size() == 1) SendPacedLines();
     return TRUE;
 }
@@ -1181,6 +1184,7 @@ void CIrcSocket::SendPacedLines() {
         }
         const std::string next = m_floodState->waiting.front();
         m_floodState->waiting.pop_front();
+        m_floodState->guard.sent(bytes);
         QueueLine(next.c_str());
     }
 }
@@ -1300,7 +1304,6 @@ BOOL CIrcSocket::QueueLine(const char* line) {
         return FALSE;
     }
     if (HasQueuedOutput() && !m_roomPolicies->queued_allowed()) {FailWrite(WSAEACCES); return FALSE;}
-    m_floodState->guard.sent(strlen(line));
     const BOOL accepted=CClassicIrcTransport::QueueLine(line);
     if (accepted) NoteSentLine(line);
     if (!HasQueuedOutput()) m_roomPolicies->output_drained();

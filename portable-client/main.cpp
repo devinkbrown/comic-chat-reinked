@@ -1,6 +1,7 @@
 #include <QApplication>
 #include "sysinfo.h"
 #include "floodguard.h"
+#include "scripting.h"
 #include <deque>
 #include "version.h"
 #include <QPointer>
@@ -437,8 +438,11 @@ public:
         });
         connect(&authTimer, &QTimer::timeout, this, [this] { failAuthentication("Account authentication timed out"); });
         statusBar()->showMessage("Disconnected · choose Connect to enter an IRC server");
+        startScripts();
     }
     ~ChatWindow() override {
+        scriptTimer.stop();
+        if (scripts) scripts->stop();
         retireCall();
         eraseBytes(attachmentToken);
         eraseBytes(authSecret);
@@ -1468,7 +1472,7 @@ private:
         statBytesIn = statBytesOut = statLinesIn = statLinesOut = 0;
         connectedClock.invalidate();
         flood.reset();
-        flood.settings().enabled = QSettings().value("chat/floodProtection", true).toBool();
+        loadFloodSettings();
         pacedLines.clear();
         paceTimer.stop();
         if (!socket) {
@@ -1478,6 +1482,7 @@ private:
             connect(socket, &QTcpSocket::readyRead, this, [this] { readServer(); });
             connect(socket,&QTcpSocket::bytesWritten,this,[this](qint64){if(socket && !socket->bytesToWrite())groupQueued=false;});
             connect(socket, &QTcpSocket::disconnected, this, [this] {
+                if (scripts) scripts->disconnected();
                 retireCall();
                 const bool truncated = useTls && secureReady && !closing;
                 attachmentTimer.stop();
@@ -1894,7 +1899,8 @@ private:
             if (roomContent && !maySendTo(word())) return false;
         }
         // Protected (Onyx) rooms keep their own strict ordering and are not paced.
-        if (pacedCommand(bytes) && flood.settings().pace && !roomPolicy.active() &&
+        const bool paced = pacedCommand(bytes);
+        if (paced && flood.settings().pace && !roomPolicy.active() &&
             (!pacedLines.empty() || flood.sendDelay(std::size_t(bytes.size()) + 2).count() > 0)) {
             if (pacedLines.size() >= 200) { statusBar()->showMessage(tr("Too many lines are waiting to be sent")); return false; }
             // No status message: the status bar carries sign-in and room state,
@@ -1903,7 +1909,8 @@ private:
             if (!paceTimer.isActive()) drainPaced();
             return true;
         }
-        flood.sent(std::size_t(bytes.size()) + 2);
+        // Only what you send uses the allowance; protocol replies do not.
+        if (paced) flood.sent(std::size_t(bytes.size()) + 2);
         if (!socket->bytesToWrite()) queuedRoom.clear();
         const bool sent=writeIrc(bytes + "\r\n");
         if (sent) ++statLinesOut;
@@ -1962,9 +1969,25 @@ private:
     bool floodCommand(const QString& name, const QString& rest) {
         for (const auto& reply : comic_flood::command(flood, name.toStdString(), rest.toStdString()))
             serverReply(QString::fromStdString(reply));
-        QSettings().setValue("chat/floodProtection", flood.settings().enabled);
+        saveFloodSettings();
         input->clear();
         return true;
+    }
+    // Flood settings live in one line ("chat/flood"); before there was one,
+    // only on or off was kept.
+    void loadFloodSettings() {
+        QSettings stored;
+        if (stored.contains("chat/flood")) {
+            flood.settings() = comic_flood::load(stored.value("chat/flood").toString().toStdString());
+        } else {
+            flood.settings() = {};
+            flood.settings().enabled = stored.value("chat/floodProtection", true).toBool();
+        }
+    }
+    void saveFloodSettings() {
+        QSettings stored;
+        stored.setValue("chat/flood", QString::fromStdString(comic_flood::save(flood.settings())));
+        stored.remove("chat/floodProtection");
     }
     bool queueArmor(const ArmorSession::Result &result) {
         if (result.error.isEmpty()) return queueWire(result.wire);
@@ -2354,10 +2377,16 @@ private:
             const auto change = session.receive(message);
             const auto who = QString::fromStdString(change.who);
             if (floodBlocked(message)) continue;
+            // Scripts see every line; a ^ handler can keep a message off screen.
+            if (scripts && scripts->incoming(line)) continue;
+            if (!socket || socket->state() == QAbstractSocket::UnconnectedState) return;
             if (command == "PING") {
                 if (!message.parameters.empty()) sendRaw("PONG :" + parameter(message.parameters.size() - 1));
             } else if (command == "001" && !registered) {
                 registered = true;
+                // Sign-in lines are not counted against the sending allowance:
+                // the burst is yours for joining and talking.
+                flood.restartPacing();
                 connectedClock.start();
                 if (change.kind == SessionKind::registered) nickName = QString::fromStdString(session.nick());
                 registrationServer = message.prefix;
@@ -2894,7 +2923,7 @@ private:
         }
         if (name.isEmpty() || name == "help") {
             serverReply(tr("Commands: /msg, /notice, /join, /part, /nick, /topic, /away, /back, /whois, /invite, "
-                           "/kick, /mode, /memo, /quote, /sysinfo, /uptime, /flood, /ignore, /unignore. "
+                           "/kick, /mode, /memo, /quote, /sysinfo, /uptime, /flood, /ignore, /unignore, /script. "
                            "Other commands go to the server as typed."));
             input->clear();
             return true;
@@ -3066,6 +3095,14 @@ private:
         composeMode = classic_wire::Mode::say;
     }
     void sendMessage(QScrollArea *scroll) {
+        if (scripts && editingId.isEmpty()) {
+            const QString typed = input->toPlainText().trimmed();
+            if (!typed.isEmpty() && !typed.contains('\n') && scripts->input(typed.toStdString())) {
+                input->clear();
+                typingActive = false;
+                return;
+            }
+        }
         if (runCommand()) return;
         if (!registered || !joined || currentChannel.isEmpty()) { statusBar()->showMessage("Join an IRC channel before sending messages"); return; }
         auto encoded=composerPayload();if(encoded.isEmpty())return;
@@ -3224,6 +3261,70 @@ private:
     bool scramAnswered = false, scramFinalAck = false, identifyPending = false;
     ircv3::Message welcomeMessage;
     QString serverName, nickName, pendingChannel, currentChannel;
+    // Scripts: mIRC scripts run inside; Python, JavaScript, Java and Rust
+    // scripts run as their own processes. What they send goes through the
+    // same pacing and encrypted-room checks as what you type.
+    struct ScriptHost final : comic_script::Host {
+        explicit ScriptHost(ChatWindow& window) : w(window) {}
+        ChatWindow& w;
+        bool online() const { return w.registered && !w.closing && w.socket && w.socket->state() == QAbstractSocket::ConnectedState; }
+        static bool oneLine(const std::string& text) { return text.find_first_of(std::string("\r\n\0", 3)) == std::string::npos; }
+        void say(const std::string& target, const std::string& text, bool action) override {
+            if (!online() || target.empty() || !oneLine(target + text)) return;
+            const std::string body = action ? "\001ACTION " + text + "\001" : text;
+            if (!w.sendRawBytes(QByteArray::fromStdString("PRIVMSG " + target + " :" + body))) return;
+            if (!w.capabilities.enabled("echo-message") && w.joined &&
+                QString::fromStdString(target).compare(w.currentChannel, Qt::CaseInsensitive) == 0)
+                w.canvas->addWireMessage(w.nickName, body);
+        }
+        void notice(const std::string& target, const std::string& text) override {
+            if (online() && !target.empty() && oneLine(target + text))
+                w.sendRawBytes(QByteArray::fromStdString("NOTICE " + target + " :" + text));
+        }
+        void raw(const std::string& line) override {
+            if (online() && !line.empty() && oneLine(line)) w.sendRawBytes(QByteArray::fromStdString(line));
+        }
+        void echo(const std::string& text) override { w.serverReply(QString::fromStdString(text)); }
+        bool command(const std::string& line) override {
+            const QString text = QString::fromStdString(line);
+            const QString name = text.section(' ', 0, 0).mid(1).toLower();
+            static const QStringList own{"msg", "query", "notice", "join", "j", "part", "leave", "nick", "topic", "away",
+                                         "back", "whois", "invite", "kick", "memo", "help"};
+            if (!text.startsWith('/') || !(own.contains(name) || comic_sysinfo::isCommand(name.toStdString()) ||
+                                           comic_flood::isCommand(name.toStdString())))
+                return false;
+            // The command reads the composer; keep what the user was typing.
+            QSignalBlocker quiet(w.input);
+            const QString draft = w.input->toPlainText();
+            w.input->setPlainText(text);
+            w.runCommand();
+            w.input->setPlainText(draft);
+            return true;
+        }
+        std::string me() const override { return w.nickName.toStdString(); }
+        std::string network() const override { return (w.networkName.isEmpty() ? w.serverName : w.networkName).toStdString(); }
+        std::string server() const override { return w.serverName.toStdString(); }
+        std::string activeChannel() const override { return w.joined ? w.currentChannel.toStdString() : std::string(); }
+        bool connected() const override { return online(); }
+        std::vector<comic_script::Member> members(const std::string& channel) const override {
+            std::vector<comic_script::Member> out;
+            if (!w.joined || QString::fromStdString(channel).compare(w.currentChannel, Qt::CaseInsensitive) != 0) return out;
+            for (const auto& nick : w.session.members()) out.push_back({nick, {}});
+            return out;
+        }
+        std::string clientVersion() const override { return COMIC_CHAT_PRODUCT_VERSION " (Qt)"; }
+    };
+    ScriptHost scriptHost{*this};
+    std::unique_ptr<comic_script::Manager> scripts;
+    QTimer scriptTimer;
+    void startScripts() {
+        QString folder = qEnvironmentVariable("COMIC_CHAT_SCRIPTS_DIR");
+        if (folder.isEmpty()) folder = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/scripts";
+        scripts = std::make_unique<comic_script::Manager>(scriptHost, QDir::toNativeSeparators(folder).toStdString());
+        scripts->start();
+        connect(&scriptTimer, &QTimer::timeout, this, [this] { if (scripts) scripts->tick(); });
+        scriptTimer.start(50);
+    }
     bool useTls = true, registered = false, joined = false;
     unsigned nickAttempts = 0;  // nicknames the server refused before registration
 };

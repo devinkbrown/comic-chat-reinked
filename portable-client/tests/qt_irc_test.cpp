@@ -372,6 +372,121 @@ static bool scramFlow(QApplication &app, bool twoFactor) {
     return window.statusBar()->currentMessage().contains("two-factor");
 }
 
+// A mIRC script in the scripts folder answers in the room, runs a typed
+// alias, and hides a message with a ^ handler; what it sends is paced and
+// checked like what the user types.
+static bool scriptFlow(QApplication& app, const QString& folder) {
+    QFile script(folder + "/room.mrc");
+    if (!script.open(QIODevice::WriteOnly)) return false;
+    script.write("on *:TEXT:!ping:#:{ msg # pong $nick }\n"
+                 "on ^*:TEXT:*secret*:#:{ haltdef }\n"
+                 "alias greet { msg $active Hello $iif($1,$1,room) $+ ! }\n");
+    script.close();
+    QTcpServer server;
+    if (!server.listen(QHostAddress::LocalHost, 0)) return false;
+    QByteArray received;
+    QPointer<QTcpSocket> peer;
+    QObject::connect(&server, &QTcpServer::newConnection, &app, [&] {
+        peer = server.nextPendingConnection();
+        QObject::connect(peer, &QTcpSocket::readyRead, &app, [&] { received += peer->readAll(); });
+    });
+    ChatWindow window;
+    window.show();
+    QTimer::singleShot(0, &window, [&] {
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        dialog->findChild<QLineEdit*>("ircServer")->setText("127.0.0.1");
+        dialog->findChild<QSpinBox*>("ircPort")->setValue(server.serverPort());
+        dialog->findChild<QLineEdit*>("ircNickname")->setText("Guest");
+        dialog->findChild<QLineEdit*>("ircChannel")->setText("#room");
+        dialog->findChild<QCheckBox*>("ircTls")->setChecked(false);
+        dialog->accept();
+    });
+    for (auto* action : window.findChildren<QAction*>())
+        if (action->text() == "Connect") { action->trigger(); break; }
+    auto step = [](const char* what) { std::cerr << "Scripts: " << what << std::endl; return false; };
+    if (!waitFor(app, [&] { return peer && received.contains("CAP LS 302\r\n"); })) return step("no CAP LS");
+    peer->write(":s CAP * LS :server-time\r\n");
+    if (!waitFor(app, [&] { return received.contains("CAP REQ"); })) return step("caps not requested");
+    peer->write(":s CAP * ACK :server-time\r\n:s 001 Guest :welcome\r\n");
+    if (!waitFor(app, [&] { return received.contains("JOIN #room\r\n"); })) return step("no JOIN");
+    peer->write(":Guest!u@h JOIN #room\r\n:s 353 Guest = #room :Guest bob\r\n:s 366 Guest #room :End\r\n");
+    auto* canvas = dynamic_cast<ComicCanvas*>(window.findChild<QWidget*>("transcriptCanvas"));
+    auto* composer = window.findChild<QTextEdit*>("ircComposer");
+    if (!canvas || !composer) return step("widgets missing");
+    if (!waitFor(app, [&] { return composer->isEnabled(); })) return step("composer disabled");
+    peer->write(":bob!u@h PRIVMSG #room :!ping\r\n");
+    if (!waitFor(app, [&] { return received.contains("PRIVMSG #room :pong bob\r\n"); })) return step("no reply to !ping");
+    const auto shown = canvas->messageCount();
+    peer->write(":bob!u@h PRIVMSG #room :a secret\r\n:bob!u@h PRIVMSG #room :out loud\r\n");
+    if (!waitFor(app, [&] { return canvas->messageCount() == shown + 1; })) return step("^ handler did not hide one message");
+    composer->setPlainText("/greet Bolo");
+    for (auto* button : window.findChildren<QPushButton*>())
+        if (button->text() == "Send") { button->click(); break; }
+    if (!waitFor(app, [&] { return received.contains("PRIVMSG #room :Hello Bolo!\r\n"); })) return step("alias not run");
+    if (!composer->toPlainText().isEmpty()) return step("composer not cleared");
+    QFile::remove(folder + "/room.mrc");
+    return true;
+}
+
+// Flood protection on: a flooding host is ignored and the user told once;
+// typed lines go out in a burst and then at the server's pace.
+static bool floodFlow(QApplication& app) {
+    QSettings().setValue("chat/flood", "enabled=1 pace=1");
+    QTcpServer server;
+    if (!server.listen(QHostAddress::LocalHost, 0)) return false;
+    QByteArray received;
+    QPointer<QTcpSocket> peer;
+    QObject::connect(&server, &QTcpServer::newConnection, &app, [&] {
+        peer = server.nextPendingConnection();
+        QObject::connect(peer, &QTcpSocket::readyRead, &app, [&] { received += peer->readAll(); });
+    });
+    ChatWindow window;
+    window.show();
+    QTimer::singleShot(0, &window, [&] {
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        dialog->findChild<QLineEdit*>("ircServer")->setText("127.0.0.1");
+        dialog->findChild<QSpinBox*>("ircPort")->setValue(server.serverPort());
+        dialog->findChild<QLineEdit*>("ircNickname")->setText("Guest");
+        dialog->findChild<QLineEdit*>("ircChannel")->setText("#room");
+        dialog->findChild<QCheckBox*>("ircTls")->setChecked(false);
+        dialog->accept();
+    });
+    for (auto* action : window.findChildren<QAction*>())
+        if (action->text() == "Connect") { action->trigger(); break; }
+    auto step = [](const char* what) { std::cerr << "Flood: " << what << std::endl; return false; };
+    if (!waitFor(app, [&] { return peer && received.contains("CAP LS 302" "\r\n"); })) return step("no CAP LS");
+    peer->write(":s CAP * LS :server-time" "\r\n");
+    if (!waitFor(app, [&] { return received.contains("CAP REQ"); })) return step("caps not requested");
+    peer->write(":s CAP * ACK :server-time" "\r\n" ":s 001 Guest :welcome" "\r\n");
+    if (!waitFor(app, [&] { return received.contains("JOIN #room" "\r\n"); })) return step("no JOIN");
+    peer->write(":Guest!u@h JOIN #room" "\r\n");
+    auto* canvas = dynamic_cast<ComicCanvas*>(window.findChild<QWidget*>("transcriptCanvas"));
+    auto* text = dynamic_cast<TextTranscript*>(window.findChild<QWidget*>("textTranscript"));
+    auto* composer = window.findChild<QTextEdit*>("ircComposer");
+    if (!canvas || !text || !composer) return step("widgets missing");
+    if (!waitFor(app, [&] { return composer->isEnabled(); })) return step("composer disabled");
+    const auto shown = canvas->messageCount();
+    QByteArray burst;
+    for (int i = 0; i < 12; ++i) burst += ":pest!p@flood.example PRIVMSG #room :line " + QByteArray::number(i) + "\r\n";
+    peer->write(burst);
+    if (!waitFor(app, [&] { return text->plainText().contains("ignoring *!*@flood.example (pest)"); })) return step("flooder not ignored");
+    if (canvas->messageCount() - shown > 8) return step("flood shown");
+    // Twelve typed lines: a burst goes at once, the rest wait their turn.
+    for (int i = 0; i < 12; ++i) {
+        composer->setPlainText(QStringLiteral("typed %1").arg(i));
+        for (auto* button : window.findChildren<QPushButton*>())
+            if (button->text() == "Send") { button->click(); break; }
+    }
+    app.processEvents();
+    if (!waitFor(app, [&] { return received.contains("PRIVMSG #room :typed 0" "\r\n"); })) return step("first line held");
+    if (received.contains("PRIVMSG #room :typed 11" "\r\n")) return step("not paced");
+    if (!waitFor(app, [&] { return received.contains("PRIVMSG #room :typed 6" "\r\n"); })) return step("pacing stalled");
+    QSettings().setValue("chat/flood", "enabled=0 pace=0");
+    return true;
+}
+
 // Typing status, replies, reactions and edits in an ordinary room.
 static bool messagingFlow(QApplication& app) {
     QTcpServer server;
@@ -865,6 +980,17 @@ int main(int argc, char **argv) {
 #endif
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
+    // Settings go to a folder of the test's own. Flood protection is off so the
+    // flows run at full speed with a chatty test server; floodFlow turns it on.
+    QTemporaryDir settingsFolder;
+    if (!settingsFolder.isValid()) return 92;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsFolder.path());
+    QSettings().setValue("chat/flood", "enabled=0 pace=0");
+    // Every window starts the scripts in this folder: none but the test's own.
+    QTemporaryDir scriptFolder;
+    if (!scriptFolder.isValid()) return 90;
+    qputenv("COMIC_CHAT_SCRIPTS_DIR", scriptFolder.path().toUtf8());
     if (!ModerationFixture::cacheFiles()) {std::cerr<<"Moderation storage isolation or retention failed\n";return 78;}
     const auto args = app.arguments();
     if(args.size()==3 && args[1]=="--live-onyx-group")return liveOnyxGroup(app,args[2].toUShort())?0:72;
@@ -1264,6 +1390,8 @@ int main(int argc, char **argv) {
     if (!accountFlow(app, "PLAIN", true, false)) { std::cerr << "Rejected SASL login test failed\n"; return 25; }
     if (!scramFlow(app, false)) { std::cerr << "SCRAM-SHA-256 login test failed" << std::endl; return 35; }
     if (!scramFlow(app, true)) { std::cerr << "Onyx two-factor login test failed" << std::endl; return 36; }
+    if (!floodFlow(app)) { std::cerr << "Flood protection test failed" << std::endl; return 93; }
+    if (!scriptFlow(app, scriptFolder.path())) { std::cerr << "Script test failed" << std::endl; return 91; }
     if (!messagingFlow(app)) { std::cerr << "Typing, reply, reaction and edit test failed" << std::endl; return 81; }
     std::cout << "Qt IRC, TLS certificate verification and SASL account flows passed\n";
     return 0;

@@ -88,6 +88,8 @@ public:
     // Outgoing: how long a line of this many bytes must wait; zero to send now.
     std::chrono::milliseconds sendDelay(std::size_t bytes, Clock::time_point now = Clock::now()) const;
     void sent(std::size_t bytes, Clock::time_point now = Clock::now());
+    // A full burst again, as after signing in: registration does not use it up.
+    void restartPacing() { penalty_ = {}; }
 
 private:
     struct Times {
@@ -123,5 +125,11 @@ std::vector<std::string> command(Guard& guard, std::string_view name, std::strin
                                  Clock::time_point now = Clock::now());
 // One line describing the settings, for /flood.
 std::string describe(const Guard& guard, Clock::time_point now = Clock::now());
+
+// The settings as one line of name=value pairs, for each client's own
+// settings store, and back. Unknown names are skipped and numbers are kept
+// within sensible limits, so an old or hand-edited line still loads.
+std::string save(const Settings& settings);
+Settings load(std::string_view text);
 
 } // namespace comic_flood

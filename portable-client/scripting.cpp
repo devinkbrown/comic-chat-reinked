@@ -185,12 +185,158 @@ struct ProcessScript {
     long long secondStart = 0;
 };
 
+
+// Every client's member list differs, so scripts keep their own from the
+// server's lines: who is in each room with which ranks (multi-prefix NAMES,
+// JOIN, MODE, NICK, PART, KICK, QUIT), and each room's topic. Everything else
+// goes to the client.
+class RoomTracker final : public Host {
+public:
+    explicit RoomTracker(Host& host) : host_(host) {}
+
+    void say(const std::string& t, const std::string& text, bool action) override { host_.say(t, text, action); }
+    void notice(const std::string& t, const std::string& text) override { host_.notice(t, text); }
+    void raw(const std::string& line) override { host_.raw(line); }
+    void echo(const std::string& text) override { host_.echo(text); }
+    bool command(const std::string& line) override { return host_.command(line); }
+    std::string me() const override { return host_.me(); }
+    std::string network() const override { return network_.empty() ? host_.network() : network_; }
+    std::string server() const override { return host_.server(); }
+    std::string activeChannel() const override { return host_.activeChannel(); }
+    bool connected() const override { return host_.connected(); }
+    std::string clientVersion() const override { return host_.clientVersion(); }
+
+    std::vector<Member> members(const std::string& channel) const override {
+        const auto room = rooms_.find(lowered(channel));
+        if (room == rooms_.end()) return host_.members(channel);
+        std::vector<Member> out;
+        out.reserve(room->second.size());
+        for (const auto& [key, member] : room->second) out.push_back(member);
+        return out;
+    }
+    std::string topic(const std::string& channel) const override {
+        const auto found = topics_.find(lowered(channel));
+        return found == topics_.end() ? host_.topic(channel) : found->second;
+    }
+
+    bool takesArgument(char mode, bool adding) const {
+        if (modes_.find(mode) != std::string::npos) return true;  // ranks
+        if (listModes_.find(mode) != std::string::npos || alwaysArgument_.find(mode) != std::string::npos) return true;
+        return adding && setArgument_.find(mode) != std::string::npos;
+    }
+
+    void before(const ircv3::Message& m) {
+        const std::string command = uppered(m.command);
+        const auto& p = m.parameters;
+        const std::string nick = m.prefix.substr(0, m.prefix.find_first_of("!@"));
+        if (command == "001") { rooms_.clear(); topics_.clear(); pending_.clear(); }
+        else if (command == "005") {
+            for (size_t k = 1; k + 1 < p.size(); ++k) {
+                const std::string& token = p[k];
+                if (token.rfind("PREFIX=(", 0) == 0) {
+                    const size_t close = token.find(')');
+                    if (close != std::string::npos) { modes_ = token.substr(8, close - 8); symbols_ = token.substr(close + 1); }
+                } else if (token.rfind("CHANMODES=", 0) == 0) {
+                    std::vector<std::string> kinds(4);
+                    size_t field = 0;
+                    for (char c : token.substr(10)) {
+                        if (c == ',') { if (++field >= 4) break; continue; }
+                        kinds[field] += c;
+                    }
+                    listModes_ = kinds[0]; alwaysArgument_ = kinds[1]; setArgument_ = kinds[2];
+                } else if (token.rfind("NETWORK=", 0) == 0) network_ = token.substr(8);
+            }
+        } else if (command == "353" && p.size() >= 4) {
+            // Names arrive between 353s and the closing 366; a fresh list replaces the old.
+            auto& fresh = pending_[lowered(p[2])];
+            std::string_view names = p[3];
+            while (!names.empty()) {
+                const size_t space = names.find(' ');
+                std::string entry(names.substr(0, space));
+                names = space == std::string_view::npos ? std::string_view() : names.substr(space + 1);
+                if (entry.empty()) continue;
+                size_t at = 0;
+                while (at < entry.size() && symbols_.find(entry[at]) != std::string::npos) ++at;
+                Member member{entry.substr(at, entry.find('!', at) - at), entry.substr(0, at)};
+                fresh[lowered(member.nick)] = member;
+            }
+        } else if (command == "366" && p.size() >= 2) {
+            const auto found = pending_.find(lowered(p[1]));
+            if (found != pending_.end()) { rooms_[found->first] = std::move(found->second); pending_.erase(found); }
+        } else if (command == "JOIN" && !p.empty() && !nick.empty()) {
+            if (same(nick, host_.me())) rooms_[lowered(p[0])].clear();
+            rooms_[lowered(p[0])][lowered(nick)] = Member{nick, ""};
+        } else if (command == "NICK" && !p.empty()) {
+            for (auto& [room, list] : rooms_) {
+                const auto found = list.find(lowered(nick));
+                if (found == list.end()) continue;
+                Member member = found->second;
+                member.nick = p[0];
+                list.erase(found);
+                list[lowered(p[0])] = member;
+            }
+        } else if ((command == "332" && p.size() >= 3) || (command == "TOPIC" && p.size() >= 2)) {
+            const size_t channel = command == "332" ? 1 : 0;
+            topics_[lowered(p[channel])] = p[channel + 1];
+        } else if (command == "331" && p.size() >= 2) {
+            topics_.erase(lowered(p[1]));
+        } else if (command == "MODE" && p.size() >= 2) {
+            const auto room = rooms_.find(lowered(p[0]));
+            if (room == rooms_.end()) return;
+            bool adding = true;
+            size_t next = 2;
+            for (char mode : p[1]) {
+                if (mode == '+' || mode == '-') { adding = mode == '+'; continue; }
+                if (!takesArgument(mode, adding) || next >= p.size()) continue;
+                const std::string& argument = p[next++];
+                const size_t rank = modes_.find(mode);
+                if (rank == std::string::npos || rank >= symbols_.size()) continue;
+                const auto member = room->second.find(lowered(argument));
+                if (member == room->second.end()) continue;
+                std::string& prefixes = member->second.prefixes;
+                const char symbol = symbols_[rank];
+                const size_t had = prefixes.find(symbol);
+                if (!adding) { if (had != std::string::npos) prefixes.erase(had, 1); continue; }
+                if (had != std::string::npos) continue;
+                prefixes += symbol;
+                // Highest rank first, the way multi-prefix NAMES lists them.
+                std::sort(prefixes.begin(), prefixes.end(), [this](char a, char b) { return symbols_.find(a) < symbols_.find(b); });
+            }
+        }
+    }
+
+    void after(const ircv3::Message& m) {
+        const std::string command = uppered(m.command);
+        const auto& p = m.parameters;
+        const std::string nick = m.prefix.substr(0, m.prefix.find_first_of("!@"));
+        auto leave = [this](const std::string& channel, const std::string& who) {
+            if (same(who, host_.me())) { rooms_.erase(lowered(channel)); topics_.erase(lowered(channel)); return; }
+            const auto room = rooms_.find(lowered(channel));
+            if (room != rooms_.end()) room->second.erase(lowered(who));
+        };
+        if (command == "PART" && !p.empty()) leave(p[0], nick);
+        else if (command == "KICK" && p.size() >= 2) leave(p[0], p[1]);
+        else if (command == "QUIT")
+            for (auto& [room, list] : rooms_) list.erase(lowered(nick));
+    }
+
+private:
+    using Room = std::map<std::string, Member>;  // folded nick -> member
+    Host& host_;
+    std::map<std::string, Room> rooms_, pending_;
+    std::map<std::string, std::string> topics_;
+    std::string modes_ = "ov", symbols_ = "@+";
+    std::string listModes_ = "beI", alwaysArgument_ = "k", setArgument_ = "l";
+    std::string network_;
+};
+
 } // namespace
 
 std::vector<std::string> languages() { return {"mIRC", "Python", "JavaScript", "Java", "Rust"}; }
 
 struct Manager::Impl {
     Host& host;
+    RoomTracker rooms;  // the host, plus member ranks and topics from the server
     std::string folderText;
     fs::path folder;
     MircEngine engine;
@@ -201,7 +347,7 @@ struct Manager::Impl {
     bool started = false;
 
     Impl(Host& h, std::string f)
-        : host(h), folderText(std::move(f)), folder(pathOf(folderText)), engine(h, utf8((pathOf(folderText) / "data"))) {}
+        : host(h), rooms(h), folderText(std::move(f)), folder(pathOf(folderText)), engine(rooms, utf8((pathOf(folderText) / "data"))) {}
 
     void note(const std::string& line, bool show) {
         logLines.push_back(line);
@@ -477,6 +623,16 @@ struct Manager::Impl {
         if (!parsed) return false;
         const ircv3::Message& m = *parsed;
         if (m.tags.count("batch")) return false;  // history being replayed, not happening now
+        // Joins, mode changes and renames are in the member lists while their
+        // events run; parts, kicks and quits leave them afterwards, so the
+        // handler can still see who left.
+        rooms.before(m);
+        const bool suppressed = dispatch(line, m);
+        rooms.after(m);
+        return suppressed;
+    }
+
+    bool dispatch(const std::string& line, const ircv3::Message& m) {
         Event base;
         base.raw = line;
         while (!base.raw.empty() && (base.raw.back() == '\n' || base.raw.back() == '\r')) base.raw.pop_back();
@@ -553,13 +709,11 @@ struct Manager::Impl {
             for (size_t k = 1; k < p.size(); ++k) e.text += (k > 1 ? " " : "") + p[k];
             fireAll(e, suppressed, false);
             // OP, DEOP, VOICE, DEVOICE, HELP, DEHELP, BAN and UNBAN for each change.
-            static const std::string withArgument = "ovhqabeIkfjL", withArgumentOff = "ovhqabeIk";
             char sign = '+';
             size_t next = 2;
             for (char mode : p[1]) {
                 if (mode == '+' || mode == '-') { sign = mode; continue; }
-                const bool takes = (sign == '+' ? withArgument : withArgumentOff).find(mode) != std::string::npos ||
-                                   (sign == '+' && mode == 'l');
+                const bool takes = rooms.takesArgument(mode, sign == '+');
                 std::string argument;
                 if (takes && next < p.size()) argument = p[next++];
                 std::string type;
@@ -709,7 +863,7 @@ struct Manager::Impl {
         if (isLibrary(stem + ext) || same(stem, "comicchat")) { error = "That name belongs to the script library"; return {}; }
         const std::string file = stem + ext;
         std::error_code ignored;
-        fs::create_directories(folder, ignored);
+        writeLibraries();
         if (fs::exists(folder / pathOf(file), ignored)) { error = file + " already exists"; return {}; }
         std::ofstream out(folder / pathOf(file), std::ios::binary);
         out << starterScript(language, stem);
@@ -787,7 +941,10 @@ Manager::~Manager() {
 void Manager::start() {
     Impl& m = *impl_;
     if (m.started) return;
-    m.writeLibraries();
+    // Nothing is written until there are scripts: the folder appears with
+    // the first /script new (or when the user makes it).
+    std::error_code ignored;
+    if (fs::is_directory(m.folder, ignored)) m.writeLibraries();
     m.readDisabled();
     m.started = true;
     for (const auto& file : m.files())

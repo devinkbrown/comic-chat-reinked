@@ -40,7 +40,7 @@ script = static_library('comic_chat_script', 'scripting.cpp', 'msl.cpp', 'script
   dependencies: [ircv3_dep, dependency('threads')], install: false)
 script_dep = declare_dependency(link_with: script, dependencies: [ircv3_dep, dependency('threads')], include_directories: include_directories('.'))
 test('scripting', executable('scripting_test', 'tests/scripting_test.cpp', dependencies: script_dep), timeout: 300)
-sysinfo_dep = declare_dependency(link_with: [sysinfo, flood], dependencies: sysinfo_deps, include_directories: include_directories('.'))
+sysinfo_dep = declare_dependency(link_with: [sysinfo, flood, script], dependencies: sysinfo_deps + [dependency('threads')], include_directories: include_directories('.'))
 sysinfo_test = executable('sysinfo_test', 'tests/sysinfo_test.cpp', dependencies: sysinfo_dep)
 test('sysinfo', sysinfo_test)
 

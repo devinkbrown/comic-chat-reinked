@@ -255,6 +255,23 @@ static void mircFlow(const fs::path& folder) {
     CHECK(said("!add 1 1").empty());
     scripts.setEnabled("test.mrc", true);
     CHECK_EQ(said("!add 1 1"), "#room 2 12 3");
+    // Member lists and ranks come from the server's own lines.
+    auto shown = [&](const std::string& line) {
+        host.echoes.clear();
+        scripts.input("//echo -a " + line);
+        return host.echoes.empty() ? std::string() : host.echoes.back();
+    };
+    scripts.incoming(":srv 005 Tester PREFIX=(qaohv)~&@%+ CHANMODES=beI,k,l,imnst NETWORK=Lighthouse :are supported\r\n");
+    scripts.incoming(":srv 353 Tester = #t :~@Ann +Bob Tester\r\n");
+    scripts.incoming(":srv 366 Tester #t :End of /NAMES list.\r\n");
+    CHECK_EQ(shown("$nick(#t,0) $iif(Ann isowner #t,owner,no) $iif(Ann isop #t,op,no) $iif(Bob isvoice #t,voice,no) $network"),
+             "3 owner op voice Lighthouse");
+    scripts.incoming(":Ann!a@h MODE #t +ok-v Bob secret Bob\r\n");
+    scripts.incoming(":Bob!b@h NICK Rob\r\n");
+    CHECK_EQ(shown("$iif(Rob isop #t,op,no) $iif(Rob isvoice #t,voice,no) $iif(Bob ison #t,bob,gone)"), "op no gone");
+    scripts.incoming(":Ann!a@h TOPIC #t :Fresh paint\r\n");
+    scripts.incoming(":Ann!a@h PART #t\r\n");
+    CHECK_EQ(shown("$nick(#t,0) $chan(#t).topic"), "2 Fresh paint");
     // Variables persist.
     scripts.stop();
     std::ifstream vars(folder / "data" / "vars.ini");

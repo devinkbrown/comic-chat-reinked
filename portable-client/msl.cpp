@@ -2300,6 +2300,7 @@ bool MircEngine::Impl::builtin(const std::string& name, Call& c, std::string& ou
                 if (c.integer(0) == 0) return text(active.empty() ? "0" : "1");
                 if (c.integer(0) == 1) channel = active;
             } else if (sameText(which, active)) channel = active;
+            else if (!which.empty() && std::string("#&!+").find(which[0]) != std::string::npos) channel = which;
             if (channel.empty()) return text("");
             if (c.prop == "topic") return text(host.topic(channel));
             return text(channel);
