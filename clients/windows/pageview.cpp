@@ -799,11 +799,7 @@ void CPageView::OnContextMenu(CWnd* pWnd, CPoint screenPoint) {
 			screenPoint.y = (rect.bottom - rect.top)/2;
 			ClientToScreen(&screenPoint);
 		}
-#ifdef CB32SUPPORT
-		menu.LoadMenu(theApp.m_bDoCB32 ? IDR_VIEWCONTEXT_NM : IDR_VIEWCONTEXT);
-#else
 		menu.LoadMenu(IDR_VIEWCONTEXT);
-#endif CB32SUPPORT
 		ScriptsAppendMenu(menu.GetSubMenu(0), "channel", NULL);
 		menu.GetSubMenu(0)->TrackPopupMenu(TPM_LEFTALIGN | TPM_LEFTBUTTON | TPM_RIGHTBUTTON,
 											   screenPoint.x, screenPoint.y, AfxGetMainWnd());
@@ -1090,9 +1086,6 @@ void UpdateMemberContext(CMenu &menu) {
 	enabled = enabled && pui != g_puiSelf;
 	flag = enabled ? MF_ENABLED : MF_GRAYED;
 	menu.EnableMenuItem(ID_SEND_EMAIL, flag | MF_BYCOMMAND);
-	enabled = !bNMInstalled() || enabled;
-	flag = enabled ? MF_ENABLED : MF_GRAYED;
-	menu.EnableMenuItem(ID_START_NETMEETING, flag | MF_BYCOMMAND);
 
 	enabled = (status == CX_INCHANNEL) && pui;
 	flag = enabled ? MF_ENABLED : MF_GRAYED;

@@ -385,7 +385,7 @@ BOOL CChatApp::LoadFromReg() {
 			SetLimitedString(m_strEmail, szBuff, MAX_EMAILINPUT);
 
 		cbData = sizeof(szBuff);
-		if (RegQueryValueEx (hKey, m_bDoCB32 ? "ToolBarState2" : "ToolBarState", 0, NULL, 
+		if (RegQueryValueEx (hKey, "ToolBarState", 0, NULL,  
 				(unsigned char *)szBuff, &cbData) == ERROR_SUCCESS)
 		{
 			PBYTE pbBuf = NULL;
@@ -549,10 +549,6 @@ BOOL CChatApp::LoadFromReg() {
 		RegQueryValueEx (hKey, "NoMIDI", 0, NULL, (LPBYTE)&m_bNoMIDI,
 						&cbData);
 
-		cbData = sizeof(m_bAcceptNMCalls);
-		RegQueryValueEx (hKey, "AcceptNMCalls", 0, NULL, (LPBYTE)&m_bAcceptNMCalls, 
-						&cbData);
-
 		cbData = sizeof(m_bShowIdentity);
 		RegQueryValueEx (hKey, "ShowIdentity", 0, NULL, (LPBYTE)&m_bShowIdentity, 
 						&cbData);
@@ -595,7 +591,7 @@ BOOL CChatApp::LoadFromReg() {
 		m_myCharacterName = randName;
 	}
 
-	if (m_strFileTXDir.IsEmpty() && !m_bDoCB32) InitFileTXDir();
+	if (m_strFileTXDir.IsEmpty()) InitFileTXDir();
 
 	if (!m_bFoundArt) {			// force text mode if we don't have art
 		m_bComicView = FALSE;
@@ -665,7 +661,7 @@ BOOL CChatApp::SaveToReg(BOOL bShort)
 				UINT nBytesOut;
 				if (toolbar->SaveStateToBuffer (&m_pbCoolBarState, &nBytesOut))
 				{
-					RegSetValueEx (hKey, m_bDoCB32 ? "ToolBarState2" : "ToolBarState", 0, REG_BINARY,
+					RegSetValueEx (hKey, "ToolBarState", 0, REG_BINARY,
 									(const unsigned char *)m_pbCoolBarState,
 									nBytesOut);
 				}
@@ -684,50 +680,48 @@ BOOL CChatApp::SaveToReg(BOOL bShort)
 		i = CUnitPanelPage::GetUnitPanelsPerRow();
 		RegSetValueEx (hKey, "UnitsWide", 0, REG_DWORD, (LPBYTE)&i, sizeof(int));
 
-		if (!m_bDoCB32) {
-			RegSetValueEx (hKey, "FavoritesDir", 0, REG_SZ,
-							(const unsigned char *)(LPCTSTR)m_strFavoritesDir,
-							strlen(m_strFavoritesDir)+1);
+		RegSetValueEx (hKey, "FavoritesDir", 0, REG_SZ,
+						(const unsigned char *)(LPCTSTR)m_strFavoritesDir,
+						strlen(m_strFavoritesDir)+1);
 
-			RegSetValueEx (hKey, "LastFavorite", 0, REG_SZ,
-							(const unsigned char *)(LPCTSTR)m_strChatRooms,
-							strlen(m_strChatRooms)+1);
+		RegSetValueEx (hKey, "LastFavorite", 0, REG_SZ,
+						(const unsigned char *)(LPCTSTR)m_strChatRooms,
+						strlen(m_strChatRooms)+1);
 
-			RegSetValueEx (hKey, "FileTXDir", 0, REG_SZ,
-							(const unsigned char *)(LPCTSTR)m_strFileTXDir,
-							strlen(m_strFileTXDir)+1);
+		RegSetValueEx (hKey, "FileTXDir", 0, REG_SZ,
+						(const unsigned char *)(LPCTSTR)m_strFileTXDir,
+						strlen(m_strFileTXDir)+1);
 
-			RegSetValueEx (hKey, "IRCServer", 0, REG_SZ, 
-							(const unsigned char *)(LPCTSTR)m_strConnectedService,
-							strlen(m_strConnectedService)+1);
+		RegSetValueEx (hKey, "IRCServer", 0, REG_SZ, 
+						(const unsigned char *)(LPCTSTR)m_strConnectedService,
+						strlen(m_strConnectedService)+1);
 
-			RegSetValueEx (hKey, "IRCChannel", 0, REG_SZ, 
-							(const unsigned char *)(LPCTSTR)m_myChannel, 
-							strlen(m_myChannel)+1);
+		RegSetValueEx (hKey, "IRCChannel", 0, REG_SZ, 
+						(const unsigned char *)(LPCTSTR)m_myChannel, 
+						strlen(m_myChannel)+1);
 
-			RegSetValueEx (hKey, "Name", 0, REG_SZ, 
-							(const unsigned char *)(LPCTSTR)m_myName, 
-							strlen(m_myName)+1);
+		RegSetValueEx (hKey, "Name", 0, REG_SZ, 
+						(const unsigned char *)(LPCTSTR)m_myName, 
+						strlen(m_myName)+1);
 
-			RegSetValueEx (hKey, "RealName", 0, REG_SZ, 
-							(const unsigned char *)(LPCTSTR)m_myRealName, 
-							strlen(m_myRealName)+1);
+		RegSetValueEx (hKey, "RealName", 0, REG_SZ, 
+						(const unsigned char *)(LPCTSTR)m_myRealName, 
+						strlen(m_myRealName)+1);
 
-			RegSetValueEx (hKey, "Email", 0, REG_SZ, 
-							(const unsigned char *)(LPCTSTR)m_strEmail, 
-							strlen(m_strEmail)+1);
+		RegSetValueEx (hKey, "Email", 0, REG_SZ, 
+						(const unsigned char *)(LPCTSTR)m_strEmail, 
+						strlen(m_strEmail)+1);
 
-			CString strReplaced = m_strGreetingMesg;
-			bReplaceMacroTokens(strReplaced, FALSE /*bIn*/);
-			RegSetValueEx (hKey, "AutoGreeting", 0, REG_SZ, (const unsigned char*) (LPCTSTR) strReplaced,
-							strlen(strReplaced)+1);
+		CString strReplaced = m_strGreetingMesg;
+		bReplaceMacroTokens(strReplaced, FALSE /*bIn*/);
+		RegSetValueEx (hKey, "AutoGreeting", 0, REG_SZ, (const unsigned char*) (LPCTSTR) strReplaced,
+						strlen(strReplaced)+1);
 
-			RegSetValueEx (hKey, "AutoGreetType", 0, REG_DWORD, (LPBYTE)&m_iGreetingType,
-							sizeof(m_iGreetingType));
+		RegSetValueEx (hKey, "AutoGreetType", 0, REG_DWORD, (LPBYTE)&m_iGreetingType,
+						sizeof(m_iGreetingType));
 
-			RegSetValueEx (hKey, "OnConnect", 0, REG_DWORD, (LPBYTE)&m_iOnConnectAction,
-							sizeof(m_iOnConnectAction));
-		}
+		RegSetValueEx (hKey, "OnConnect", 0, REG_DWORD, (LPBYTE)&m_iOnConnectAction,
+						sizeof(m_iOnConnectAction));
 
 		m_listChatServices.WriteToRegistry ();
 
@@ -822,8 +816,7 @@ BOOL CChatApp::SaveToReg(BOOL bShort)
 						sizeof(m_bAllowFileTX));
 		RegSetValueEx (hKey, "PlaySounds", 0, REG_DWORD, (LPBYTE)&m_bPlaySounds,
 						sizeof(m_bPlaySounds));
-		RegSetValueEx (hKey, "AcceptNMCalls", 0, REG_DWORD, (LPBYTE)&m_bAcceptNMCalls,
-						sizeof(m_bAcceptNMCalls));
+		RegDeleteValue (hKey, "AcceptNMCalls");		// NetMeeting is gone
 		RegSetValueEx (hKey, "ShowIdentity", 0, REG_DWORD, (LPBYTE)&m_bShowIdentity,
 						sizeof(m_bShowIdentity));
 		RegSetValueEx (hKey, "ListRegistered", 0, REG_DWORD, (LPBYTE)&m_bListRegistered,

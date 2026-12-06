@@ -42,11 +42,8 @@
 
 // To see if people are allowed a room list
 #include "DlyLdDll.h"
-#include "ratings.h"
 #include <time.h>
 #include <winnls.h>
-#include <winsock.h>	// for inet_addr, etc... (NetMeeting reply)
-#include <msconf.h>		// for NetMeeting calls
 #include <sys/stat.h>	// for _stat
 #include <process.h>	// for _beginthread
 
@@ -1469,84 +1466,6 @@ void ShowAway(CUserInfo *pui, CString strAwayMsg, CChatDoc *doc)
 }
 
 
-void _cdecl ConfConnect(void *arg)
-{
-	HCONF    hConf;
-	CONFINFO confInfo;
-	CONFADDR confAddr;
-
-	DWORD dwIp = (long) arg;
-	// Check if we're in an existing conference
-	ZeroMemory(&confInfo, sizeof(confInfo));
-	confInfo.dwSize = sizeof(confInfo);
-	if (CONFERR_SUCCESS == ConferenceGetInfo(NULL, CONF_ENUM_CONF, &confInfo))
-	{
-		// use existing conference
-		hConf = confInfo.hConf;
-	}
-	else
-	{
-		// startup a new one
-		hConf = NULL;
-	}
-
-	ZeroMemory(&confAddr, sizeof(confAddr));
-	confAddr.dwSize = sizeof(confAddr);
-	confAddr.dwAddrType = CONF_ADDR_IP;
-	confAddr.dwIp = dwIp;
-
-	confInfo.dwMediaType = CONF_MT_DATA | CONF_MT_AUDIO;
-
-	/*return */ ConferenceConnect(&hConf, &confAddr, &confInfo, NULL);
-}
-
-void CRoomInfo::DoNetMeetingCX(CUserInfo *pui, CString strAddr) {
-	static BOOL bNMRequestUp = FALSE;
-
-	if (isalpha(strAddr[0])) {	// first, check if we're actually receiving a response!!!
-		if (pui->IsRequestInfo(RF_NETMEETING)) {
-			CString strMesg;
-			if (strnicmp(strAddr, "REFUSED", 7) == 0) strMesg.LoadString(IDS_NMCALL_REFUSED);
-			else if (strnicmp(strAddr, "NOHAVE", 6) == 0) strMesg.LoadString(IDS_NMCALL_NOHAVE);
-			else ASSERT(0);	// unexpected strAddr
-			VERIFY(ReplaceToken(strMesg, CString("%1"), pui->GetScreenName()));
-			AfxMessageBox(strMesg);
-			pui->DecrementRequestInfo(RF_NETMEETING);
-			return;
-		}
-	}
-
-	// initiate the NetMeeting Connection
-	const char *response = NULL;
-	if (!theApp.m_bAcceptNMCalls || !bCanViewUnrated()) response = "REFUSED";
-	else if (!bNMInstalled()) response = "NOHAVE";
-	if (response)
-	{
-		sprintf(GetOutBuff(), "%.*s %s%c", g_nNetMeetLen, netMeetingID, response, 0x01);
-		VERIFY(bChatSendPrivMesg(pui->GetName(), NULL, GetOutBuff(), NULL, TRUE));
-	}
-	else
-	{
-		if (bNMRequestUp) return;
-		bNMRequestUp = TRUE;
-
-		CString prompt;
-		prompt.LoadString(IDS_NMPROMPT);
-		VERIFY(ReplaceToken(prompt, CString("%1"), pui->GetScreenName()));
-		if (AfxMessageBox(prompt, MB_YESNO) == IDYES) {
-			int end = strAddr.Find((char)0x01);
-			if (end >= 0) strAddr = strAddr.Left(end);
-			TRACE("Doing a NetMeetingCX on %s\n", strAddr);
-			long hostAddr = atol(strAddr); // ConfConnect expects in host ordering, which is what was sent	
-			// ConfConnect can take a while (especially if NetMeeting setup required) so use separate thread.
-			void _cdecl ConfConnect (void *);
-			_beginthread(ConfConnect, 0, (void *) hostAddr);
-		}
-		bNMRequestUp = FALSE;
-	}
-}
-
-
 // Comic Chat's pages on the web (help, release notes, problems).
 void OpenProjectPage(const char* path) {
 	FLaunchBrowser(CString("https://github.com/devinkbrown/comic-chat-reinked") + (path ? path : ""));
@@ -1555,32 +1474,6 @@ void OpenProjectPage(const char* path) {
 // The microsoft.com pages these went to are long gone.
 void LaunchMicrosoftURL(UINT) {
 	OpenProjectPage("#readme");
-}
-
-
-void _cdecl ConfListenThread(void *) {
-	ConferenceListen(0);
-}
-
-void CRoomInfo::ChatStartNetMeeting(CUserInfo *pui) {
-	if (!bCanViewUnrated())
-		AfxMessageBox(IDS_NM_BAD_RATINGS);
-	else if (!bNMInstalled()) {
-		if (AfxMessageBox(IDS_INSTALL_NETMEETING, MB_YESNO) == IDYES)
-			LaunchMicrosoftURL(IDS_NETMEETING_URL);
-	} else if (pui && !pui->IsDeparted()) {
-		char hostname[100];
-		if (gethostname(hostname, sizeof(hostname))) return;
-		struct hostent *h2 = gethostbyname(hostname);
-		if (!h2 || h2->h_length < 1 || !h2->h_addr_list[0]) return;
-		long hostID = *((long *) h2->h_addr_list[0]);
-		hostID = ntohl(hostID);
-		// use separate thread for netmeeting, since it can take a bit of time to start up (especially if needs setup)
-		_beginthread(ConfListenThread, 0, (void *) 0);
-		pui->IncrementRequestInfo(RF_NETMEETING);		// so we put up rejection dialogs (Note: may stay set if no reply)
-		sprintf(GetOutBuff(), "%c%.*s %lu%c", 0x01, g_nNetMeetLen - 1, netMeetingID+1, hostID, 0x1);
-		VERIFY(bChatSendPrivMesg(pui->GetName(), NULL, GetOutBuff(), NULL, TRUE));
-	}
 }
 
 
@@ -2000,19 +1893,6 @@ void ProcessSay(CChatDoc *doc, CUserInfo *pui, char *szMesg, BYTE msgType, CPtrA
 		}
 		return;
 	}
-	else if (strnicmp(szMesg, netMeetingID, g_nNetMeetLen) == 0)
-	{
-		const char *szOffset = szMesg + g_nNetMeetLen;
-		if (my_isspace(*szOffset))
-		{
-			if (!pui->Ignored() && !pui->IsFlooding() && proto)
-				// REGISB: we only respond if in a room. Should change this limitation.
-				proto->DoNetMeetingCX(pui, szOffset+1);
-		}
-		else
-			goto exitCheckFlood;
-		return;
-	}
 	else if (strnicmp(szMesg, awayID, g_nAwayLen) == 0)
 	{
 		const char *szOffset = szMesg + g_nAwayLen + 1;
@@ -2039,7 +1919,7 @@ void ProcessSay(CChatDoc *doc, CUserInfo *pui, char *szMesg, BYTE msgType, CPtrA
 			if (!pui->Ignored() && !pui->IsFlooding() && proto)
 			{
 				// REGISB: we only respond if in a room. Should change this limitation.
-				sprintf(GetOutBuff(), "%.*s %s%c", g_nClientInfoLen, clientInfoID, "ACTION AWAY CLIENTINFO DCC EMAIL NETMEET PING SOUND TIME USERINFO URL VERSION", 0x1);
+				sprintf(GetOutBuff(), "%.*s %s%c", g_nClientInfoLen, clientInfoID, "ACTION AWAY CLIENTINFO DCC EMAIL PING SOUND TIME USERINFO URL VERSION", 0x1);
 				proto->bChatSendPrivMesg(pui->GetName(), NULL, GetOutBuff(), NULL, TRUE);
 			}
 		}
@@ -2090,14 +1970,6 @@ void ProcessSay(CChatDoc *doc, CUserInfo *pui, char *szMesg, BYTE msgType, CPtrA
 			const char *szOffset = szMesg + g_nUrlLen + 1;
 			if (my_isspace(*szOffset))
 				ShowHomePage(pui, szOffset+1);
-			else
-				goto exitCheckFlood;
-			return;
-		}
-		if (strnicmp(szMesg+2, netMeetingID+1, g_nNetMeetLen - 1) == 0) {
-			const char *szOffset = szMesg + g_nNetMeetLen + 1;
-			if (my_isspace(*szOffset) && proto)	// REGISB: we only respond if in a room. Should change this limitation.
-				proto->DoNetMeetingCX(pui, szOffset+1);
 			else
 				goto exitCheckFlood;
 			return;
@@ -3102,12 +2974,6 @@ BOOL CRoomInfo::SlashRaw(char *szMesg, IRCPARSE *pParse)
 		AfxMessageBox(IDS_ERR_RAWJOINCREATE);
 		return FALSE;
 	}
-	else if (!strnicmp(szMesg, "LIST ", 5) || !strnicmp(szMesg, "LISTX ", 6) ||
-			 !stricmp(szMesg, "LIST") || !stricmp(szMesg, "LISTX"))
-	{
-		if (!(g_bCanViewUnrated = bCanViewUnrated(TRUE)))
-			return FALSE;
-	}
 	else if (!strnicmp(szMesg, "MODE ", 5))
 	{
 		ASSERT(pParse);
@@ -3813,55 +3679,6 @@ BOOL CRoomInfo::bSendWhispers(const char *szAnnotations, const char *szMesg, cha
 	}
 	return TRUE;
 }
-
-
-BOOL bCanViewUnrated(BOOL bPromptOverride) {
-	// RamuM - PICS rating stuff
-	BOOL bAccess = TRUE;
-	LPVOID pRatingDetails = NULL;
-
-	// Load the Ratings DLL (if possible)
-	ENSURE_LOADED(g_hinstRatings, c_tszRatingsDLL);
-
-	// If Rating DLL is not found assume ratings are not enabled.
-
-	if ((NULL != g_hinstRatings) && (S_OK == RatingEnabledQuery()))
-	{
-		if (S_OK != RatingCheckUserAccess(NULL, NULL, NULL, NULL, 0, &pRatingDetails))
-		{
-			HWND hwndParent;
-
-			if (cui.GetChatViewPv())
-				hwndParent = ((CWnd*) cui.GetChatViewPv())->m_hWnd;
-			else
-				hwndParent = ((CWnd*) cui.GetFramePv())->m_hWnd;
-
-			// User cannot see Unrated sites, see if he can get supervisor override
-			if (!bPromptOverride || (S_OK != RatingAccessDeniedDialog(hwndParent, NULL, NULL, pRatingDetails)))
-				bAccess = FALSE;
-		}
-
-		RatingFreeDetails(pRatingDetails);
-	}
-	return bAccess;
-}
-
-BOOL bRatingsEnabled() {
-	// Load the Ratings DLL (if possible)
-	ENSURE_LOADED(g_hinstRatings, c_tszRatingsDLL);
-
-	// If Rating DLL is not found assume ratings are not enabled.
-
-	return ((NULL != g_hinstRatings) && (S_OK == RatingEnabledQuery()));
-}
-
-
-BOOL bNMInstalled() {
-	return (ENSURE_LOADED(g_hinstMSConf, c_tszMSConfDLL));
-}
-
-
-BOOL g_bCanViewUnrated;			// cached during room list
 
 
 void StartRoomList() {
@@ -4730,24 +4547,6 @@ void ProcessEndEnumeration() {
 
 
 
-BOOL bPassesRatings(const char *szRating, BOOL bPromptOverride) {
-	if (!*szRating && g_bCanViewUnrated) return TRUE;  // if it has no PICS string and we can view unrated, return TRUE
-
-	LPVOID pRatingDetails = NULL;
-	BOOL bAccess = FALSE;
-	if (S_OK == RatingCheckUserAccess(NULL, NULL, szRating, NULL, 0, &pRatingDetails))
-		bAccess = TRUE;
-
-	// User cannot see Unrated sites, see if he can get supervisor override
-	else if (bPromptOverride && (S_OK == RatingAccessDeniedDialog(NULL, NULL, NULL, pRatingDetails)))
-		bAccess = TRUE;
-
-	if (pRatingDetails) 
-		RatingFreeDetails(pRatingDetails);
-	return bAccess;
-}
-
-
 BOOL bSwitchToRoom(const char *szNewRoom, const char *szPassword, const char *szCreationModes, DWORD dwMaxUsers, BOOL bEncodeChan, BOOL bCreateRoomInfo, BOOL bCreateRoom)
 {
 	CRoomInfo* pEnterRoom;
@@ -4819,7 +4618,7 @@ void OnInvite(const char *szSender, const char *szFullName, const char *szRoom)
 {
 	static BOOL bInInvite = FALSE;
 
-	if (!theApp.m_bAllowInvites || !bCanViewUnrated()) 
+	if (!theApp.m_bAllowInvites)
 		return;
 
 	if (IsIgnored(szFullName)) return;   // do not allow invites from ignored folks

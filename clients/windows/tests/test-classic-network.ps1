@@ -76,7 +76,7 @@ try {
     if ($TestName -eq 'native-width') {
         # A real x64 module handle with zero low 32 bits exercises the old BOOL conversion.
         $base = if ($is64) { '0x500000000' } else { '0x55000000' }
-        $entry = if ($is64) { 'RatingEnabledQuery' } else { 'RatingEnabledQuery=_RatingEnabledQuery@0' }
+        $entry = if ($is64) { 'InternetCanonicalizeUrlA' } else { 'InternetCanonicalizeUrlA=_InternetCanonicalizeUrlA@16' }
         $moduleObject = Join-Path $run.FullName 'width-module.obj'
         $moduleBinary = Join-Path $run.FullName 'width-module.dll'
         & cl /nologo /O2 "/Fo$moduleObject" /c tests\native-width-module.c

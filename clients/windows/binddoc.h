@@ -281,7 +281,6 @@ public:
       STDMETHOD(SendEmail)( void );
       STDMETHOD(SendFile)( void );
       STDMETHOD(Homepage)( void );
-      STDMETHOD(Netmeeting)( void );
       STDMETHOD(Version)( void );
       STDMETHOD(PingUser)( void );
       STDMETHOD(Localtime)( void );
@@ -359,7 +358,6 @@ public:
 	HRESULT SendEmail( void );
 	HRESULT SendFile( void );
 	HRESULT Homepage( void );
-	HRESULT Netmeeting( void );
 	HRESULT Version( void );
 	HRESULT PingUser( void );
 	HRESULT Localtime( void );

@@ -58,7 +58,6 @@ import "ocidl.idl";
 		HRESULT SendEmail( void );
 		HRESULT SendFile( void );
 		HRESULT Homepage( void );
-		HRESULT Netmeeting( void );
 		HRESULT Version( void );
 		HRESULT PingUser( void );
 		HRESULT Localtime( void );

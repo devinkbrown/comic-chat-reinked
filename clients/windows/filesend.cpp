@@ -357,7 +357,7 @@ finished:
 
 void ChatReceiveFile(CUserInfo *pui, char *mesg) {
 	static int iDlgCount = 0;		// poor man's critical section
-	if (!theApp.m_bAllowFileTX || !bCanViewUnrated()) return;
+	if (!theApp.m_bAllowFileTX) return;
 
 	LONGLONG fileSize;
 	CString strSize;

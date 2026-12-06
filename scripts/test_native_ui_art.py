@@ -12,10 +12,14 @@ art = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(art)
 
 
+# The NetMeeting host mode's toolbars went with NetMeeting.
+RETIRED = {'nm_main.bmp', 'nmutool.bmp'}
+
+
 class NativeUiArtTests(unittest.TestCase):
     def test_all_original_ui_resources_have_registered_replacements(self):
         for original in sorted(art.ARCHIVE.iterdir()):
-            if original.suffix.lower() not in ('.bmp', '.ico'):
+            if original.suffix.lower() not in ('.bmp', '.ico') or original.name in RETIRED:
                 continue
             with self.subTest(original=original.name):
                 target = art.RESOURCE / original.name

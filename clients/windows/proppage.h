@@ -21,11 +21,6 @@ public:
 // Dialog Data
 	//{{AFX_DATA(CSettingsPage)
 	enum { IDD = IDD_SETTINGSPAGE };
-	CButton	m_RatingsGroupBox;
-	CStatic	m_RatingsIcon;
-	CStatic	m_RatingsText;
-	CButton	m_RatingsOn;
-	CButton	m_AdvancedRatings;
 	CButton	m_checkData;
 	CButton	m_checkSave;
 	BOOL	m_bSave;
@@ -34,15 +29,12 @@ public:
 	BOOL	m_bShowArrivals;
 	CString	m_strSoundPath;
 	BOOL	m_bAllowInvites;
-	BOOL	m_bAcceptNMCalls;
 	BOOL	m_bPlaySounds;
 	BOOL	m_bShowIdentity;
 	BOOL	m_bAllowFileTX;
 	BOOL	m_bVisible;
 	//}}AFX_DATA
 
-	BOOL m_bUseRatings;
-	CString m_strRatingsButtonText;
 
 // Overrides
 	// ClassWizard generate virtual function overrides
@@ -63,13 +55,10 @@ protected:
 	//{{AFX_MSG(CSettingsPage)
 	afx_msg void OnComicsdata();
 	afx_msg void OnSave();
-	afx_msg void OnAdvancedRatingsButton();
-	afx_msg void OnRatingsTurnOn();
 	afx_msg void OnAcceptwhispers();
 	afx_msg void OnShowarrivals();
 	afx_msg void OnChangeSoundpath();
 	afx_msg void OnAllowinvites();
-	afx_msg void OnAcceptNMCalls();
 	afx_msg void OnPlaysounds();
 	afx_msg void OnShowidentity();
 	afx_msg void OnAllowFiletx();
@@ -103,11 +92,6 @@ public:
 	CString			m_strRealName;
 	CString			m_strEmail;
 	CString			m_strHomePage;
-	CButton			m_checkSave;
-	// For CB32SUPPORT
-	//BOOL			m_bSave;
-	//BOOL			m_bAcceptWhispers;
-	//BOOL			m_bShowArrivals;
 	//}}AFX_DATA
 
 // Overrides

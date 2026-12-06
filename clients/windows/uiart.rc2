@@ -10,7 +10,6 @@ IDI_UI_FIXED                ICON DISCARDABLE "assets\\remastered\\ui\\glyphs\\fi
 IDI_UI_FONT                 ICON DISCARDABLE "assets\\remastered\\ui\\glyphs\\font.ico"
 IDI_UI_IGNORED              ICON DISCARDABLE "assets\\remastered\\ui\\glyphs\\ignored.ico"
 IDI_UI_ITALIC               ICON DISCARDABLE "assets\\remastered\\ui\\glyphs\\italic.ico"
-IDI_UI_MEETING              ICON DISCARDABLE "assets\\remastered\\ui\\glyphs\\meeting.ico"
 IDI_UI_NEWROOM              ICON DISCARDABLE "assets\\remastered\\ui\\glyphs\\newroom.ico"
 IDI_UI_PALETTE              ICON DISCARDABLE "assets\\remastered\\ui\\glyphs\\palette.ico"
 IDI_UI_PRIVATE              ICON DISCARDABLE "assets\\remastered\\ui\\glyphs\\private.ico"

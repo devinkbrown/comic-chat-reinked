@@ -56,8 +56,6 @@ public:
 	virtual void ReplyTime(CUserInfo *pui);
 	virtual void ReplyEmail(CUserInfo *pui);
 	virtual void ReplyHomePage(CUserInfo *pui);
-	virtual void DoNetMeetingCX(CUserInfo *pui, CString strAddr);
-	virtual void ChatStartNetMeeting(CUserInfo *pui);
 	virtual void ChatGetVersion(CUserInfo *pui);
 	virtual void ChatPingUser(CUserInfo *pui);
 	virtual void ChatGetLocalTime(CUserInfo *pui);

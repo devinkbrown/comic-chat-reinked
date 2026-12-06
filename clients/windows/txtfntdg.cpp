@@ -50,6 +50,7 @@ CMyFontDialog::CMyFontDialog(LPLOGFONT lplfInitial, DWORD dwFlags, CDC* pdcPrint
 	m_bDeleteFont	= FALSE;
 	m_bSettingUI 	= FALSE;
 	m_bSetFromCf    = FALSE;
+	m_cf.Flags &= ~CF_SHOWHELP;		// help is on the web, not behind a Help button
 }
 
 

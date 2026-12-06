@@ -896,10 +896,6 @@ int
 CTextView::LoadContextMenu(
 CMenu& menu)
 {
-#ifdef CB32SUPPORT
-	menu.LoadMenu(theApp.m_bDoCB32 ? IDR_VIEWCONTEXT_NM : IDR_TEXTVIEWCONTEXT);
-#else
 	menu.LoadMenu(IDR_TEXTVIEWCONTEXT);
-#endif CB32SUPPORT
 	return 0;
 }

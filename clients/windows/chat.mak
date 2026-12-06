@@ -343,7 +343,7 @@ $(OBJS) : "$(NATIVE_VARIANT_STAMP)" classic_irc_transport.h ircsock.h chatsrv.h 
 icchat_i.c icchat.h : base\icchat.idl
 	$(MIDL) /nologo /I "$(ARTINC)" /h icchat.h /iid icchat_i.c base\icchat.idl
 
-"$(INTDIR)\dlylddll.obj" "$(INTDIR)\protsupp.obj" "$(INTDIR)\urlutil.obj" : dlylddll.h
+"$(INTDIR)\dlylddll.obj" "$(INTDIR)\urlutil.obj" : dlylddll.h
 "$(INTDIR)\urlutil.obj" : .\core\urlutil.cpp
 "$(INTDIR)\filesend.obj" : filesend.h
 "$(INTDIR)\protsupp.obj" : chat_ping.h

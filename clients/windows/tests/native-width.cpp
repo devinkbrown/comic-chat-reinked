@@ -11,7 +11,6 @@
 #include "dib.h"
 #include "PageView.h"
 #include "dlylddll.h"
-#include "ratings.h"
 #include "chat_ping.h"
 #include "ui.h"
 #include "ircproto.h"
@@ -88,8 +87,10 @@ bool optionalModule() {
     if (module != GetModuleHandle(path) || !FreeLibrary(module) || GetModuleHandle(path)) return false;
 
     // The production wrappers retain their reference and resolved entry for the life of the process.
-    if (!ENSURE_LOADED(g_hinstRatings,path)) return false;
-    return RatingEnabledQuery() == S_FALSE && RatingEnabledQuery() == S_FALSE;
+    if (!ENSURE_LOADED(g_hinstWinInet,path)) return false;
+    const HMODULE retained = g_hinstWinInet;
+    return retained == GetModuleHandle(path) && ENSURE_LOADED(g_hinstWinInet,path) &&
+           g_hinstWinInet == retained && GetProcAddress(retained,"InternetCanonicalizeUrlA");
 }
 
 class CaptureRoom : public CRoomInfo {

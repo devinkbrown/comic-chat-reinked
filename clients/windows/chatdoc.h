@@ -193,9 +193,7 @@ protected:
 	afx_msg void OnUpdateOnLine(CCmdUI* pCmdUI);
 	afx_msg void OnSendEmail();
 	afx_msg void OnVisitHomepage();
-	afx_msg void OnStartNetmeeting();
 	afx_msg void OnUpdateComicUserNotSelf(CCmdUI* pCmdUI);
-	afx_msg void OnUpdateStartNetmeeting(CCmdUI* pCmdUI);
 	afx_msg void OnSendFile();
 	afx_msg void OnNewroom();
 	afx_msg void OnClearHistory();

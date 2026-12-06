@@ -78,7 +78,6 @@ IDI_CHAT_ROOM           ICON    DISCARDABLE     "assets\\remastered\\room.ico"
 IDI_RULESET             ICON    DISCARDABLE     "assets\\remastered\\ui\\icons\\ruleset.ico"
 IDI_AVATAR              ICON    DISCARDABLE     "assets\\remastered\\ui\\icons\\avatar.ico"
 IDI_BACKGROUND          ICON    DISCARDABLE     "assets\\remastered\\ui\\icons\\backgd.ico"
-IDI_RATINGS             ICON    DISCARDABLE     "assets\\remastered\\ui\\icons\\ratings.ico"
 IDI_WHISPER             ICON    DISCARDABLE     "assets\\remastered\\ui\\icons\\whisper.ico"
 IDI_NOTIF               ICON    DISCARDABLE     "assets\\remastered\\ui\\icons\\notif.ico"
 IDI_CONNECT_SRV         ICON    DISCARDABLE     "assets\\remastered\\ui\\icons\\tosrv.ico"
@@ -746,7 +745,7 @@ STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "About Comic Chat: Reinked"
 FONT 8, "Comic Sans MS"
 BEGIN
-    CONTROL         "%1 %2 (%3)",IDC_VERSION,"Static",SS_LEFTNOWORDWRAP | 
+    CONTROL         "%1 %2 (%3)",IDC_VERSION,"Static",SS_LEFTNOWORDWRAP |
                     WS_GROUP,7,4,146,8
     DEFPUSHBUTTON   "OK",IDOK,224,174,47,14,WS_GROUP
     LTEXT           "To be replaced by IDS_WARNING_TEXT",IDC_WARNING,7,32,
@@ -758,8 +757,8 @@ BEGIN
     LTEXT           "Copyright © 1996-1998 Microsoft Corporation",IDC_COPY,7,
                     12,144,16
     GROUPBOX        "This product is licensed to",IDC_LICENSE,153,4,120,28
-    CONTROL         203,IDC_TIKI,"Static",SS_BITMAP | SS_CENTERIMAGE | 
-                    SS_REALSIZEIMAGE,0,0,280,196
+    CONTROL         203,IDC_TIKI,"Static",SS_BITMAP | SS_CENTERIMAGE |
+                    SS_REALSIZEIMAGE,0,0,279,196
 END
 
 IDD_ROOMLIST DIALOG DISCARDABLE  0, 0, 310, 195
@@ -820,19 +819,12 @@ BEGIN
     CONTROL         "Receive chat &invitations",IDC_ALLOWINVITES,"Button",
                     BS_AUTOCHECKBOX | WS_TABSTOP,133,70,104,11
     CONTROL         "Receive &file transfer requests",IDC_ALLOW_FILETX,
-                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,133,82,111,11
+                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,133,82,104,11
     CONTROL         "Prompt to &save on exit",IDC_SAVE,"Button",
                     BS_AUTOCHECKBOX | WS_TABSTOP,133,94,104,11
     LTEXT           "Sound search &path:",IDC_STATIC,7,142,88,9
     EDITTEXT        IDC_SOUNDPATH,7,151,221,13,ES_AUTOHSCROLL
     PUSHBUTTON      "...",IDC_SOUNDPATH_BROWSE,229,150,14,14,BS_CENTER
-    CONTROL         "",IDC_NETMEETING_AUTOSTART,"Button",BS_AUTOCHECKBOX |
-                    NOT WS_VISIBLE,133,106,104,11
-    GROUPBOX        "",IDC_ADVANCED_RATINGS_GROUPBOX,7,180,10,10,NOT WS_VISIBLE
-    ICON            IDI_RATINGS,IDC_RATINGS_ICON,7,180,10,10,NOT WS_VISIBLE
-    LTEXT           "",IDC_RATINGS_TEXT,7,180,10,10,NOT WS_VISIBLE
-    PUSHBUTTON      "",IDC_RATINGS_TURN_ON,7,180,10,10,NOT WS_VISIBLE
-    PUSHBUTTON      "",IDC_ADVANCED_RATINGS_BUTTON,7,180,10,10,NOT WS_VISIBLE
 END
 
 IDD_PERSONALPAGE_IRC DIALOG DISCARDABLE  0, 0, 252, 218
@@ -849,15 +841,9 @@ BEGIN
     LTEXT           "&WWW Home Page:",IDC_STATIC,7,109,120,9
     EDITTEXT        IDC_HOMEPAGE,7,121,238,16,ES_AUTOHSCROLL
     LTEXT           "&Brief description of yourself:",IDC_STATIC,7,145,150,9
-    CONTROL         "",IDC_PROFILE_RICHEDIT,"RICHEDIT",ES_MULTILINE | 
+    CONTROL         "",IDC_PROFILE_RICHEDIT,"RICHEDIT",ES_MULTILINE |
                     ES_AUTOVSCROLL | WS_BORDER | WS_VSCROLL | WS_TABSTOP,7,
-                    158,237,50
-    CONTROL         "unused",IDC_ACCEPTWHISPERS,"Button",BS_AUTOCHECKBOX | 
-                    NOT WS_VISIBLE | WS_TABSTOP,206,7,43,10
-    CONTROL         "unused",IDC_SHOWARRIVALS,"Button",BS_AUTOCHECKBOX | NOT 
-                    WS_VISIBLE | WS_TABSTOP,206,23,42,10
-    CONTROL         "unused",IDC_SAVE,"Button",BS_AUTOCHECKBOX | NOT 
-                    WS_VISIBLE | WS_TABSTOP,206,39,39,10
+                    158,238,50
 END
 
 IDD_CHARACTERPAGE DIALOG DISCARDABLE  0, 0, 252, 218
@@ -934,40 +920,37 @@ BEGIN
     PUSHBUTTON      "Cancel",IDCANCEL,86,90,50,14
 END
 
-IDD_CHANNELPROP DIALOGEX 0, 0, 186, 196
+IDD_CHANNELPROP DIALOGEX 0, 0, 186, 187
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
-EXSTYLE WS_EX_CONTEXTHELP
 CAPTION "Room Properties"
 FONT 9, "Segoe UI", 0, 0, 0x1
 BEGIN
     LTEXT           "Static",IDC_CHANPROP_MESG,7,7,172,19
     LTEXT           "Chat room &topic:",IDC_STATIC,7,31,107,8
-    CONTROL         "&Auditorium",IDC_AUDITORIUM,"Button",BS_AUTOCHECKBOX | 
-                    NOT WS_VISIBLE | WS_TABSTOP,130,31,49,10
-    CONTROL         "",IDC_TOPIC_RICHEDIT,"RICHEDIT",ES_MULTILINE | 
-                    ES_AUTOVSCROLL | WS_CLIPSIBLINGS | WS_BORDER | 
+    CONTROL         "",IDC_TOPIC_RICHEDIT,"RICHEDIT",ES_MULTILINE |
+                    ES_AUTOVSCROLL | WS_CLIPSIBLINGS | WS_BORDER |
                     WS_VSCROLL | WS_TABSTOP,7,42,172,37,WS_EX_CLIENTEDGE
-    CONTROL         "&Moderated",IDC_MODERATED,"Button",BS_AUTOCHECKBOX | 
+    CONTROL         "&Moderated",IDC_MODERATED,"Button",BS_AUTOCHECKBOX |
                     WS_TABSTOP,7,83,50,10
     CONTROL         "&Set Topic anyone",IDC_TOPICANYONE,"Button",
                     BS_AUTOCHECKBOX | WS_TABSTOP,7,97,70,10
-    CONTROL         "&Invite only",IDC_INVITEONLY,"Button",BS_AUTOCHECKBOX | 
+    CONTROL         "&Invite only",IDC_INVITEONLY,"Button",BS_AUTOCHECKBOX |
                     WS_TABSTOP,7,111,48,10
-    CONTROL         "&Hidden",IDC_HIDDEN,"Button",BS_AUTOCHECKBOX | 
+    CONTROL         "&Hidden",IDC_HIDDEN,"Button",BS_AUTOCHECKBOX |
                     WS_TABSTOP,98,83,39,10
-    CONTROL         "&Private",IDC_PRIVATE,"Button",BS_AUTOCHECKBOX | 
+    CONTROL         "&Private",IDC_PRIVATE,"Button",BS_AUTOCHECKBOX |
                     WS_TABSTOP,98,97,38,10
-    CONTROL         "&No whispers",IDC_NOWHISPERS,"Button",BS_AUTOCHECKBOX | 
-                    NOT WS_VISIBLE | WS_TABSTOP,98,111,55,10
+    CONTROL         "&No whispers",IDC_NOWHISPERS,"Button",BS_AUTOCHECKBOX |
+                    WS_TABSTOP,98,111,55,10
     CONTROL         "Set maximum &users:",IDC_SETMAX,"Button",
-                    BS_AUTOCHECKBOX | WS_TABSTOP,7,137,80,10
-    EDITTEXT        IDC_MAXPARTICIPANTS,98,135,40,14,ES_AUTOHSCROLL | 
+                    BS_AUTOCHECKBOX | WS_TABSTOP,7,129,80,10
+    EDITTEXT        IDC_MAXPARTICIPANTS,98,127,40,14,ES_AUTOHSCROLL |
                     ES_NUMBER
     CONTROL         "&Optional password:",IDC_PASSWORD_GIVEN,"Button",
-                    BS_AUTOCHECKBOX | WS_TABSTOP,7,153,83,10
-    EDITTEXT        IDC_PASSWORD,98,151,81,14,ES_PASSWORD | ES_AUTOHSCROLL
-    DEFPUSHBUTTON   "OK",IDOK,73,175,50,14
-    PUSHBUTTON      "Cancel",IDCANCEL,129,175,50,14
+                    BS_AUTOCHECKBOX | WS_TABSTOP,7,145,83,10
+    EDITTEXT        IDC_PASSWORD,98,143,81,14,ES_PASSWORD | ES_AUTOHSCROLL
+    DEFPUSHBUTTON   "OK",IDOK,73,166,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,129,166,50,14
 END
 
 IDD_BAN DIALOG DISCARDABLE  0, 0, 186, 170
@@ -1055,7 +1038,7 @@ BEGIN
     DEFPUSHBUTTON   "OK",IDOK,218,154,40,14,WS_GROUP
     PUSHBUTTON      "Cancel",IDCANCEL,218,171,40,14,WS_GROUP
     PUSHBUTTON      "&Apply",1026,218,188,40,14,WS_GROUP
-    PUSHBUTTON      "&Help",1038,218,205,40,14,WS_GROUP
+    PUSHBUTTON      "&Help",1038,218,205,40,14,NOT WS_VISIBLE | WS_GROUP
 END
 
 IDD_USERLIST DIALOG DISCARDABLE  0, 0, 395, 263
@@ -1077,15 +1060,15 @@ BEGIN
     EDITTEXT        IDC_SEARCH_EDIT,81,30,78,12,ES_AUTOHSCROLL
     LTEXT           "&Room:",IDC_ROOM_LABEL,175,32,27,8
     EDITTEXT        IDC_ROOM_EDIT,208,30,78,12,ES_AUTOHSCROLL
-    CONTROL         "List2",IDC_USERLIST,"SysListView32",LVS_REPORT | 
-                    LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | 
-                    WS_TABSTOP,7,51,381,178
-    PUSHBUTTON      "&Invite",IDC_INVITE_FROM_LIST,159,234,50,14
-    PUSHBUTTON      "&Whisper Box...",IDC_MESSAGE_FROM_LIST,215,234,61,14
-    PUSHBUTTON      "&Join User",IDC_JOINROOM,282,234,50,14
-    PUSHBUTTON      "C&lose",IDC_CLOSE_USERLIST,338,234,50,14
-    LTEXT           "",IDC_ROOM_CAPTION,7,252,93,8
-    RTEXT           "",IDC_SEARCH_TIME,260,252,128,8
+    CONTROL         "List2",IDC_USERLIST,"SysListView32",LVS_REPORT |
+                    LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER |
+                    WS_TABSTOP,7,51,381,174
+    PUSHBUTTON      "&Invite",IDC_INVITE_FROM_LIST,159,242,50,14
+    PUSHBUTTON      "&Whisper Box...",IDC_MESSAGE_FROM_LIST,215,242,61,14
+    PUSHBUTTON      "&Join User",IDC_JOINROOM,282,242,50,14
+    PUSHBUTTON      "C&lose",IDC_CLOSE_USERLIST,338,242,50,14
+    LTEXT           "",IDC_ROOM_CAPTION,7,229,150,8
+    RTEXT           "",IDC_SEARCH_TIME,238,229,150,8
 END
 
 IDD_WHISPERBOX DIALOG DISCARDABLE  0, 0, 334, 196
@@ -1190,103 +1173,98 @@ BEGIN
     PUSHBUTTON      "Move Do&wn",IDC_MOVEDOWN,185,194,56,14,WS_DISABLED
 END
 
-IDD_EDITRULE DIALOGEX 0, 0, 265, 260
+IDD_EDITRULE DIALOGEX 0, 0, 265, 277
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
-EXSTYLE WS_EX_CONTEXTHELP
 CAPTION "Edit Rule"
 FONT 9, "Segoe UI", 0, 0, 0x1
 BEGIN
-    GROUPBOX        "Select an event and define it",IDC_STATIC,3,2,256,102
-    LTEXT           "&Event:",IDC_STATIC,11,15,26,12,SS_CENTERIMAGE
-    COMBOBOX        IDC_CMBEVENTS,42,15,213,63,CBS_DROPDOWNLIST | CBS_SORT | 
+    GROUPBOX        "Select an event and define it",IDC_STATIC,7,4,251,101
+    LTEXT           "&Event:",IDC_STATIC,14,17,30,12,SS_CENTERIMAGE
+    COMBOBOX        IDC_CMBEVENTS,46,17,205,63,CBS_DROPDOWNLIST | CBS_SORT |
                     WS_VSCROLL | WS_TABSTOP
-    LTEXT           "Event parameters:",IDC_LBLEP,11,31,66,10
-    LTEXT           "lblEP0",IDC_LBLEP0,18,40,92,10,SS_CENTERIMAGE,
+    LTEXT           "Event parameters:",IDC_LBLEP,14,32,66,9
+    LTEXT           "lblEP0",IDC_LBLEP0,18,42,92,10,SS_CENTERIMAGE,
                     WS_EX_RIGHT
-    COMBOBOX        IDC_CMBEP0,113,39,142,48,CBS_DROPDOWN | CBS_AUTOHSCROLL | 
+    COMBOBOX        IDC_CMBEP0,113,41,138,48,CBS_DROPDOWN | CBS_AUTOHSCROLL |
                     WS_VSCROLL | WS_TABSTOP
-    LTEXT           "lblEP1",IDC_LBLEP1,18,56,92,10,SS_CENTERIMAGE,
+    LTEXT           "lblEP1",IDC_LBLEP1,18,58,92,10,SS_CENTERIMAGE,
                     WS_EX_RIGHT
-    COMBOBOX        IDC_CMBEP1,113,55,142,48,CBS_DROPDOWN | CBS_AUTOHSCROLL | 
+    COMBOBOX        IDC_CMBEP1,113,57,138,48,CBS_DROPDOWN | CBS_AUTOHSCROLL |
                     WS_VSCROLL | WS_TABSTOP
-    COMBOBOX        IDC_CMBEPNS,5,90,16,12,CBS_DROPDOWN | CBS_AUTOHSCROLL | 
+    COMBOBOX        IDC_CMBEPNS,9,90,16,12,CBS_DROPDOWN | CBS_AUTOHSCROLL |
                     NOT WS_VISIBLE | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "lblEP2",IDC_LBLEP2,18,72,92,10,SS_CENTERIMAGE,
+    LTEXT           "lblEP2",IDC_LBLEP2,18,74,92,10,SS_CENTERIMAGE,
                     WS_EX_RIGHT
-    COMBOBOX        IDC_CMBEP2,113,71,142,48,CBS_DROPDOWN | CBS_AUTOHSCROLL | 
+    COMBOBOX        IDC_CMBEP2,113,73,138,48,CBS_DROPDOWN | CBS_AUTOHSCROLL |
                     WS_VSCROLL | WS_TABSTOP
-    PUSHBUTTON      "A&dvanced...",IDC_BTNADVANCED,193,87,62,13
-    GROUPBOX        "Perform this action",IDC_STATIC,3,106,256,88,0,
-                    WS_EX_TRANSPARENT
-    LTEXT           "&Actions:",IDC_STATIC,11,118,28,12,SS_CENTERIMAGE
-    COMBOBOX        IDC_CMBACTIONS,42,118,213,63,CBS_DROPDOWNLIST | CBS_SORT | 
+    PUSHBUTTON      "A&dvanced...",IDC_BTNADVANCED,189,88,62,13
+    GROUPBOX        "Perform this action",IDC_STATIC,7,109,251,88
+    LTEXT           "&Actions:",IDC_STATIC,14,122,30,12,SS_CENTERIMAGE
+    COMBOBOX        IDC_CMBACTIONS,46,122,205,63,CBS_DROPDOWNLIST | CBS_SORT |
                     WS_VSCROLL | WS_TABSTOP
-    LTEXT           "Action parameters:",IDC_LBLAP,11,136,66,10
-    LTEXT           "lblAP0",IDC_LBLAP0,18,145,92,10,SS_CENTERIMAGE,
+    LTEXT           "Action parameters:",IDC_LBLAP,14,138,66,9
+    LTEXT           "lblAP0",IDC_LBLAP0,18,148,92,10,SS_CENTERIMAGE,
                     WS_EX_RIGHT
-    COMBOBOX        IDC_CMBAP0,113,144,142,48,CBS_DROPDOWN | CBS_AUTOHSCROLL | 
-                    WS_CLIPSIBLINGS | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "lblAP1",IDC_LBLAP1,18,161,92,10,SS_CENTERIMAGE,
+    COMBOBOX        IDC_CMBAP0,113,147,138,48,CBS_DROPDOWN | CBS_AUTOHSCROLL |
+                    WS_VSCROLL | WS_TABSTOP
+    LTEXT           "lblAP1",IDC_LBLAP1,18,164,92,10,SS_CENTERIMAGE,
                     WS_EX_RIGHT
-    COMBOBOX        IDC_CMBAP1,113,160,142,48,CBS_DROPDOWN | CBS_AUTOHSCROLL | 
-                    WS_CLIPSIBLINGS | WS_VSCROLL | WS_TABSTOP
-    COMBOBOX        IDC_CMBAPNS,5,180,16,13,CBS_DROPDOWN | CBS_AUTOHSCROLL | 
+    COMBOBOX        IDC_CMBAP1,113,163,138,48,CBS_DROPDOWN | CBS_AUTOHSCROLL |
+                    WS_VSCROLL | WS_TABSTOP
+    COMBOBOX        IDC_CMBAPNS,9,183,16,13,CBS_DROPDOWN | CBS_AUTOHSCROLL |
                     NOT WS_VISIBLE | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "lblAP2",IDC_LBLAP2,18,178,92,10,SS_CENTERIMAGE,
+    LTEXT           "lblAP2",IDC_LBLAP2,18,180,92,10,SS_CENTERIMAGE,
                     WS_EX_RIGHT
-    COMBOBOX        IDC_CMBAP2,113,176,142,48,CBS_DROPDOWN | CBS_AUTOHSCROLL | 
-                    WS_CLIPSIBLINGS | WS_VSCROLL | WS_TABSTOP
-    COMBOBOX        IDC_CMBAPSD,5,167,16,64,CBS_DROPDOWN | CBS_AUTOHSCROLL | 
+    COMBOBOX        IDC_CMBAP2,113,179,138,48,CBS_DROPDOWN | CBS_AUTOHSCROLL |
+                    WS_VSCROLL | WS_TABSTOP
+    COMBOBOX        IDC_CMBAPSD,9,170,16,64,CBS_DROPDOWN | CBS_AUTOHSCROLL |
                     CBS_SORT | NOT WS_VISIBLE | WS_VSCROLL | WS_TABSTOP
-    GROUPBOX        "Description",IDC_STATIC,3,195,256,35
-    LTEXT           "",IDC_LBLPARAMDESC,9,204,245,23
-    LTEXT           "Dela&y action by",IDC_STATIC,3,234,52,9
-    EDITTEXT        IDC_RULEDELAY,56,232,29,12,ES_AUTOHSCROLL | ES_NUMBER
-    CONTROL         "Spin1",IDC_DELAYSPIN,"msctls_updown32",UDS_SETBUDDYINT | 
-                    UDS_ALIGNRIGHT | UDS_AUTOBUDDY | UDS_ARROWKEYS,74,232,11,
+    GROUPBOX        "Description",IDC_STATIC,7,201,251,35
+    LTEXT           "",IDC_LBLPARAMDESC,14,211,237,22
+    LTEXT           "Dela&y action by",IDC_STATIC,7,243,52,9
+    EDITTEXT        IDC_RULEDELAY,60,241,29,12,ES_AUTOHSCROLL | ES_NUMBER
+    CONTROL         "Spin1",IDC_DELAYSPIN,"msctls_updown32",UDS_SETBUDDYINT |
+                    UDS_ALIGNRIGHT | UDS_AUTOBUDDY | UDS_ARROWKEYS,78,241,11,
                     12
+    LTEXT           "seconds",IDC_STATIC,92,243,50,9
     CONTROL         "Do not pr&ocess subsequent rules",IDC_CHKSUBRULES,
-                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,3,246,131,10
-    DEFPUSHBUTTON   "OK",IDOK,180,242,38,14
-    PUSHBUTTON      "Cancel",IDCANCEL,222,242,38,14
-    LTEXT           "seconds",IDC_STATIC,87,234,62,9
+                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,7,258,131,10
+    DEFPUSHBUTTON   "OK",IDOK,154,256,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,208,256,50,14
 END
 
-IDD_CHANNELCREATE DIALOGEX 0, 0, 186, 194
+IDD_CHANNELCREATE DIALOGEX 0, 0, 186, 183
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
-EXSTYLE WS_EX_CONTEXTHELP
 CAPTION "Create Chat Room"
 FONT 9, "Segoe UI", 0, 0, 0x1
 BEGIN
     LTEXT           "Chat &room name:",IDC_STATIC,7,9,54,8
     EDITTEXT        IDC_CHANNELNAME,68,7,111,14,ES_AUTOHSCROLL
     LTEXT           "&Topic:",IDC_STATIC,7,23,107,8
-    CONTROL         "",IDC_TOPIC_RICHEDIT,"RICHEDIT",ES_MULTILINE | 
-                    ES_AUTOVSCROLL | WS_CLIPSIBLINGS | WS_BORDER | 
+    CONTROL         "",IDC_TOPIC_RICHEDIT,"RICHEDIT",ES_MULTILINE |
+                    ES_AUTOVSCROLL | WS_CLIPSIBLINGS | WS_BORDER |
                     WS_VSCROLL | WS_TABSTOP,7,34,172,37,WS_EX_CLIENTEDGE
-    CONTROL         "&Auditorium",IDC_AUDITORIUM,"Button",BS_AUTOCHECKBOX | 
-                    NOT WS_VISIBLE | WS_TABSTOP,130,28,49,10
-    CONTROL         "&Moderated",IDC_MODERATED,"Button",BS_AUTOCHECKBOX | 
+    CONTROL         "&Moderated",IDC_MODERATED,"Button",BS_AUTOCHECKBOX |
                     WS_TABSTOP,7,77,50,10
     CONTROL         "&Set Topic anyone",IDC_TOPICANYONE,"Button",
                     BS_AUTOCHECKBOX | WS_TABSTOP,7,91,70,10
-    CONTROL         "&Invite only",IDC_INVITEONLY,"Button",BS_AUTOCHECKBOX | 
+    CONTROL         "&Invite only",IDC_INVITEONLY,"Button",BS_AUTOCHECKBOX |
                     WS_TABSTOP,7,105,48,10
-    CONTROL         "&Hidden",IDC_HIDDEN,"Button",BS_AUTOCHECKBOX | 
+    CONTROL         "&Hidden",IDC_HIDDEN,"Button",BS_AUTOCHECKBOX |
                     WS_TABSTOP,98,77,39,10
-    CONTROL         "&Private",IDC_PRIVATE,"Button",BS_AUTOCHECKBOX | 
+    CONTROL         "&Private",IDC_PRIVATE,"Button",BS_AUTOCHECKBOX |
                     WS_TABSTOP,98,91,38,10
-    CONTROL         "&No whispers",IDC_NOWHISPERS,"Button",BS_AUTOCHECKBOX | 
-                    NOT WS_VISIBLE | WS_TABSTOP,98,105,55,10
+    CONTROL         "&No whispers",IDC_NOWHISPERS,"Button",BS_AUTOCHECKBOX |
+                    WS_TABSTOP,98,105,55,10
     CONTROL         "Set maximum &users:",IDC_SETMAX,"Button",
-                    BS_AUTOCHECKBOX | WS_TABSTOP,7,134,80,10
-    EDITTEXT        IDC_MAXPARTICIPANTS,98,132,40,14,ES_AUTOHSCROLL | 
+                    BS_AUTOCHECKBOX | WS_TABSTOP,7,123,80,10
+    EDITTEXT        IDC_MAXPARTICIPANTS,98,121,40,14,ES_AUTOHSCROLL |
                     ES_NUMBER
     CONTROL         "&Optional password:",IDC_PASSWORD_GIVEN,"Button",
-                    BS_AUTOCHECKBOX | WS_TABSTOP,7,151,83,10
-    EDITTEXT        IDC_PASSWORD,98,149,81,14,ES_PASSWORD | ES_AUTOHSCROLL
-    DEFPUSHBUTTON   "OK",IDOK,73,173,50,14
-    PUSHBUTTON      "Cancel",IDCANCEL,129,173,50,14
+                    BS_AUTOCHECKBOX | WS_TABSTOP,7,140,83,10
+    EDITTEXT        IDC_PASSWORD,98,138,81,14,ES_PASSWORD | ES_AUTOHSCROLL
+    DEFPUSHBUTTON   "OK",IDOK,73,162,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,129,162,50,14
 END
 
 IDD_CHANPASSWORD DIALOG DISCARDABLE  0, 0, 173, 86
@@ -1458,7 +1436,7 @@ BEGIN
     PUSHBUTTON      "Cancel",IDCANCEL,200,164,50,14
 END
 
-IDD_THEMEDLG DIALOGEX 0, 0, 300, 306
+IDD_THEMEDLG DIALOGEX 0, 0, 300, 310
 STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Customize Theme"
 FONT 9, "Segoe UI", 400, 0, 0x0
@@ -1467,42 +1445,42 @@ BEGIN
     LTEXT           "Every change shows at once. Cancel puts back what you had.",IDC_STATIC,10,25,280,9
     LTEXT           "&Start from:",IDC_STATIC,10,44,50,9
     COMBOBOX        IDC_THEME_PRESET,62,42,228,200,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    GROUPBOX        "Colors",IDC_STATIC,10,62,280,98
-    CONTROL         "",IDC_SWATCH_WINDOW,"Button",BS_OWNERDRAW | WS_TABSTOP,14,77,30,13
-    LTEXT           "&Background",IDC_STATIC,50,79,90,9
-    CONTROL         "",IDC_SWATCH_FACE,"Button",BS_OWNERDRAW | WS_TABSTOP,14,95,30,13
-    LTEXT           "&Panels and bars",IDC_STATIC,50,97,90,9
-    CONTROL         "",IDC_SWATCH_TEXT,"Button",BS_OWNERDRAW | WS_TABSTOP,14,113,30,13
-    LTEXT           "&Text",IDC_STATIC,50,115,90,9
-    CONTROL         "",IDC_SWATCH_MUTED,"Button",BS_OWNERDRAW | WS_TABSTOP,14,131,30,13
-    LTEXT           "&Quiet text",IDC_STATIC,50,133,90,9
+    GROUPBOX        "Colors",IDC_STATIC,10,62,280,102
+    CONTROL         "",IDC_SWATCH_WINDOW,"Button",BS_OWNERDRAW | WS_TABSTOP,18,77,30,13
+    LTEXT           "&Background",IDC_STATIC,54,79,90,9
+    CONTROL         "",IDC_SWATCH_FACE,"Button",BS_OWNERDRAW | WS_TABSTOP,18,95,30,13
+    LTEXT           "&Panels and bars",IDC_STATIC,54,97,90,9
+    CONTROL         "",IDC_SWATCH_TEXT,"Button",BS_OWNERDRAW | WS_TABSTOP,18,113,30,13
+    LTEXT           "&Text",IDC_STATIC,54,115,90,9
+    CONTROL         "",IDC_SWATCH_MUTED,"Button",BS_OWNERDRAW | WS_TABSTOP,18,131,30,13
+    LTEXT           "&Quiet text",IDC_STATIC,54,133,90,9
     CONTROL         "",IDC_SWATCH_BORDER,"Button",BS_OWNERDRAW | WS_TABSTOP,152,77,30,13
-    LTEXT           "Bor&ders",IDC_STATIC,188,79,98,9
+    LTEXT           "Bor&ders",IDC_STATIC,188,79,94,9
     CONTROL         "",IDC_SWATCH_ACCENT,"Button",BS_OWNERDRAW | WS_TABSTOP,152,95,30,13
-    LTEXT           "&Accent",IDC_STATIC,188,97,98,9
+    LTEXT           "&Accent",IDC_STATIC,188,97,94,9
     CONTROL         "",IDC_SWATCH_LINK,"Button",BS_OWNERDRAW | WS_TABSTOP,152,113,30,13
-    LTEXT           "&Links",IDC_STATIC,188,115,98,9
+    LTEXT           "&Links",IDC_STATIC,188,115,94,9
     CONTROL         "",IDC_SWATCH_SELECTION,"Button",BS_OWNERDRAW | WS_TABSTOP,152,131,30,13
-    LTEXT           "Se&lection",IDC_STATIC,188,133,98,9
-    CONTROL         "Use the &Windows accent color",IDC_THEME_WINACCENT,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,14,148,134,10
-    CONTROL         "Links and selection &follow the accent",IDC_THEME_AUTOCOLORS,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,152,148,138,10
-    GROUPBOX        "Windows",IDC_STATIC,10,166,280,46
-    LTEXT           "Title &bar:",IDC_STATIC,14,183,40,9
-    COMBOBOX        IDC_THEME_TITLEBAR,56,181,90,80,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "C&orners:",IDC_STATIC,152,183,36,9
-    COMBOBOX        IDC_THEME_CORNERS,190,181,100,80,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "Ta&bs:",IDC_STATIC,14,199,40,9
-    COMBOBOX        IDC_THEME_TABS,56,197,90,80,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    GROUPBOX        "Chat",IDC_STATIC,10,218,280,48
-    CONTROL         "&Color each nickname",IDC_THEME_NICKS,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,14,234,134,10
-    CONTROL         "Comic art on &white paper",IDC_THEME_PAPER,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,152,234,138,10
-    LTEXT           "Chat b&ubbles:",IDC_STATIC,14,250,48,9
-    COMBOBOX        IDC_THEME_BUBBLES,64,248,84,80,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    PUSHBUTTON      "&Import...",IDC_THEME_IMPORT,10,282,50,14
-    PUSHBUTTON      "E&xport...",IDC_THEME_EXPORT,64,282,50,14
-    PUSHBUTTON      "&Reset",IDC_THEME_RESET,118,282,44,14
-    DEFPUSHBUTTON   "OK",IDOK,186,282,50,14
-    PUSHBUTTON      "Cancel",IDCANCEL,240,282,50,14
+    LTEXT           "Se&lection",IDC_STATIC,188,133,94,9
+    CONTROL         "Use the &Windows accent color",IDC_THEME_WINACCENT,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,18,149,130,10
+    CONTROL         "Links and selection &follow the accent",IDC_THEME_AUTOCOLORS,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,152,149,130,10
+    GROUPBOX        "Windows",IDC_STATIC,10,170,280,48
+    LTEXT           "Title &bar:",IDC_STATIC,18,187,36,9
+    COMBOBOX        IDC_THEME_TITLEBAR,56,185,90,80,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "C&orners:",IDC_STATIC,152,187,36,9
+    COMBOBOX        IDC_THEME_CORNERS,190,185,100,80,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Ta&bs:",IDC_STATIC,18,203,36,9
+    COMBOBOX        IDC_THEME_TABS,56,201,90,80,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    GROUPBOX        "Chat",IDC_STATIC,10,224,280,50
+    CONTROL         "&Color each nickname",IDC_THEME_NICKS,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,18,240,130,10
+    CONTROL         "Comic art on &white paper",IDC_THEME_PAPER,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,152,240,130,10
+    LTEXT           "Chat b&ubbles:",IDC_STATIC,18,257,46,9
+    COMBOBOX        IDC_THEME_BUBBLES,66,255,82,80,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON      "&Import...",IDC_THEME_IMPORT,10,286,50,14
+    PUSHBUTTON      "E&xport...",IDC_THEME_EXPORT,64,286,50,14
+    PUSHBUTTON      "&Reset",IDC_THEME_RESET,118,286,44,14
+    DEFPUSHBUTTON   "OK",IDOK,186,286,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,240,286,50,14
 END
 
 IDD_SETUPDIALOG DIALOG DISCARDABLE  0, 0, 252, 218
@@ -2208,12 +2186,6 @@ BEGIN
     IDS_CONNECTION          "Chat Connection"
     IDS_MICONLY             "To use this server, you need to install MS Chat 2.0 from http://www.microsoft.com/msdownload/ieplatform/chat/chat20.htm."
     IDS_DFLTAWAYMSG         "Gone fishing."
-    IDS_CANTMAKECORE        "Cannot create cb32 object."
-    IDS_CANTINITCORE        "Cannot initialize cb32 object."
-    IDS_CANTMAKENOTIFY      "Can't make cbcore notify."
-    IDS_CANTCONNECT         "Can't do cb32 chat connection."
-    IDS_CANTCHAT            "Can't do cb32 chat."
-    IDS_NMCONNECTED         "In NetMeeting conversation."
 END
 
 STRINGTABLE PRELOAD DISCARDABLE 
@@ -2442,8 +2414,6 @@ BEGIN
     IDS_NO_HOMEPAGE         "This user has not specified a Web home page."
     IDS_RTF_FILTER          "Rich Text Format (*.rtf)|*.rtf|"
     ID_RTF_NO_COMICS        ".RTF files can be saved only in text mode."
-    IDS_NETMEETING_URL      "prd=chat&sbp=&plcid=0x0409&pver=2.0&os=win&over=4&olcid=0x0409&clcid=0x0409&ar=netmtg&sba=&o1=&o2=&o3="
-    IDS_INSTALL_NETMEETING  "From Comic Chat you can send voice, video, and share applications over the network using Microsoft NetMeeting simply by selecting a user and clicking on the NetMeeting toolbar icon. Do you wish to learn how to install NetMeeting?"
     IDS_ACCEPT_FILE_MESG    "%1 would like to send you file ""%2"" (%3).\n\nSome files can contain viruses or otherwise be harmful to your computer.\nIt is important to be certain that this file is from a trustworthy source.\n\nDo you accept this file?"
     IDS_FILESIZE_FORMAT     "%1 bytes"
     IDS_FILESIZE_UNKNOWN    "File size unknown"
@@ -2505,7 +2475,6 @@ END
 STRINGTABLE DISCARDABLE 
 BEGIN
     IDS_NOWKNOWNAS          "You are now known as %s."
-    IDS_HELP_FILE           "CChat"
 END
 
 STRINGTABLE DISCARDABLE 
@@ -2650,8 +2619,6 @@ BEGIN
     IDS_NOTCOMICSUSER       "%1 is not a comics user, hence no profile is available."
     IDS_CONNECTION_DROPPED  "You have become disconnected from the server, and are now working offline."
     ID_ERR_BADCHANNELNAME   "Bad room name: %1."
-    IDS_RATINGS_TURN_OFF    "Disable &Ratings..."
-    IDS_RATINGS_TURN_ON     "Enable &Ratings..."
     ID_ERR_NOAUTH           "You were not authorized by the server."
     ID_PASSWORD_PROMPT      "Room %1 has an entrance password.  You need to type this password below to enter:"
     ID_ERR_GENERICCHAN      "You could not successfully join the room %1."
@@ -2739,7 +2706,6 @@ BEGIN
     ID_AWAY_TOGGLE          "Toggle Away From Keyboard status.\nAway From Keyboard"
     IDS_TOGGLE_TABBAR       "Toggle tab bar.\nTab bar"
     ID_VIEW_TABBAR          "Shows or hides the room selection tab bar.\nToggle TabBar"
-    ID_IRC_CHAT             "Start Internet Relay Chat.\nIRC Chat"
     IDS_NOTITLE             "UNTITLED"
     IDS_TITLE1              "EVERYONE'S A COMIC"
     IDS_TITLE2              "DOGGY DOGGY WAH WAH"
@@ -3116,10 +3082,6 @@ END
 
 STRINGTABLE DISCARDABLE 
 BEGIN
-    ID_START_NETMEETING     "Starts NetMeeting and places a call to the selected member.\nNetMeeting"
-    IDS_NMPROMPT            "%1 would like to have a NetMeeting conversation with you.  Do you accept?"
-    IDS_NMCALL_REFUSED      "%1 has refused your NetMeeting call."
-    IDS_NMCALL_NOHAVE       "%1 does not have NetMeeting."
     ID_SEND_FILE            "Sends file to another user.\nSend File"
     ID_HELP_FREESTUFF       "Opens the Comic Chat free stuff page.\nFree Stuff"
     ID_HELP_PRODUCTNEWS     "Opens the Comic Chat product news page.\nProduct News"
@@ -3130,7 +3092,6 @@ BEGIN
                             "Opens the search page.\nSearch the Web"
     ID_HELP_SEARCHTHEWEB    "Opens the search page.\nSearch the Web"
     ID_HELP_MSHOMEPAGE      "Opens the Microsoft home page.\nMicrosoft Home Page"
-    IDS_NM_BAD_RATINGS      "The current Content Advisor settings prevent you from starting NetMeeting from Comic Chat."
     ID_HELP_RELEASENOTES    "Opens the release notes in your web browser.\nRelease Notes"
     IDS_SAMPLE_ACTION       "performs an action"
 END
@@ -3171,9 +3132,7 @@ END
 
 STRINGTABLE DISCARDABLE 
 BEGIN
-    IDR_NM_MAIN             "Comic Chat\nRoom\nRoom\nComic Chat Room (*.ccr)\n.ccr\nComicChat.Room.2\nComic Chat Room\nCCHI\ncchi Files"
     IDS_COMICSTABWELCOME    "Two additional tabs allow you to choose your comics mode character and background."
-    IDS_IRCWELCOME          "IRC Chat allows you to visit many Internet Chat Rooms, populated\nby people who are not in your current NetMeeting conference.\n\nDo you want to start an IRC Chat window?"
     IDS_NEEDART             "Comics mode adds spice to traditional text chat, by illustrating the conversation.\nHowever, in order to switch to comics mode, you must first download comic art\nto your machine.\n\nDo you wish to do this now?"
     IDS_PAGEFOOTER          "Page %1"
     IDS_INVALIDART          "Invalid art file: %1.avb"

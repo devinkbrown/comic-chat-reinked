@@ -154,7 +154,6 @@ if daemon != ''
     endif
   endif
 endif
-install_data('cchat.hlp', install_dir: get_option('bindir'))
 install_subdir('comicart', install_dir: get_option('bindir') / 'ComicArt', strip_directory: true)
 install_subdir('artpack1', install_dir: get_option('bindir') / 'ArtPack1',
   strip_directory: true, exclude_directories: ['archive'])

@@ -182,7 +182,6 @@
 #define CM_MIC					512
 
 #define PC_IRC					1
-#define PC_NM					2
 
 #define F1_SHOWMOTD				1
 #define F1_MAXMDI				2

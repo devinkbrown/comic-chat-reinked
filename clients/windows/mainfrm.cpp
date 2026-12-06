@@ -280,7 +280,7 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpCreateStruct)
 	
 	cui.m_pvFrameWnd = this;					// save this away for later use
 
-	if (!m_wndToolBar.Create(this, theApp.m_bDoCB32))
+	if (!m_wndToolBar.Create(this))
 	{
 		TRACE0("Failed to create toolbar\n");
 		return -1;      // fail to create
@@ -337,7 +337,7 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpCreateStruct)
 	m_wndTabBar.EnableDocking(CBRS_ALIGN_TOP | CBRS_ALIGN_BOTTOM);
 	DockControlBar(&m_wndTabBar, AFX_IDW_DOCKBAR_TOP);
 	cui.m_pvTabBar = &m_wndTabBar;
-	if (theApp.m_bDoCB32 || !(theApp.m_flags1 & F1_SHOWTABBAR)) m_wndTabBar.ShowWindow(SW_HIDE);
+	if (!(theApp.m_flags1 & F1_SHOWTABBAR)) m_wndTabBar.ShowWindow(SW_HIDE);
 
 	// Our own title bar, with the menus in it.
 	if (!theApp.m_bEmbedded && m_titleBar.Create(this, AFX_IDW_CONTROLBAR_FIRST + 40))

@@ -204,12 +204,6 @@ SOURCES= \
 	icchat.idl \
 	..\icchat_i.c
 
-#	These files are needed if CB32SUPPORT is defined
-#	..\nmproto.cpp \
-#	imsconf2.idl \
-#		icbcore.idl \
-#	..\icbcore_i.c
-
 
 
 

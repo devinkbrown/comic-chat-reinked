@@ -1,12 +1,15 @@
 #pragma once
 
 #include <windows.h>
-#include "../../original/inc/dlylddll.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 BOOL ChatEnsureOptionalModule(HMODULE* slot, LPCTSTR name);
+
+// WININET.DLL, loaded the first time one of its functions is called.
+extern HINSTANCE g_hinstWinInet;
+extern const TCHAR c_tszWinInetDLL[];
 #ifdef __cplusplus
 }
 #endif

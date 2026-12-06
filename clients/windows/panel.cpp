@@ -756,8 +756,7 @@ LPCSTR pszLinkText)
 		if (pos) {
 			CAvatarX* pAv = GetAvatar (((CBody *)m_bodies.GetAt (pos))->m_avatarID);
 			CUserInfo * pui = pAv ? (CUserInfo*)pAv->m_userInfo : NULL;
-			extern BOOL g_bCanViewUnrated;
-			if (pui != NULL && !pui->IsAvatarReal () && g_bCanViewUnrated) {
+			if (pui != NULL && !pui->IsAvatarReal ()) {
 				theApp.StartDownloadingAvatar (pui, GetChatDoc (), TRUE);
 			}
 		}

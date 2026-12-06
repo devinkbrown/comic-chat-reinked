@@ -132,7 +132,6 @@ BEGIN_MESSAGE_MAP(CChatApp, CWinApp)
 	ON_UPDATE_COMMAND_UI(ID_VIEW_TABBAR, OnUpdateViewTabbar)
 	ON_COMMAND(ID_MOTD, OnMotd)
 	ON_UPDATE_COMMAND_UI(ID_MOTD, OnUpdateMotd)
-	ON_COMMAND(ID_IRC_CHAT, OnIrcChat)
 	ON_COMMAND(ID_HELP_FREESTUFF, OnHelpFreestuff)
 	ON_COMMAND(ID_HELP_PRODUCTNEWS, OnHelpProductnews)
 	ON_COMMAND(ID_HELP_FAQ, OnHelpFaq)
@@ -190,7 +189,6 @@ CChatApp::CChatApp()
 	m_charSet = ANSI_CHARSET;
 	m_bPlaySounds = TRUE;
 	m_bNoMIDI = FALSE;
-	m_bAcceptNMCalls = TRUE;
 	m_bShowIdentity = TRUE;
 	m_bListRegistered = FALSE;
 	SetRectEmpty (&m_rectWhisper);
@@ -214,7 +212,6 @@ CChatApp::CChatApp()
 	m_bEmbedded = FALSE;
 	m_bLoginNotifsShown = FALSE;
 	m_bAway = FALSE;
-	m_bDoCB32 = FALSE;
 	m_bDoTest = FALSE;
 	m_szGuiFaceName[0] = '\0';
 	m_lfGuiPitchAndFamily = 0;
@@ -458,7 +455,6 @@ static int __cdecl ChatSuppressAssertHook(int nRptType, char* /*szMsg*/, int* pn
 BOOL CChatApp::InitInstance()
 {
 	int iarg;
-	CString strTmp;
 
 #ifdef _DEBUG
 	_CrtSetReportHook2(_CRT_RPTHOOK_INSTALL, ChatSuppressAssertHook);
@@ -466,22 +462,9 @@ BOOL CChatApp::InitInstance()
 
 	g_screenDpi = ChatWindowDpi(NULL);
 
-	/*
-		There are three paths in NM that can launch CChat. Two of them use CreateProcess and
-		the other uses ShellExecute. These two functions differ in how they handle command
-		line params for __argv. CreateProcess makes the first param be __argv[0], ShellExecute
-		makes it __argv[1]. If CChat is launched remotely or by DCL the __argv loop	below will 
-		miss the /cb32 param since it is __argv[0] and the loop starts at __argv[1]. So, I changed 
-		it to start at __argv[0].
-	 */
 	for (iarg=0; iarg < __argc; iarg++ ) {
 		if (IsSwitch( __argv[iarg][0] ) ) {
 			char *arg = __argv[iarg]+1;
-#ifdef CB32SUPPORT
-			if (!stricmp(arg, "cb32"))
-				m_bDoCB32 = TRUE;
-			else
-#endif CB32SUPPORT
 			if (!stricmp(arg, "test"))
 				m_bDoTest = TRUE;
 			else if (!stricmp(arg, "S"))
@@ -598,11 +581,7 @@ BOOL CChatApp::InitInstance()
 
 	CMultiDocTemplate* pDocTemplate;
 	pDocTemplate = new CMultiDocTemplate(
-#ifdef CB32SUPPORT
-			m_bDoCB32 ? IDR_NM_MAIN : IDR_MAINFRAME,
-#else
 			IDR_MAINFRAME,
-#endif CB32SUPPORT
 			RUNTIME_CLASS(CChatDoc),
 			RUNTIME_CLASS(CChildFrame),       // custom MDI child frame
 			RUNTIME_CLASS(CChatView));
@@ -639,14 +618,6 @@ BOOL CChatApp::InitInstance()
 	//	RamuM: LoadFromReg should have got it already
 	if (m_strBaseDir.IsEmpty())
 		SetBaseDir(__argv[0]);
-
-	strTmp.LoadString(IDS_HELP_FILE);
-	const CString helpPath = m_strBaseDir + "\\" + strTmp;
-	// CWinApp owns this string and frees it during shutdown.
-	LPTSTR ownedHelpPath = _tcsdup(helpPath);
-	if (!ownedHelpPath) return FALSE;
-	free(const_cast<LPTSTR>(m_pszHelpFilePath));
-	m_pszHelpFilePath = ownedHelpPath;
 
 	// create main MDI Frame window
 	CMainFrame* pMainFrame = new CMainFrame;
@@ -1683,23 +1654,14 @@ UINT nInitialPageID)
 	CComicsPropPage		ppComics;
 	CCharacterPage		ppCharacter;
 	CBackgroundPage		ppBackground;
-   #ifdef CB32SUPPORT
-	CTextFontPage		ppTextFont(theApp.m_bDoCB32 ? IDD_TEXTFONTPAGE_NM : IDD_TEXTFONTPAGE_IRC);
-	CPersonalPage		ppPersonal(theApp.m_bDoCB32 ? IDD_PERSONALPAGE_NM : IDD_PERSONALPAGE_IRC);
-   #else
 	CTextFontPage		ppTextFont(IDD_TEXTFONTPAGE_IRC);
 	CPersonalPage		ppPersonal(IDD_PERSONALPAGE_IRC);
-   #endif CB32SUPPORT
 	CServersPage		ppServers;
 
 	psOptions.m_psh.dwFlags &= ~(PSH_HASHELP);  // deactivate help button
 
 	psOptions.AddPage(&ppPersonal);
-
-   #ifdef CB32SUPPORT
-	if (!theApp.m_bDoCB32)
-   #endif CB32SUPPORT
-		psOptions.AddPage(&ppSettings);
+	psOptions.AddPage(&ppSettings);
 
 	if (bComicsMode) {
 		psOptions.AddPage(&ppComics);
@@ -1766,22 +1728,19 @@ void CChatApp::OnViewAutomations()
 
 	psAutomations.AddPage(&apAutomation);
 
-	if (!theApp.m_bDoCB32)
-	{
-		VERIFY(theApp.m_rulesData.bInitAlloc());
-		VERIFY(theApp.m_rulesData.bLoadStrings());
+	VERIFY(theApp.m_rulesData.bInitAlloc());
+	VERIFY(theApp.m_rulesData.bLoadStrings());
 
-		m_dynaRulesCopy = theApp.m_dynaRules;
-		m_dynaNotifsCopy = theApp.m_dynaNotifs;
+	m_dynaRulesCopy = theApp.m_dynaRules;
+	m_dynaNotifsCopy = theApp.m_dynaNotifs;
 
-		apNotifs.SetDynaNotifs(&m_dynaNotifsCopy);
-		apRuleSets.SetDynaRules(&m_dynaRulesCopy);
-		apRules.SetDynaRules(&m_dynaRulesCopy);
+	apNotifs.SetDynaNotifs(&m_dynaNotifsCopy);
+	apRuleSets.SetDynaRules(&m_dynaRulesCopy);
+	apRules.SetDynaRules(&m_dynaRulesCopy);
 
-		psAutomations.AddPage(&apNotifs);
-		psAutomations.AddPage(&apRuleSets);
-		psAutomations.AddPage(&apRules);
-	}
+	psAutomations.AddPage(&apNotifs);
+	psAutomations.AddPage(&apRuleSets);
+	psAutomations.AddPage(&apRules);
 
 	if (m_iAutoPage >= 0 && m_iAutoPage < psAutomations.GetPageCount())
 		psAutomations.SetActivePage(m_iAutoPage);
@@ -1817,8 +1776,6 @@ void CChatApp::OnUpdateCanSearch(CCmdUI* pCmdUI)
 static CRoomListPersist roomPersist;
 
 void OnChatroomListAux(const char *query = NULL) {
-	if (!serverConn.m_bIrcXServer && !bCanViewUnrated(TRUE)) return;   // PICS test for non-IRCX servers
-
 	if (query || !roomPersist.m_strQuery.IsEmpty()) roomPersist.m_cachedServer = ""; // force reset if this is a query or roomlist holds a query
 	roomPersist.m_strQuery = query ? query : "";
 	CRoomList roomDlg(&roomPersist);
@@ -1838,9 +1795,6 @@ static CUserListPersist userPersist;
 
 void OnUserListAux(const char *query = NULL, const char *encRoom = NULL, const char *prettyRoom = NULL)
 {
-	if (!bCanViewUnrated(TRUE))
-		return;   // PICS test for all users
-
 	if (query || !userPersist.m_strQuery.IsEmpty())
 		roomPersist.m_cachedServer = ""; // force reset if this is a query or userlist holds a query
 
@@ -2010,12 +1964,6 @@ CCmdUI* pCmdUI)
 	}
 
 	pCmdUI->SetCheck ((m_iShowBars & nFlag) != 0);
-}
-
-void CChatApp::OnIrcChat() 
-{
-	if (AfxMessageBox(IDS_IRCWELCOME, MB_YESNO) == IDYES)
-		ShellExecute(GetFrame()->m_hWnd, NULL, "cchat.exe", NULL, NULL, SW_SHOWNORMAL);	
 }
 
 extern void LaunchMicrosoftURL(UINT resourceID);

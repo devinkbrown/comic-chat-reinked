@@ -188,8 +188,6 @@ EXTERN_C const IID IID_ICChatAutomation;
         
         virtual HRESULT STDMETHODCALLTYPE Homepage( void) = 0;
         
-        virtual HRESULT STDMETHODCALLTYPE Netmeeting( void) = 0;
-        
         virtual HRESULT STDMETHODCALLTYPE Version( void) = 0;
         
         virtual HRESULT STDMETHODCALLTYPE PingUser( void) = 0;
@@ -479,10 +477,6 @@ EXTERN_C const IID IID_ICChatAutomation;
         HRESULT ( STDMETHODCALLTYPE *Homepage )( 
             ICChatAutomation * This);
         
-        DECLSPEC_XFGVIRT(ICChatAutomation, Netmeeting)
-        HRESULT ( STDMETHODCALLTYPE *Netmeeting )( 
-            ICChatAutomation * This);
-        
         DECLSPEC_XFGVIRT(ICChatAutomation, Version)
         HRESULT ( STDMETHODCALLTYPE *Version )( 
             ICChatAutomation * This);
@@ -736,9 +730,6 @@ EXTERN_C const IID IID_ICChatAutomation;
 
 #define ICChatAutomation_Homepage(This)	\
     ( (This)->lpVtbl -> Homepage(This) ) 
-
-#define ICChatAutomation_Netmeeting(This)	\
-    ( (This)->lpVtbl -> Netmeeting(This) ) 
 
 #define ICChatAutomation_Version(This)	\
     ( (This)->lpVtbl -> Version(This) ) 

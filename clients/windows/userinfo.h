@@ -19,7 +19,6 @@
 #define RF_TIME			0x0030
 #define RF_EMAIL		0x00C0
 #define RF_HOMEPAGE		0x0300
-#define RF_NETMEETING	0x0C00
 #define RF_VERSION		0x3000
 
 #define PROFILECREDITS	3

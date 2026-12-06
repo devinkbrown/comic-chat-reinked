@@ -141,8 +141,7 @@ void SetBackDrop(const char *backname, const char * backURL) {
 		if (!bExists) {
 			// If we have been given a URL, start downloading it now. We'll change
 			// the backdrop when it arrives.
-			extern BOOL g_bCanViewUnrated;
-			if (backURL && g_bCanViewUnrated && (!theApp.m_bAutoDownloadBackdrops ||
+			if (backURL && (!theApp.m_bAutoDownloadBackdrops ||
 					theApp.StartDownloadingBackdrop (backname, backURL))) {
 				pszRealBackName = backname;
 				backname = theApp.m_lastBackDrop;

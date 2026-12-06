@@ -44,13 +44,12 @@ void SetUserAvatarID(CUserInfo *pui, unsigned short avID) {
 
 void SetUserAvatarRealInfo(CUserInfo *pui, LPCSTR pszName, LPCSTR pszURL, CChatDoc* pDoc, BOOL bLive) {
 
-	extern BOOL g_bCanViewUnrated;
 
 	// If there is no name, or if the user's avatar already has
 	// this name, clear the real info values. If we have auto-downloading
 	// on, this is also where we flag the user's avatar to be transferred.
 
-	if (pszName == NULL || *pszName == '\0' || pszURL == NULL || *pszURL == '\0' || !g_bCanViewUnrated) {
+	if (pszName == NULL || *pszName == '\0' || pszURL == NULL || *pszURL == '\0') {
 		pui->SetAvatarRealInfo ("", "");
 		pui->SetFlag (UF_AUTODOWNLOAD | UF_INTERACTIVEDOWNLOAD, FALSE);
 		return;
@@ -292,10 +291,6 @@ void CUserInfo::IncrementRequestInfo(USHORT uRequest)
 			nIncrement = 0x0100;
 			break;
 
-		case RF_NETMEETING:
-			nIncrement = 0x0400;
-			break;
-
 		case RF_VERSION:
 			nIncrement = 0x1000;
 			break;
@@ -337,10 +332,6 @@ void CUserInfo::DecrementRequestInfo(USHORT uRequest)
 
 		case RF_HOMEPAGE:
 			nDecrement = 0x0100;
-			break;
-
-		case RF_NETMEETING:
-			nDecrement = 0x0400;
 			break;
 
 		case RF_VERSION:

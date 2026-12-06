@@ -1,7 +1,9 @@
 #include <windows.h>
 
-// A deterministic answer from the optional rating provider used by native-width.
-HRESULT WINAPI RatingEnabledQuery(void)
+// The optional module native-width loads in place of WININET.DLL; it only needs
+// one named entry for the loader to find.
+BOOL WINAPI InternetCanonicalizeUrlA(LPCSTR url, LPSTR buffer, LPDWORD length, DWORD flags)
 {
-    return S_FALSE;
+    (void)url; (void)buffer; (void)length; (void)flags;
+    return FALSE;
 }

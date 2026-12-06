@@ -670,21 +670,11 @@ void CChatView::OnActivateView(BOOL bActivate, CView* pActivateView, CView* pDea
 LRESULT CChatView::OnLoginDlg(WPARAM wParam, LPARAM lParam)
 {
 	const HWND viewWindow = GetSafeHwnd();
-	if (!theApp.m_bDoCB32)
+	if (GetDocument()->m_fileType == FT_CCR)
 	{
-		if (GetDocument()->m_fileType == FT_CCR)
-		{
-			TRACE("CChatView::OnLoginDlg - Calling ChatInitialize\n");
-			VERIFY(ChatInitialize(&g_nCXKeepServer, &g_bCXPrompt));   // initialize protocol connection
-		}
+		TRACE("CChatView::OnLoginDlg - Calling ChatInitialize\n");
+		VERIFY(ChatInitialize(&g_nCXKeepServer, &g_bCXPrompt));   // initialize protocol connection
 	} 
-#ifdef CB32SUPPORT
-	else
-	{
-		void GetNewNmProto();
-		GetNewNmProto();
-	}
-#endif
 
 	return 0;
 }

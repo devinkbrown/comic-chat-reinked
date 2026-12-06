@@ -160,19 +160,10 @@ void ShowMemberContext(int x, int y) {
 	CMenu menu;
 	
 	if (mousedPui) {
-	   #ifdef CB32SUPPORT
-		if (g_puiSelf->IsOperator())
-			menu.LoadMenu(IDR_MEMBERADMIN);
-		else if (!theApp.m_bDoCB32)
-			menu.LoadMenu(IDR_IRC_MEMBER);
-		else 
-			menu.LoadMenu(IDR_NM_MEMBER);
-	   #else
 		if (g_puiSelf->IsOperator())
 			menu.LoadMenu(IDR_MEMBERADMIN);
 		else
 			menu.LoadMenu(IDR_IRC_MEMBER);
-	   #endif // CB32SUPPORT
 		GetChatDoc()->UpdateComicCharacterMenu (menu.GetSubMenu (0));
 		ScriptsAppendMenu(menu.GetSubMenu(0), "nicklist", mousedPui->GetName());
 		menu.GetSubMenu(0)->TrackPopupMenu(TPM_LEFTALIGN | TPM_LEFTBUTTON | TPM_RIGHTBUTTON,

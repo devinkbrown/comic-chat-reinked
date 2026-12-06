@@ -17,14 +17,8 @@
 #define IDS_CONNECTION                  135
 #define IDS_MICONLY                     136
 #define IDS_DFLTAWAYMSG                 137
-#define IDS_CANTMAKECORE                138
-#define IDS_CANTINITCORE                139
 #define IDB_MEMBER                      140
-#define IDS_CANTMAKENOTIFY              140
 #define IDD_CHARSELBOX                  141
-#define IDS_CANTCONNECT                 141
-#define IDS_CANTCHAT                    142
-#define IDS_NMCONNECTED                 143
 #define IDS_AWAYREPORT                  144
 #define IDS_BACKREPORT                  145
 #define IDS_NOTINANYROOM                146
@@ -75,18 +69,13 @@
 #define IDR_MEMBERADMIN                 198
 #define IDD_CHANNEL                     198
 #define IDD_CHANNELPROP                 199
-#define IDR_NM_MAIN                     199
 #define IDR_CONNECTING                  200
 #define IDD_BAN                         200
 #define IDS_COMICSTABWELCOME            200
-#define IDR_NM_MEMBER                   200
 #define IDR_TEXTTOOLBAR                 200
 #define IDD_INVITE                      201
-#define IDS_IRCWELCOME                  201
-#define IDR_VIEWCONTEXT_NM              201
 #define IDR_USERTOOLBAR                 201
 #define IDS_NEEDART                     202
-#define IDR_NMUSERTOOLBAR               202
 #define IDB_TIKI                        203
 #define IDS_PAGEFOOTER                  204
 #define IDS_INVALIDART                  205
@@ -115,7 +104,6 @@
 #define IDR_PALETTE                     219
 #define IDR_STATUSVIEW                  219
 #define IDS_BROWSE_SOUNDFOLDER_DESC     219
-#define IDI_RATINGS                     220
 #define IDS_BROWSE_SOUNDFILE_DESC       220
 #define IDS_BLANKNICK                   221
 #define IDS_FILERCV_SHARE               222
@@ -181,16 +169,11 @@
 #define IDD_CREATESET                   290
 #define IDR_TOOLBARCONTEXT              291
 #define IDI_CONNECT_NET_MODERN          292
-#define IDC_RATINGS_TURN_ON             601
-#define IDC_ADVANCED_RATINGS_BUTTON     619
-#define IDC_RATINGS_TEXT                621
-#define IDC_RATINGS_ICON                622
 #define IDC_VERSION                     1010
 #define IDC_SEARCH_DESCRS               1011
 #define IDC_BOTHER                      1011
 #define IDC_SAVE                        1011
 #define IDC_GETLIST                     1011
-#define IDC_AUDITORIUM                  1011
 #define IDC_BANTOO                      1011
 #define IDC_HOST_HDRS_BOLD              1011
 #define IDC_SHOW_MOTD                   1011
@@ -275,7 +258,6 @@
 #define IDC_NEWCHANNEL                  1078
 #define IDC_NEWROOM                     1079
 #define IDC_LISTMEMBERS                 1080
-#define IDC_ADVANCED_RATINGS_GROUPBOX   1081
 #define IDC_NOWHISPERS                  1082
 #define IDC_SETMAX                      1083
 #define IDC_CHANPROP_MESG               1084
@@ -310,7 +292,6 @@
 #define IDC_PASSWORD_GIVEN              1112
 #define IDC_CHANNELNAME                 1113
 #define IDC_PASSWORD_MESG               1114
-#define IDC_NETMEETING_AUTOSTART        1115
 #define IDC_PLAYSOUNDS                  1116
 #define IDC_SHOWIDENTITY                1117
 #define IDC_SPIN_MIN                    1118
@@ -476,8 +457,6 @@
 #define IDD_AUTOMATION_PAGE             1546
 #define IDD_CHANNELCREATE               1547
 #define IDD_CHANPASSWORD                1548
-#define IDD_TEXTFONTPAGE_NM             1549
-#define IDD_PERSONALPAGE_NM             1550
 #define IDD_SECURITYPAGE                1551
 #define IDD_SERVERSPAGE                 1552
 #define ID_CONNECT_ERROR                32485
@@ -515,8 +494,6 @@
 #define IDS_NO_HOMEPAGE                 32786
 #define IDS_RTF_FILTER                  32787
 #define ID_RTF_NO_COMICS                32788
-#define IDS_NETMEETING_URL              32789
-#define IDS_INSTALL_NETMEETING          32790
 #define IDS_ACCEPT_FILE_MESG            32791
 #define IDS_FILESIZE_FORMAT             32792
 #define IDS_FILESIZE_UNKNOWN            32793
@@ -741,10 +718,6 @@
 #define ID_MEMBER_SENDEMAIL             32973
 #define ID_SEND_EMAIL                   32974
 #define ID_VISIT_HOMEPAGE               32975
-#define ID_START_NETMEETING             32976
-#define IDS_NMPROMPT                    32977
-#define IDS_NMCALL_REFUSED              32978
-#define IDS_NMCALL_NOHAVE               32979
 #define ID_SEND_FILE                    32980
 #define ID_HELP_FREESTUFF               32981
 #define ID_HELP_PRODUCTNEWS             32982
@@ -754,7 +727,6 @@
 #define ID_HELP_MICROSOFTONTHEWEB_SEARCHTHEWEB 32986
 #define ID_HELP_SEARCHTHEWEB            32987
 #define ID_HELP_MSHOMEPAGE              32988
-#define IDS_NM_BAD_RATINGS              32989
 #define ID_HELP_RELEASENOTES            32990
 #define IDS_SAMPLE_ACTION               32991
 #define ID_UL_REALNAME_LABEL            32992
@@ -764,7 +736,6 @@
 #define ID_AWAY_TOGGLE                  32996
 #define IDS_TOGGLE_TABBAR               32997
 #define ID_VIEW_TABBAR                  32998
-#define ID_IRC_CHAT                     32999
 #define IDS_NOTITLE                     33000
 #define IDS_TITLE1                      33001
 #define IDS_TITLE2                      33002
@@ -1085,7 +1056,6 @@
 #define IDS_MAIN_TOOLBAR                61229
 #define IDS_GEST_TOOLBAR                61230
 #define ID_POPUP_PROPERTIES             61231
-#define IDS_HELP_FILE                   61231
 #define ID_POPUP_FIND                   61234
 #define IDS_ERR_YOUREBANNEDCREEP        61235
 #define IDS_ERR_YOUWILLBEBANNED         61236
@@ -1179,8 +1149,6 @@
 #define IDS_NOTCOMICSUSER               63080
 #define IDS_CONNECTION_DROPPED          63081
 #define ID_ERR_BADCHANNELNAME           63082
-#define IDS_RATINGS_TURN_OFF            63083
-#define IDS_RATINGS_TURN_ON             63084
 #define ID_ERR_NOAUTH                   63085
 #define ID_ERR_BADCHANNELPASS           63086
 #define ID_PASSWORD_PROMPT              63086

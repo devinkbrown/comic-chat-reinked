@@ -91,7 +91,7 @@ BOOL CInPlaceFrame::OnCreateControlBars(CFrameWnd* pWndFrame, CFrameWnd* pWndDoc
 	m_wndToolBar.SetOwner(this);
 
 	// Create toolbar on client's frame window
-	if (!m_wndToolBar.Create(pWndFrame, theApp.m_bDoCB32))
+	if (!m_wndToolBar.Create(pWndFrame))
 	{
 		TRACE0("Failed to create toolbar\n");
 		return FALSE;
@@ -150,9 +150,11 @@ void CInPlaceFrame::SetStatusString(CString& strStatus)
 		m_lpFrame->SetStatusText(T2COLE(LPCTSTR(strStatus)));
 }
 
+void OpenProjectPage(const char* path);
+
 void CInPlaceFrame::OnHelpTopics() 
 {
-	AfxGetApp()->WinHelp(0, HELP_CONTENTS);
+	OpenProjectPage("#readme");
 }
 
 BOOL CInPlaceFrame::OnQueryNewPalette() 

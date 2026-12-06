@@ -57,7 +57,7 @@ protected:
 class CChatToolBar : public CCoolBarEx
 {
 public:
-	BOOL Create(CWnd* pParentWnd, BOOL bDoCB32);
+	BOOL Create(CWnd* pParentWnd);
 	void ToggleBar(UINT nWhich);
 	void FitArtwork(int availableWidth);
 	afx_msg LRESULT OnFitBandWidths(WPARAM,LPARAM);

@@ -733,18 +733,12 @@ static UINT nShowFlags[] = { SB_TOOLBAR_MAIN, SB_TOOLBAR_MEMBER, 0 };
 
 BOOL 
 CChatToolBar::Create(
-CWnd* pParentWnd,
-BOOL  bDoCB32)
+CWnd* pParentWnd)
 {
 	if (nIDs[0] == 0)
 	{
-#ifdef CB32SUPPORT
-		nIDs[0] = bDoCB32 ? IDR_NM_MAIN : IDR_MAINFRAME;
-		nIDs[1] = bDoCB32 ? IDR_NMUSERTOOLBAR : IDR_USERTOOLBAR;
-#else
 		nIDs[0] = IDR_MAINFRAME;
 		nIDs[1] = IDR_USERTOOLBAR;
-#endif
 
 	}
 
@@ -833,7 +827,6 @@ CCoolToolBarEx * pToolBar)
 {
 	switch (nID)
 	{
-		case IDR_NM_MAIN:
 		case IDR_MAINFRAME:
 			// Give the Favorites menu a dropdown, if available.
 			pToolBar->SendMessage (TB_SETEXTENDEDSTYLE, 0, TBSTYLE_EX_DRAWDDARROWS);
@@ -843,7 +836,6 @@ CCoolToolBarEx * pToolBar)
 			pToolBar->ModifyButtonStyle (ID_CHATROOM_LIST, TBSTYLE_GROUP);
 			break;
 
-		case IDR_NMUSERTOOLBAR:
 		case IDR_USERTOOLBAR:
 			pToolBar->ModifyButtonStyle (ID_AWAY_TOGGLE, TBSTYLE_CHECK);
 			break;

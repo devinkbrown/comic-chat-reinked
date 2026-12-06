@@ -427,10 +427,6 @@ void CSayWnd::SetToolBarInfo(BOOL bWhisperSay, DWORD dwButtons)
 	m_dwButtons = dwButtons;
 	m_cntBalloons = 0;
 
-#ifdef CB32SUPPORT
-	if (theApp.m_bDoCB32)
-		dwButtons &= ~SB_SOUND;	// CB32 does not support sound
-#endif CB32SUPPORT
 
 	for (int i = 0; i < SAYNBUTTONS; i++)
 		if (dwButtons & (1 << i))

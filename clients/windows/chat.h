@@ -86,7 +86,6 @@ public:
 	BOOL			m_bInSearch;
 	BOOL			m_bPlaySounds;
 	BOOL			m_bNoMIDI;
-	BOOL			m_bAcceptNMCalls;
 	BOOL			m_bShowIdentity;
 	BOOL			m_bListRegistered;
 	RECT			m_rectWhisper;
@@ -108,7 +107,6 @@ public:
 	BOOL			m_bAcceptWhispers;
 	BOOL			m_bAway;
 	BOOL			m_bAwayPrompt;
-	BOOL			m_bDoCB32;
 	BOOL			m_bDoTest;
 	CString			m_strAwayMessage;
 	CMapStringToPtr	m_ignores;
@@ -214,7 +212,6 @@ public:
 	afx_msg void OnUpdateViewToolBar(CCmdUI* pCmdUI);
 	afx_msg void OnMotd();
 	afx_msg void OnUpdateMotd(CCmdUI* pCmdUI);
-	afx_msg void OnIrcChat();
 	afx_msg void OnHelpFreestuff();
 	afx_msg void OnHelpProductnews();
 	afx_msg void OnHelpFaq();

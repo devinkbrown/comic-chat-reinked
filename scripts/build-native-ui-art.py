@@ -17,7 +17,7 @@ ART = MODERN / 'ui'
 RESOURCE = CLIENT / 'res'
 SIZES = [(n, n) for n in (16, 17, 20, 24, 32, 40, 48, 64, 96, 128, 256)]
 MAIN = 'plug unplug enter exit newroom comic textmode rooms users favorites'.split()
-MEMBER = 'coffee profile ignored private email web meeting'.split()
+MEMBER = 'coffee profile ignored private email web'.split()
 TEXT = 'font palette bold italic underline fixed symbol'.split()
 STATUS = 'member-say member-alert text-alert check glasses'.split()
 BALLOONS = 'say think whisper action private-action sound whisper-sound'.split()
@@ -28,10 +28,8 @@ STRIPS = {
     'oldnew': ['new'], 'stopped': ['stopped'], 'active': ['active'], 'inactive': ['inactive'],
     'activ': ['inactive', 'active'], 'whsprbar': ['whisper'], 'talkers': ['say', 'think', 'shout-bubble'],
     'bmp00001': ['say', 'think', 'whisper', 'action'],
-    'nm_main': 'file-open save printer comic textmode'.split(),
-    'nmutool': 'coffee ignored private email web'.split(),
     'itoolbar': ['file-open','save','printer', *MAIN[:-1], 'profile','announce','private',
-                 'email','web','meeting','font','favorites'],
+                 'email','web','font','favorites'],
 }
 EMOTIONS = dict(ang='angry', bor='bored', coy='coy', hap='happy', hp2='happy-alt',
                 laf='laugh', neu='neutral', sad='sad', sca='scared', sho='shout')

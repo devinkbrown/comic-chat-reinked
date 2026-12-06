@@ -73,7 +73,7 @@ $packages = @(
         Version = 'Comic Chat 2.5 beta 1, modernized'
         Executable = 'clients\windows\Release\CChat.exe'
         Art = 'clients\windows\comicart'
-        Help = 'clients\windows\cchat.hlp'
+        Help = $null
         Readme = 'clients\windows\README.md'
         RuntimeFiles = @()
     },
@@ -82,7 +82,7 @@ $packages = @(
         Version = 'Comic Chat 2.5 beta 1, modernized x64 preview'
         Executable = 'clients\windows\x64\Release\CChat.exe'
         Art = 'clients\windows\comicart'
-        Help = 'clients\windows\cchat.hlp'
+        Help = $null
         Readme = 'clients\windows\README.md'
         RuntimeFiles = @()
     }
@@ -95,9 +95,10 @@ foreach ($package in $packages) {
 
     $executable = Join-Path $repoRoot $package.Executable
     $artSource = Join-Path $repoRoot $package.Art
-    $helpFile = Join-Path $repoRoot $package.Help
+    # The Windows client's help is on the web; only the classic client has a help file.
+    $helpFile = if ($package.Help) { Join-Path $repoRoot $package.Help } else { $null }
     $readmeFile = Join-Path $repoRoot $package.Readme
-    foreach ($requiredPath in @($executable, $artSource, $helpFile, $readmeFile)) {
+    foreach ($requiredPath in @($executable, $artSource, $helpFile, $readmeFile) | Where-Object { $_ }) {
         if (-not (Test-Path -LiteralPath $requiredPath)) {
             throw "Required package input is missing: $requiredPath"
         }
@@ -105,7 +106,7 @@ foreach ($package in $packages) {
 
     Copy-Item -LiteralPath $executable -Destination $packageDirectory
     Copy-Item -Path (Join-Path $artSource '*') -Destination $artDirectory -Recurse
-    Copy-Item -LiteralPath $helpFile -Destination $packageDirectory
+    if ($helpFile) { Copy-Item -LiteralPath $helpFile -Destination $packageDirectory }
     Copy-Item -LiteralPath $readmeFile -Destination (Join-Path $packageDirectory 'README.md')
     Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination (Join-Path $packageDirectory 'LICENSE.txt')
     if ($package.Name -like 'ComicChat-2.5-*') {

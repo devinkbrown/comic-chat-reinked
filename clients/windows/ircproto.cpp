@@ -17,18 +17,9 @@
 #include "setupdlg.h"
 #include "actions.h"
 
-#ifdef CB32SUPPORT
-#include "icbcore.h"
-#endif
-
-#include "nmproto.h"
-
 extern CChatApp theApp;
 
 
-extern BOOL		g_bCanViewUnrated;			// cached during room list
-
-BOOL bRatingsEnabled();
 void IgnoreUser(const char *, const char *, BOOL, BOOL);
 void ShowIdentity(const char *nick, const char *user, const char *host);
 
@@ -44,9 +35,6 @@ CRoomInfo *NewDefaultProto(CChatDoc *doc) {
 
 
 BOOL CommunicationInits() {
-#ifdef CB32SUPPORT
-	if (theApp.m_bDoCB32 && !CNmProto::Initialize()) return FALSE;
-#endif CB32SUPPORT
 
 	CurrentConnection();	// the first connection, with its server-level protocol
 
@@ -60,10 +48,6 @@ BOOL CommunicationInits() {
 
 
 void CommunicationCleanup() {
-#ifdef CB32SUPPORT
-	if (theApp.m_bDoCB32) CNmProto::Uninitialize();
-	else
-#endif CB32SUPPORT
 
 	for (int i = 0; i < ConnectionCount(); i++)
 	{
@@ -120,12 +104,8 @@ void ChatFillRoomList(CRoomList *prl)
 		}
 	}
 
-	if (serverConn.m_bIrcXServer)
-	{
-		g_bCanViewUnrated = bCanViewUnrated();
-		if (!*szQuery)
-			ct = ctListX;
-	}
+	if (serverConn.m_bIrcXServer && !*szQuery)
+		ct = ctListX;
 	else
 	{
 		if (!*szQuery)
@@ -800,21 +780,13 @@ void CIrcProto::ChatPartChannel(CDocument *doc1, BOOL) {
 
 void CIrcProto::ChatJoinChannel(CRoomInfo &enterInfo)
 {
-	if (serverConn.m_bIrcXServer && bRatingsEnabled())
-		VERIFY(bExecuteQuery(qpJoinPics, ctPropGet, dtMax, NULL, enterInfo.m_strChannel, ""));
-	else
-		if (g_bCanViewUnrated = bCanViewUnrated(TRUE))	// give 'em a chance to reset this value
-			ChatJoinAux(enterInfo);
+	ChatJoinAux(enterInfo);
 }
 
 
 void CIrcProto::ChatCreateChannel(CRoomInfo &enterInfo)
 {
-	if (serverConn.m_bIrcXServer && bRatingsEnabled())
-		VERIFY(bExecuteQuery(qpCreatePics, ctPropGet, dtMax, NULL, enterInfo.m_strChannel, ""));
-	else
-		if (g_bCanViewUnrated = bCanViewUnrated(TRUE))	// give 'em a chance to reset this value
-			ChatCreateAux(enterInfo);
+	ChatCreateAux(enterInfo);
 }
 
 
@@ -1185,10 +1157,6 @@ BOOL CIrcProto::bExecuteQuery(enumQueryPurpose qp,
 		LPCTSTR szPropName;
 		switch (qp)
 		{
-		case qpJoinPics:
-		case qpCreatePics:
-			szPropName = "PICS";
-			break;
 		case qpJoinBackUrl:
 			szPropName = "CLIENT";
 			break;

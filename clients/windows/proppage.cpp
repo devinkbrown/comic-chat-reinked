@@ -39,8 +39,6 @@
 #include "PropPage.h"
 #include <winreg.h>
 
-#include "dlylddll.h"
-#include "ratings.h"
 #include "txtfntdg.h"
 #include "resource.h"
 #include "mschat.h"
@@ -168,14 +166,11 @@ CSettingsPage::CSettingsPage() : CCSPropertyPage(CSettingsPage::IDD)
 	m_bShowArrivals = theApp.m_bShowArrivals;
 	m_strSoundPath = theApp.m_soundPath;
 	m_bAllowInvites = theApp.m_bAllowInvites;
-	m_bAcceptNMCalls = theApp.m_bAcceptNMCalls;
 	m_bPlaySounds = theApp.m_bPlaySounds;
 	m_bShowIdentity = theApp.m_bShowIdentity;
 	m_bAllowFileTX = theApp.m_bAllowFileTX;
 	m_bVisible = ISTRUE(theApp.m_flags1 & F1_USERVISIBLE);
 	//}}AFX_DATA_INIT
-
-	m_bUseRatings	= FALSE;
 }
 
 CSettingsPage::~CSettingsPage()
@@ -186,11 +181,6 @@ void CSettingsPage::DoDataExchange(CDataExchange* pDX)
 {
 	CCSPropertyPage::DoDataExchange(pDX);
 	//{{AFX_DATA_MAP(CSettingsPage)
-	DDX_Control(pDX, IDC_ADVANCED_RATINGS_GROUPBOX, m_RatingsGroupBox);
-	DDX_Control(pDX, IDC_RATINGS_ICON, m_RatingsIcon);
-	DDX_Control(pDX, IDC_RATINGS_TEXT, m_RatingsText);
-	DDX_Control(pDX, IDC_RATINGS_TURN_ON, m_RatingsOn);
-	DDX_Control(pDX, IDC_ADVANCED_RATINGS_BUTTON, m_AdvancedRatings);
 	DDX_Control(pDX, IDC_COMICSDATA, m_checkData);
 	DDX_Control(pDX, IDC_SAVE, m_checkSave);
 	DDX_Check(pDX, IDC_SAVE, m_bSave);
@@ -200,7 +190,6 @@ void CSettingsPage::DoDataExchange(CDataExchange* pDX)
 	DDX_Text(pDX, IDC_SOUNDPATH, m_strSoundPath);
 	DDV_MaxChars(pDX, m_strSoundPath, MAX_PATH);
 	DDX_Check(pDX, IDC_ALLOWINVITES, m_bAllowInvites);
-	DDX_Check(pDX, IDC_NETMEETING_AUTOSTART, m_bAcceptNMCalls);
 	DDX_Check(pDX, IDC_PLAYSOUNDS, m_bPlaySounds);
 	DDX_Check(pDX, IDC_SHOWIDENTITY, m_bShowIdentity);
 	DDX_Check(pDX, IDC_ALLOW_FILETX, m_bAllowFileTX);
@@ -213,13 +202,10 @@ BEGIN_MESSAGE_MAP(CSettingsPage, CCSPropertyPage)
 	//{{AFX_MSG_MAP(CSettingsPage)
 	ON_BN_CLICKED(IDC_COMICSDATA, OnComicsdata)
 	ON_BN_CLICKED(IDC_SAVE, OnSave)
-	ON_BN_CLICKED(IDC_ADVANCED_RATINGS_BUTTON, OnAdvancedRatingsButton)
-	ON_BN_CLICKED(IDC_RATINGS_TURN_ON, OnRatingsTurnOn)
 	ON_BN_CLICKED(IDC_ACCEPTWHISPERS, OnAcceptwhispers)
 	ON_BN_CLICKED(IDC_SHOWARRIVALS, OnShowarrivals)
 	ON_EN_CHANGE(IDC_SOUNDPATH, OnChangeSoundpath)
 	ON_BN_CLICKED(IDC_ALLOWINVITES, OnAllowinvites)
-	ON_BN_CLICKED(IDC_NETMEETING_AUTOSTART, OnAcceptNMCalls)
 	ON_BN_CLICKED(IDC_PLAYSOUNDS, OnPlaysounds)
 	ON_BN_CLICKED(IDC_SHOWIDENTITY, OnShowidentity)
 	ON_BN_CLICKED(IDC_ALLOW_FILETX, OnAllowFiletx)
@@ -239,27 +225,6 @@ BOOL CSettingsPage::OnSetActive()
 {
 	if(GetChatDoc() && theApp.m_bEmbedded)
 		m_checkSave.EnableWindow(FALSE);
-
-	// Content Advisor (MSRATING.DLL) is gone from Windows; its controls are hidden.
-    if ( NULL == g_hinstRatings )
-	{
-        m_AdvancedRatings.EnableWindow(FALSE);
-        m_RatingsOn.EnableWindow(FALSE);
-        m_RatingsText.EnableWindow(FALSE);
-        m_RatingsIcon.EnableWindow(FALSE);
-        m_RatingsGroupBox.EnableWindow(FALSE);
-	}
-	else
-	{
-		// if MSRATING.DLL not around, then don't do this call.  By not
-		// doing this, it will keep the "Enable Ratings" text on the button 
-		// but greyed off.
-		if (g_hinstRatings)
-			m_bUseRatings = RatingEnabledQuery() == S_OK; 
-
-		m_strRatingsButtonText.LoadString(m_bUseRatings ? IDS_RATINGS_TURN_OFF : IDS_RATINGS_TURN_ON);
-		SetDlgItemText(IDC_RATINGS_TURN_ON,m_strRatingsButtonText);
-	}
 
 	return CCSPropertyPage::OnSetActive();
 }
@@ -400,7 +365,6 @@ void CSettingsPage::OnOK()
 	theApp.m_bAllowFileTX = m_bAllowFileTX;
 	theApp.m_bShowArrivals = m_bShowArrivals;
 	theApp.m_bPlaySounds = m_bPlaySounds;
-	theApp.m_bAcceptNMCalls = m_bAcceptNMCalls;
 	theApp.m_bShowIdentity = m_bShowIdentity;
 	if (ISTRUE(theApp.m_flags1 & F1_USERVISIBLE) != m_bVisible)
 		SetVisibility(m_bVisible);
@@ -412,33 +376,9 @@ void CSettingsPage::OnOK()
 }
 
 
-void CSettingsPage::OnAdvancedRatingsButton() 
-{
-	RatingSetupUI(GetSafeHwnd(), (LPCSTR) NULL);        
-}
-
-
-void CSettingsPage::OnRatingsTurnOn() 
-{
-    if (SUCCEEDED(RatingEnable(GetSafeHwnd(), (LPCSTR)NULL, !m_bUseRatings))) 
-    {
-        m_bUseRatings = RatingEnabledQuery() == S_OK;
-		m_strRatingsButtonText.LoadString(m_bUseRatings ? IDS_RATINGS_TURN_OFF : IDS_RATINGS_TURN_ON);
-		SetDlgItemText(IDC_RATINGS_TURN_ON,m_strRatingsButtonText);
-    }
-}
-
-
 void CSettingsPage::OnShowarrivals() 
 {
 	m_bShowArrivals = !m_bShowArrivals;
-	SetModified(TRUE);
-}
-
-
-void CSettingsPage::OnAcceptNMCalls() 
-{
-	m_bAcceptNMCalls = !m_bAcceptNMCalls;
 	SetModified(TRUE);
 }
 
@@ -468,12 +408,7 @@ const DWORD CSettingsPage::m_nHelpIDs[] =
 	IDC_SOUNDPATH,			IDH_SOUND_PATH,
 	IDC_SHOWIDENTITY,		IDH_OPTIONS_SETTINGS_GETID,
 	IDC_PLAYSOUNDS,			IDH_OPTIONS_SETTINGS_PLAYSOUNDS,
-	IDC_NETMEETING_AUTOSTART, IDH_OPTIONS_SETTINGS_REC_NETMEET,
-	IDC_RATINGS_TURN_ON,	IDH_SETTINGS_ENABLE_RATINGS,
-	IDC_ADVANCED_RATINGS_BUTTON, IDH_SETTINGS_SETTINGS_BUTTON,
 	IDC_GROUP0,				IDH_GROUP_ID,
-	IDC_ADVANCED_RATINGS_GROUPBOX, IDH_SETTINGS_CONTENT_ADVISOR,
-	IDC_RATINGS_TEXT,		IDH_SETTINGS_CONTENT_ADVISOR,
 	0, 0
 };
 
@@ -524,11 +459,6 @@ CPersonalPage::CPersonalPage(UINT id) : CCSPropertyPage(id /*CPersonalPage::IDD*
 	m_editHomePage.m_strInvalid = " ";
 	m_editEmail.m_strInvalid = " ";
 
-#ifdef CB32SUPPORT
-	m_bSave				= theApp.m_bPrompt;
-	m_bAcceptWhispers	= theApp.m_bAcceptWhispers;
-	m_bShowArrivals		= theApp.m_bShowArrivals;
-#endif CB32SUPPORT
 }
 
 
@@ -556,11 +486,6 @@ void CPersonalPage::DoDataExchange(CDataExchange* pDX)
 	DDV_MaxChars(pDX, m_strEmail, MAX_EMAILINPUT);
 	DDX_Text(pDX, IDC_HOMEPAGE, m_strHomePage);
 	DDV_MaxChars(pDX, m_strHomePage, MAX_HOMEPAGEINPUT);
-	DDX_Control(pDX, IDC_SAVE, m_checkSave);
-	// For CB32SUPPORT
-	//DDX_Check(pDX, IDC_SAVE, m_bSave);
-	//DDX_Check(pDX, IDC_ACCEPTWHISPERS, m_bAcceptWhispers);
-	//DDX_Check(pDX, IDC_SHOWARRIVALS, m_bShowArrivals);
 	//}}AFX_DATA_MAP
 }
 
@@ -573,10 +498,6 @@ BEGIN_MESSAGE_MAP(CPersonalPage, CCSPropertyPage)
 	ON_EN_CHANGE(IDC_EMAIL, OnChangeEdit)
 	ON_NOTIFY(EN_MSGFILTER, IDC_PROFILE_RICHEDIT, OnFilterProfile)
 	ON_CONTROL(EN_CHANGE, IDC_PROFILE_RICHEDIT, OnChangeProfile)
-	// For CB32SUPPORT
-	// ON_BN_CLICKED(IDC_SAVE, OnSave)
-	// ON_BN_CLICKED(IDC_ACCEPTWHISPERS, OnAcceptwhispers)
-	// ON_BN_CLICKED(IDC_SHOWARRIVALS, OnShowarrivals)
 	//}}AFX_MSG_MAP
 END_MESSAGE_MAP()
 
@@ -598,28 +519,6 @@ const DWORD CPersonalPage::m_nHelpIDs[] =
 /////////////////////////////////////////////////////////////////////////////
 // CPersonalPage message handlers
 
-#ifdef CB32SUPPORT
-// manage the save on close variable
-void CPersonalPage::OnSave() 
-{
-	m_bSave = !m_bSave;
-	SetModified(TRUE);
-}
-
-
-void CPersonalPage::OnShowarrivals() 
-{
-	m_bShowArrivals = !m_bShowArrivals;
-	SetModified(TRUE);
-}
-
-
-void CPersonalPage::OnAcceptwhispers() 
-{
-	m_bAcceptWhispers = !m_bAcceptWhispers;
-	SetModified(TRUE);
-}
-#endif CB32SUPPORT
 
 
 void CPersonalPage::OnChangeProfile()
@@ -677,28 +576,6 @@ void CPersonalPage::OnOK()
 	SetMyEmail(m_strEmail);
 	SetMyHomePage(m_strHomePage);
 
-#ifdef CB32SUPPORT
-	if (theApp.m_bDoCB32)
-	{
-		// commit the accept whispers boolean
-		theApp.m_bAcceptWhispers = m_bAcceptWhispers;
-		theApp.m_bShowArrivals = m_bShowArrivals;
-		
-		// commit the save boolean
-		if (theApp.m_bPrompt != m_bSave)
-		{
-			theApp.m_bPrompt = m_bSave;
-			CPtrList allDocs;	// every server's windows
-			GetAllDocs(allDocs);
-			POSITION pos = allDocs.GetHeadPosition();
-			while (pos)
-			{
-				CChatDoc *doc = (CChatDoc*) allDocs.GetNext(pos);
-				doc->SetModifiedFlag(m_bSave);
-			}
-		}
-	}
-#endif CB32SUPPORT
 
 	// Update these properties with the system here.
 	CCSPropertyPage::OnOK();
@@ -728,7 +605,7 @@ BOOL CPersonalPage::OnSetActive()
 	// correcting dialog.
 	cui.m_pvPersonalPage = this;
 	int iStat = GetDefaultProto()->GetConnectionStatus();
-	GetDlgItem(IDC_REALNAME)->EnableWindow(!theApp.m_bDoCB32 && iStat == CX_DISCONNECTED);
+	GetDlgItem(IDC_REALNAME)->EnableWindow(iStat == CX_DISCONNECTED);
 
 	return CCSPropertyPage::OnSetActive();
 }

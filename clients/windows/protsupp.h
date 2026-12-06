@@ -86,10 +86,7 @@ void GetWhisperedAddressees(const char *szSeparator, CString &str);
 void ProcessNonComicsMsg(CString &str, USHORT &uModes);
 BOOL bChatSendText(CString& str, USHORT uModes, BOOL bEcho = TRUE, CDWordArray* prgdwFormatting = NULL, LPCTSTR szEncodedChannelName = NULL, BOOL bWhispereesFilled = FALSE, BOOL bInvokedByWhisperBox = FALSE);
 BOOL bChatSendSound(const char *szSnd, const char *szMesg, CDWordArray *prgdwFormatting, BOOL bEcho, USHORT uModes, LPCTSTR szEncodedChannelName = NULL);
-BOOL bCanViewUnrated(BOOL bPromptOverride = FALSE);
-BOOL bRatingsEnabled();
 BOOL bNMInstalled();
-extern BOOL g_bCanViewUnrated;			// cached during room list
 void StartRoomList();
 void EndRoomList();
 void EndUserList();
@@ -116,7 +113,6 @@ void OnTextMsg(CChatDoc *doc, char *szNickname, const char *szUserIdent, char *s
 void OnDataMsg(CChatDoc *pDoc, char *szNickname, const char *szUserIdent, char *szData, BYTE msgType = MT_CHANNELSEND|MT_DATA);
 void ProcessBeginEnumeration();
 void ProcessEndEnumeration();
-BOOL bPassesRatings(const char *szRating, BOOL bPromptOverride = FALSE);
 BOOL bSwitchToRoom(const char *szNewRoom, const char *szPassword = NULL, const char *szCreationModes = NULL, DWORD dwMaxUsers = 0L, BOOL bEncodeChan = FALSE, BOOL bCreateRoomInfo = FALSE, BOOL bCreateRoom = FALSE);
 void OnInvite(const char *szSender, const char *szFullName, const char *szRoom);
 BOOL ConvertEncodingIn(LPSTR *pszStr);

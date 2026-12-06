@@ -112,7 +112,12 @@ properties.
     you use the program. The window's title is centred in the title bar, in a
     quieter colour, instead of sitting against the menus.
   - Dialogs no longer have the old **?** button, which opened help files
-    current Windows cannot show.
+    current Windows cannot show, nor a Help button in the font dialog.
+  - Tidier dialogs: Edit Rule and Customize Theme keep their controls inside
+    their frames with even margins; Create Chat Room and Room Properties
+    close the gap a hidden option left and show **No whispers** (greyed
+    unless the server supports it); the User List's status line sits above
+    its buttons, as in the Chat Room List.
   - Tooltips with Windows 11's rounded corners.
   - When a whisper, or a message that names you, arrives while you are in
     another window, the taskbar button lights up and gets a dot in your
@@ -254,12 +259,18 @@ the two modernized companion files moved into `clients/windows/core`.
   Alt+9 keys of the Windows client. Scripts do all of that; saved macros are
   converted into `macros.mrc` the first time the client starts, and automation
   rules that ran a macro run its alias.
-- **NetMeeting** (the Member menu item, toolbar button and option) and the
-  **Content Advisor** ratings option of the Windows client: both are gone
-  from Windows.
-- **Microsoft on the Web** and the WinHelp help files: the Help menu opens
+- **NetMeeting**, entirely, from the Windows client: the Member menu item,
+  toolbar button and option, calls to and from other members (the NETMEET
+  request is no longer answered), the NetMeeting-hosted chat mode and its
+  menus, toolbars and pages, the conferencing headers and its automation
+  command. NetMeeting is gone from Windows.
+- **Content Advisor**, entirely: the ratings option and its checks before
+  listing rooms, entering one, receiving files or invitations, or fetching
+  characters and backgrounds. MSRATING.DLL is gone from Windows.
+- **Microsoft on the Web** and the WinHelp help file: the Help menu opens
   this project's guide, scripting guide, release notes and issue tracker on
-  GitHub instead, and F1 in a dialog opens the guide.
+  GitHub instead, and F1 in a dialog opens the guide. The Windows client no
+  longer ships `cchat.hlp`.
 - The 1998 anti-piracy warning in the About boxes, which no longer applies to
   MIT-licensed code; the dedication takes its place.
 

@@ -32,7 +32,6 @@ extern "C" BOOLEAN NTAPI SystemFunction036(PVOID buffer, ULONG length);
 
 
 extern CChatApp theApp;
-extern BOOL		g_bCanViewUnrated;			// cached during room list
 
 static CString		g_strBan;
 static CStringArray g_arrayBans;
@@ -3395,7 +3394,6 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 					case qpRoomListDlg:
 					{
 						sRoom = NULL;
-						g_bCanViewUnrated = bCanViewUnrated();
 						StartRoomList();
 						break;
 					}
@@ -3504,7 +3502,7 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 								sRoom->m_nUsers = atoi(pParse->args[4]);
 								sRoom->m_descr = SzControlLess(pParse->lastString, NULL);
 								sRoom->m_byteRegistered = (strchr(pParse->args[3], 'r') != NULL);
-								sbAddIt = g_bCanViewUnrated;  // default
+								sbAddIt = TRUE;
 							}
 						}
 						break;
@@ -3521,8 +3519,6 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 
 		case RPL_LISTXPICS:		// 813
 		{
-			sbAddIt = bPassesRatings(pParse->lastString);	// PICS string (server-based.  should already be in windows charset.)
-
 			if (m_queries.FindQuery(ctListX, NULL))
 				pIrcPrint->SetFormat(PT_NONE);
 			else
@@ -4002,24 +3998,6 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 					ASSERT(GetIrcProto());
 					switch (pQuery->GetQueryPurpose())
 					{
-						case qpJoinPics:
-						case qpCreatePics:
-						{
-							pQuery->SetQueryPurpose(qpMax);
-							ASSERT(0 == lstrcmpi(pParse->args[3], "PICS"));
-							if (bPassesRatings(pParse->lastString, TRUE))
-							{
-								CRoomInfo* pEnterInfo = theApp.GetRoomInfoFromName((LPCTSTR) pParse->args[2]);
-								if (qpJoinPics == pQuery->GetQueryPurpose())
-									GetIrcProto()->ChatJoinAux(*pEnterInfo);
-								else
-									GetIrcProto()->ChatCreateAux(*pEnterInfo);
-							}
-							// REGISB FIX ME ?? test it!!
-							// else
-							//	display error message PICS ratings don't allow you to step into
-							break;
-						}
 						case qpJoinBackUrl:
 						{
 							ASSERT(0 == lstrcmpi(pParse->args[3], "CLIENT"));
@@ -4052,19 +4030,6 @@ void CIrcSocket::HandleResultCode(CString &strLine, char *szLine, PIRCPARSE pPar
 					m_queries.RemoveAt(pos);
 					switch (pQuery->GetQueryPurpose())
 					{
-						case qpJoinPics:
-						case qpCreatePics:
-						{
-							if (bCanViewUnrated(TRUE))
-							{
-								CRoomInfo* pEnterInfo = theApp.GetRoomInfoFromName((LPCTSTR) pParse->args[2]);
-								if (qpJoinPics == pQuery->GetQueryPurpose())
-									GetIrcProto()->ChatJoinAux(*pEnterInfo);
-								else
-									GetIrcProto()->ChatCreateAux(*pEnterInfo);
-							}
-							break;
-						}
 						case qpJoinBackUrl:
 						case qpMax:
 							break;
@@ -4501,37 +4466,10 @@ void CIrcSocket::HandleErrorCode(char *szLine, PIRCPARSE pParse, CIrcPrint *pIrc
 		}
 
 		case ERR_NOSUCHOBJECT:		// 924
-		{
-			// Get oldest queued ctPropGet query object
-			POSITION	pos;
-			CCQuery*	pQuery = m_queries.FindQuery(ctPropGet, &pos);
-
-			if (pQuery)
-			{
-				ASSERT(GetIrcProto());
-				switch (pQuery->GetQueryPurpose())
-				{
-					case qpJoinPics:
-					case qpCreatePics:
-					{	// prop test on non-existant room
-						if (!pQuery->GetChannelName().Compare(pParse->args[2]) && bCanViewUnrated(TRUE))
-						{
-							pEnterInfo = theApp.GetRoomInfoFromName((LPCTSTR) pParse->args[2]);
-							if (qpJoinPics == pQuery->GetQueryPurpose())
-								GetIrcProto()->ChatJoinAux(*pEnterInfo);
-							else
-								GetIrcProto()->ChatCreateAux(*pEnterInfo);
-						}
-						ASSERT(pos);
-						m_queries.FreeRemoveAt(pos);
-						break;
-					}
-				}
-			}
-			else
+			// A property query of ours already has its answer.
+			if (!m_queries.FindQuery(ctPropGet, NULL))
 				bDisplayErrorInStatusWindow = TRUE;
 			break;
-		}
 	}
 
 	// Set the szChannelName variable

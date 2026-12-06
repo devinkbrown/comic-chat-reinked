@@ -113,10 +113,6 @@ BOOL CChildFrame::PreCreateWindow(CREATESTRUCT& cs)
 {
 	// TODO: Modify the Window class or styles here by modifying
 	//  the CREATESTRUCT cs
-#ifdef CB32SUPPORT
-	if (theApp.m_bDoCB32)
-		cs.style &= ~WS_SYSMENU;
-#endif CB32SUPPORT
 	return CMDIChildWnd::PreCreateWindow(cs);
 }
 
@@ -240,7 +236,7 @@ BOOL vis2 = IsWindowVisible();
 	if (wp.showCmd == SW_SHOWMAXIMIZED && AfxGetMainWnd())
 		AfxGetMainWnd()->PostMessage(WM_HIDE_CHILD_MENU);
 	if (wp.flags || !(lpwndpos->flags & SWP_FRAMECHANGED) || !(lpwndpos->flags & SWP_SHOWWINDOW))
-		if (m_bPositioned && !theApp.m_pExitingDoc && !theApp.m_bDoCB32 && !IsIconic() && IsWindowVisible() && !theApp.m_bEmbedded)
+		if (m_bPositioned && !theApp.m_pExitingDoc &&  !IsIconic() && IsWindowVisible() && !theApp.m_bEmbedded)
 			SetFlag(theApp.m_flags1, F1_MAXMDI, IsZoomed());
 	UpdateMDITab(lpwndpos->flags);
 }

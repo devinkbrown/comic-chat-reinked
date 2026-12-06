@@ -130,9 +130,7 @@ BEGIN_MESSAGE_MAP(CChatDoc, CDocObjectServerDoc)
 	ON_UPDATE_COMMAND_UI_RANGE(ID_SETCOLOR, ID_SWITCHSYMBOL, OnUpdateFormat)
 	ON_COMMAND(ID_SEND_EMAIL, OnSendEmail)
 	ON_COMMAND(ID_VISIT_HOMEPAGE, OnVisitHomepage)
-	ON_COMMAND(ID_START_NETMEETING, OnStartNetmeeting)
 	ON_UPDATE_COMMAND_UI(ID_SEND_EMAIL, OnUpdateComicUserNotSelf)
-	ON_UPDATE_COMMAND_UI(ID_START_NETMEETING, OnUpdateStartNetmeeting)
 	ON_COMMAND(ID_SEND_FILE, OnSendFile)
 	ON_COMMAND(ID_CLEAR_HISTORY, OnClearHistory)
 	ON_COMMAND(ID_SESSION_LEAVE, OnLeave)
@@ -1352,7 +1350,7 @@ void
 CChatDoc::UpdateComicCharacterMenu(
 CMenu* pMenu)
 {
-	BOOL bNeedMenuSetting = bCanViewUnrated () && m_bComicView;
+	BOOL bNeedMenuSetting = m_bComicView;
 	BOOL bNeedToDrawMenuBar = FALSE;
 
 	if (pMenu == NULL) {
@@ -1617,14 +1615,12 @@ void CChatDoc::OnUpdateGetidentity(CCmdUI* pCmdUI)
 	pCmdUI->Enable(GetConnectionStatus() == CX_INCHANNEL && SelectedMemberCount() > 0);
 }
 
-extern BOOL g_bCanViewUnrated;
-
 void CChatDoc::OnGetComicCharacter()
 {
 	int i = -1;
 	CUserInfo * pui;
 	while (pui = GetNextSelectedMember (i)) {
-		if (!pui->IsAvatarReal () && g_bCanViewUnrated) {
+		if (!pui->IsAvatarReal ()) {
 			theApp.StartDownloadingAvatar (pui, this, TRUE);
 		}
 	}
@@ -1633,7 +1629,7 @@ void CChatDoc::OnGetComicCharacter()
 void CChatDoc::OnUpdateGetComicCharacter(CCmdUI* pCmdUI)
 {
 	BOOL bEnable = FALSE;
-	if (g_bCanViewUnrated && GetConnectionStatus () == CX_INCHANNEL && SelectedMemberCount () > 0) {
+	if (GetConnectionStatus () == CX_INCHANNEL && SelectedMemberCount () > 0) {
 		int i = -1;
 		CUserInfo * pui;
 		while (pui = GetNextSelectedMember (i)) {
@@ -1801,21 +1797,6 @@ void CChatDoc::OnVisitHomepage()
 {
 	CUserInfo *pui = GetSingleSelectedMember();
 	if (pui) m_proto->ChatGetHomePage(pui);
-}
-
-void CChatDoc::OnStartNetmeeting() 
-{
-	CUserInfo *pui = GetSingleSelectedMember();
-	m_proto->ChatStartNetMeeting(pui);
-}
-
-
-void CChatDoc::OnUpdateStartNetmeeting(CCmdUI* pCmdUI) 
-{
-	BOOL bNMInstalled();
-	CUserInfo *pui = GetSingleSelectedMember();
-
-	pCmdUI->Enable(!bNMInstalled() || (pui && !pui->IsSelf() && pui->IsComicUser()));	
 }
 
 

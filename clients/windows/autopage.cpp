@@ -124,15 +124,6 @@ void CAutomationPage::OnFilterGreetingMesg(NMHDR *pNotifyStruct, LRESULT *plResu
 
 BOOL CAutomationPage::OnSetActive() 
 {
-#ifdef CB32SUPPORT
-	if (theApp.m_bDoCB32)
-	{
-		m_iGreetingType = AGT_NONE;
-		GetDlgItem(IDC_NOGREETING)->EnableWindow(FALSE);
-		GetDlgItem(IDC_WHISPERGREETING)->EnableWindow(FALSE);
-		GetDlgItem(IDC_SAYGREETING)->EnableWindow(FALSE);
-	}
-#endif CB32SUPPORT
 
 	if (m_bSetActiveNeverCalled)
 	{

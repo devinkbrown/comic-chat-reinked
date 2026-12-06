@@ -141,9 +141,8 @@ depend on the installed Visual Studio toolset.
   Win32 builds use plaintext IRC and the original x86 zlib. See
   [`../../armortls/README.md`](../../armortls/README.md) for source and licensing details.
 - `MIDL` generates `icchat.h` / `icchat_i.c` from `base\icchat.idl`.
-- The delay-load DLL wrappers (`dlylddll.c` → `..\core\dlylddll.c`) are compiled
-  in; they provide the `msrating` / `msconf` / `wininet` thunks. `wininet.lib`
-  is linked. NetMeeting (`nmproto`) stays excluded (off by default).
+- The delay-load DLL wrapper (`dlylddll.c`) is compiled in; it provides the
+  `wininet` thunks. `wininet.lib` is linked.
 
 ### Legacy C++ fixes
 - Removed trailing `inline` on declarations/definitions (`f() inline;`/`{`).
