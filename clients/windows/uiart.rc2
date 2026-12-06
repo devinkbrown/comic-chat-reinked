@@ -25,6 +25,7 @@ IDI_UI_UNDERLINE            ICON DISCARDABLE "assets\\remastered\\ui\\glyphs\\un
 IDI_UI_UNPLUG               ICON DISCARDABLE "assets\\remastered\\ui\\glyphs\\unplug.ico"
 IDI_UI_USERS                ICON DISCARDABLE "assets\\remastered\\ui\\glyphs\\users.ico"
 IDI_UI_WEB                  ICON DISCARDABLE "assets\\remastered\\ui\\glyphs\\web.ico"
+IDI_UI_CALL                 ICON DISCARDABLE "assets\\remastered\\ui\\glyphs\\call.ico"
 IDI_UI_WHISPER_SOUND        ICON DISCARDABLE "assets\\remastered\\ui\\glyphs\\whisper-sound.ico"
 IDI_UI_MEMBER_SAY           ICON DISCARDABLE "assets\\remastered\\ui\\glyphs\\member-say.ico"
 IDI_UI_MEMBER_ALERT         ICON DISCARDABLE "assets\\remastered\\ui\\glyphs\\member-alert.ico"

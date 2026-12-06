@@ -12,6 +12,7 @@
 #define IDI_UI_FONT                 4909
 #define IDI_UI_IGNORED              4910
 #define IDI_UI_ITALIC               4911
+#define IDI_UI_CALL                 4912
 #define IDI_UI_NEWROOM              4913
 #define IDI_UI_PALETTE              4914
 #define IDI_UI_PRIVATE              4915

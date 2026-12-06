@@ -446,6 +446,7 @@ public:
 
 namespace comic_flood { class Guard; }
 struct cc_native_review;
+namespace onyx_link { struct Session; }
 class CIrcSocket : public CClassicIrcTransport {
 public:
 	CIrcSocket(void);
@@ -462,8 +463,12 @@ public:
     const char* AuthenticatedAccount() const;
     bool CanReviewDevices() const;
     void ShowProtectedRoom(CWnd* owner, const char* room);
+    // Onyx room calls (onyxcall.cpp).
     bool CanCall(const char* room) const;
     bool ShowRoomCall(CWnd* owner, const char* room);
+    bool DescribeCall(const char* room, onyx_link::Session& session) const;
+    bool SendCallLine(UINT generation, const char* room, const char* line, size_t length);
+    bool CallAllowed(UINT generation, const char* room) const { return TransportGeneration() == generation && CanCall(room); }
     static int RoomCallOperation(void* owner, unsigned generation, int operation,
                                  const char* room, const char* line, size_t length);
     bool AttachNativeReview(CWnd* owner);

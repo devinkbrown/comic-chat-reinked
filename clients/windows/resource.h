@@ -595,6 +595,7 @@
 #define IDD_SERVEREDIT                  295
 #define IDD_FLOODDLG                    296
 #define IDD_SCRIPTSDLG                  297
+#define IDD_ONYXCALL                    299
 #define IDD_SCRIPTNEW                   298
 #define IDC_FLOOD_ENABLED               1700
 #define IDC_FLOOD_LIMITS                1701
@@ -1019,6 +1020,14 @@
 #define ID_ACCENT_FIRST                 42849
 #define ID_ACCENT_LAST                  42856
 #define IDC_HEADING                     1336
+#define IDC_CALL_STATUS                 1760
+#define IDC_CALL_PICTURE                1761
+#define IDC_CALL_MIC                    1762
+#define IDC_CALL_SPEAKER                1763
+#define IDC_CALL_CAMERA                 1764
+#define IDC_CALL_MUTE                   1765
+#define IDC_CALL_JOINVIDEO              1766
+#define IDC_CALL_LEAVE                  1767
 #define ID_VIEW_STATUSWINDOW            42830
 #define ID_CLEAR_HISTORY                42831
 #define ID_TEXT_FIND                    42840
@@ -1253,7 +1262,7 @@
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_3D_CONTROLS                     1
-#define _APS_NEXT_RESOURCE_VALUE        299
+#define _APS_NEXT_RESOURCE_VALUE        300
 #define _APS_NEXT_COMMAND_VALUE         42876
 #define _APS_NEXT_CONTROL_VALUE         1368
 #define _APS_NEXT_SYMED_VALUE           103

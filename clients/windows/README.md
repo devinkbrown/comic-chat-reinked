@@ -56,7 +56,10 @@ against the pinned daemon and, with `onyx_ui=protected`, the device trust,
 encrypted text and revocation scenarios. For Debug,
 select `--buildtype=debug` and supply a matching debug static zlib on x64.
 
-The base client uses MFC for its user interface.
+The base client uses MFC for its user interface. Onyx room calls (voice and
+video, **Room > Onyx Room Call**) are part of the base x64 client, in its own
+call window; the Qt bridge below is needed only for device review and
+protected rooms.
 To enable the x64 Onyx device dialog, put the MSVC Qt 6 SDK's `bin` directory
 on `PATH` and add `-Donyx_ui=device` at setup. Use `-Donyx_ui=protected` for
 the protected-text workspace. Both modes compile the bridge DLL from source.

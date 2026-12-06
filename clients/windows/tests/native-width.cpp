@@ -14,6 +14,9 @@
 #include "chat_ping.h"
 #include "ui.h"
 #include "ircproto.h"
+#include "onyxcall.h"
+#include <cmath>
+#include <string>
 #include <vector>
 #include <ctime>
 #include <thread>
@@ -112,6 +115,76 @@ public:
 };
 
 // Onyx member ranks from 005 PREFIX, and mode changes split to its MODES limit.
+#ifdef COMIC_CHAT_HAS_ARMORTLS
+extern "C" {
+void cc_vox_encode(const int16_t* pcm, uint8_t* out);
+void cc_vox_decode(const uint8_t* coded, int16_t* out);
+size_t cc_vis_encode(const uint8_t* pixels, uint8_t* out);
+bool cc_vis_decode(const uint8_t* coded, size_t length, uint8_t* out);
+}
+
+// Onyx call frames against vectors made separately with Python's hmac module,
+// and the Cadence codecs the call window uses.
+bool onyxCall() {
+    auto hex = [](const std::vector<uint8_t>& bytes, size_t from, size_t count) {
+        std::string text;
+        char pair[3];
+        for (size_t i = from; i < from + count && i < bytes.size(); ++i) {
+            sprintf_s(pair, "%02x", bytes[i]);
+            text += pair;
+        }
+        return text;
+    };
+    std::vector<uint8_t> master(32);
+    for (int i = 0; i < 32; ++i) master[i] = static_cast<uint8_t>(i);
+    const auto out = onyx_frame::Key(master, 0x01020304, true);
+    const auto in = onyx_frame::Key(master, 0x01020304, false);
+    if (hex(out, 0, 32) != "77f91feb80f24b3e225b295bfbb4880ba9ade64b88455df39ecc0d74bf6dd2ef" ||
+        hex(in, 0, 32) != "576d466788b61c33b9e8ed4147025e00ca3b58f98e80cd82d6b6396ab006fda2")
+        return false;
+    std::vector<uint8_t> payload(480);
+    for (size_t i = 0; i < payload.size(); ++i) payload[i] = static_cast<uint8_t>(i * 7);
+    const auto packet = onyx_frame::Pack(0x01020304, 7, 0x1122334455ull, 1, payload.data(), payload.size(), out);
+    if (packet.size() != 519 || hex(packet, 503, 16) != "e0792cf780b2f7d77642aedac50b648e") return false;
+    onyx_frame::Frame frame;
+    if (!onyx_frame::Unpack(packet.data(), packet.size(), out, frame) || frame.stream != 0x01020304 ||
+        frame.sequence != 7 || frame.kind != 1 || frame.size != 480 || memcmp(frame.payload, payload.data(), 480))
+        return false;
+    // The other direction's key, a changed byte, and sizes the profile forbids.
+    if (onyx_frame::Unpack(packet.data(), packet.size(), in, frame)) return false;
+    auto tampered = packet;
+    tampered[40] ^= 1;
+    if (onyx_frame::Unpack(tampered.data(), tampered.size(), out, frame)) return false;
+    if (!onyx_frame::Pack(0x01020304, 1, 0, 1, payload.data(), 479, out).empty() ||
+        !onyx_frame::Pack(0x01020304, 1, 0, 2, payload.data(), 10, out).empty() ||
+        !onyx_frame::Pack(0, 1, 0, 1, payload.data(), 480, out).empty())
+        return false;
+
+    // A 440 Hz tone survives the voice codec.
+    std::array<int16_t, 960> tone, heard;
+    for (size_t i = 0; i < tone.size(); ++i)
+        tone[i] = static_cast<int16_t>(8000 * std::sin(2 * 3.14159265358979 * 440 * static_cast<double>(i) / 48000));
+    uint8_t coded[480];
+    cc_vox_encode(tone.data(), coded);
+    cc_vox_decode(coded, heard.data());
+    double signal = 0, noise = 0;
+    for (size_t i = 0; i < tone.size(); ++i) {
+        signal += double(tone[i]) * tone[i];
+        noise += double(tone[i] - heard[i]) * (tone[i] - heard[i]);
+    }
+    if (noise * 10 > signal) return false;
+
+    // An 80x60 picture survives the video codec.
+    std::array<uint8_t, 4800> picture, shown;
+    for (size_t i = 0; i < picture.size(); ++i) picture[i] = static_cast<uint8_t>((i % 80) * 3 + (i / 80));
+    std::array<uint8_t, 14400> video;
+    const size_t size = cc_vis_encode(picture.data(), video.data());
+    return size && size % 3 == 0 && cc_vis_decode(video.data(), size, shown.data()) && shown == picture;
+}
+#else
+bool onyxCall() { return true; }     // calls are x64-only
+#endif
+
 bool serverSyntax() {
     CUserInfo classicOwner(".alice", nullptr), classicHost("@bob", nullptr);
     if (classicOwner.GetName() != "alice" || !classicOwner.IsOwner() ||
@@ -323,7 +396,8 @@ int main() {
     if (!optionalModule()) return 9;
     if (!chatWireWidths()) return 10;
     if (!serverSyntax()) return 11;
-    std::printf("Native %u-bit member identity, font dialog, MCI playback, tooltip identity, optional DLL loading, CTCP and MODE formatting, 005 member prefixes and MODES, notification sort and legacy registry round trip passed\n",
+    if (!onyxCall()) return 12;
+    std::printf("Native %u-bit member identity, font dialog, MCI playback, tooltip identity, optional DLL loading, CTCP and MODE formatting, 005 member prefixes and MODES, Onyx call frames and codecs, notification sort and legacy registry round trip passed\n",
                 static_cast<unsigned>(sizeof(void*)*8));
     return 0;
 }

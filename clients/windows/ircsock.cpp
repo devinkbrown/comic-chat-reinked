@@ -29,6 +29,9 @@ extern "C" BOOLEAN NTAPI SystemFunction036(PVOID buffer, ULONG length);
 #include "status.h"
 #include "motd.h"
 #include "avatar.h"
+#include "conn.h"
+#include "onyxcall.h"
+#include <ws2tcpip.h>
 
 
 extern CChatApp theApp;
@@ -1385,24 +1388,33 @@ void CIrcSocket::ShowDeviceReview(CWnd* owner) {
 }
 #include "onyx_native/group_socket.inc"
 bool CIrcSocket::CanCall(const char* room) const {
-#ifdef COMIC_CHAT_NATIVE_DEVICE_REVIEW
     // Native media is unencrypted: only a joined room whose verified policy
     // currently permits plaintext, on an authenticated TLS session, may use it.
-    return room && *room && strlen(room) <= 128 && (*room == '#' || *room == '&') && CanReviewDevices() &&
+    return room && *room && strlen(room) <= 128 && (*room == '#' || *room == '&') && AuthenticatedAccount() &&
+           m_hSocket != INVALID_SOCKET && !m_accountServer.empty() && !m_accountNick.empty() &&
+           m_roomPolicies->active() && m_capabilities->auth() == ircv3::Capabilities::Auth::authenticated &&
            VerifiedTls() && m_roomPolicies->allows(room) &&
            m_roomPolicies->encryption(room) != ircv3::RoomEncryption::required;
-#else
-    (void)room;
-    return false;
-#endif
 }
-#ifdef COMIC_CHAT_NATIVE_DEVICE_REVIEW
-int CIrcSocket::RoomCallOperation(void* owner, unsigned generation, int operation, const char* room,
-                             const char* line, size_t length) {
-    auto& socket = *static_cast<CIrcSocket*>(owner);
-    if (socket.TransportGeneration() != generation || !socket.CanCall(room)) return false;
-    if (operation == call_allowed) return true;
-    if (operation != call_send || !line || !length || length > 510) return false;
+bool CIrcSocket::DescribeCall(const char* room, onyx_link::Session& session) const {
+    if (!CanCall(room)) return false;
+    sockaddr_storage peer = {};
+    int length = sizeof(peer);
+    char address[INET6_ADDRSTRLEN] = {};
+    if (getpeername(m_hSocket, reinterpret_cast<sockaddr*>(&peer), &length) != 0 ||
+        getnameinfo(reinterpret_cast<sockaddr*>(&peer), length, address, sizeof(address), nullptr, 0, NI_NUMERICHOST) != 0)
+        return false;
+    session.socket = this;
+    session.generation = TransportGeneration();
+    session.nick = m_accountNick;
+    session.server = m_accountServer;
+    session.tlsHost = TlsHostname() ? TlsHostname() : "";
+    session.peerAddress = address;
+    return true;
+}
+bool CIrcSocket::SendCallLine(UINT generation, const char* room, const char* line, size_t length) {
+    if (TransportGeneration() != generation || !CanCall(room)) return false;
+    if (!line || !length || length > 510) return false;
     const std::string_view raw(line, length);
     if (raw.find_first_of("\r\n\0", 0, 3) != raw.npos) return false;
     const auto message = ircv3::parse(raw);
@@ -1413,25 +1425,41 @@ int CIrcSocket::RoomCallOperation(void* owner, unsigned generation, int operatio
                        p[0].find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ-") == std::string::npos;
     const bool barrier = message->command == "PING" && p.size() == 1 && p[0].starts_with("comic-media-") &&
                          p[0].size() <= 64;
-    return (media || barrier) && socket.QueueLine((std::string(raw) + "\r\n").c_str());
+    return (media || barrier) && QueueLine((std::string(raw) + "\r\n").c_str());
+}
+#ifdef COMIC_CHAT_NATIVE_DEVICE_REVIEW
+int CIrcSocket::RoomCallOperation(void* owner, unsigned generation, int operation, const char* room,
+                             const char* line, size_t length) {
+    auto& socket = *static_cast<CIrcSocket*>(owner);
+    if (operation == call_allowed) return socket.TransportGeneration() == generation && socket.CanCall(room);
+    return operation == call_send && socket.SendCallLine(generation, room, line, length);
 }
 #endif
+// Calls open in the client's own window, on every build.
 bool CIrcSocket::ShowRoomCall(CWnd* owner, const char* room) {
-#ifdef COMIC_CHAT_NATIVE_DEVICE_REVIEW
-    if (!CanCall(room) || !AttachNativeReview(owner) || m_accountNick.empty()) return false;
-    CString address;
-    UINT port = 0;
-    if (!GetPeerName(address, port)) return false;
-    const cc_native_call_host host = [](void* socket, uint32_t generation, cc_call_operation operation,
-                                        const char* target, const char* line, size_t length) {
-        return RoomCallOperation(socket, generation, operation, target, line, length);
-    };
-    return cc_review_call_present(m_nativeReview, host, room, m_accountNick.c_str(), address) != 0;
-#else
-    (void)owner;
-    (void)room;
-    return false;
-#endif
+    return OpenOnyxCall(owner, room);
+}
+namespace onyx_link {
+namespace {
+// The call's connection, if it is still open.
+CIrcSocket* SocketOf(const void* socket) {
+    for (int i = 0; i < ConnectionCount(); ++i)
+        if (CServerConnection* conn = ConnectionAt(i))
+            if (conn->m_sock && conn->m_sock == socket) return conn->m_sock;
+    return nullptr;
+}
+}
+bool Describe(const char* room, Session& session) {
+    return serverConn.DescribeCall(room, session);
+}
+bool Allowed(const Session& session, const char* room) {
+    const CIrcSocket* socket = SocketOf(session.socket);
+    return socket && socket->CallAllowed(session.generation, room);
+}
+bool Send(const Session& session, const char* room, const std::string& line) {
+    CIrcSocket* socket = SocketOf(session.socket);
+    return socket && socket->SendCallLine(session.generation, room, line.c_str(), line.size());
+}
 }
 void CIrcSocket::PollDeviceReview() {
 #ifdef COMIC_CHAT_NATIVE_DEVICE_REVIEW
@@ -2051,6 +2079,8 @@ bool CIrcSocket::FilterRoomTraffic(char*& szLine, std::string& locked) {
         // Onyx can automatically issue a fresh bearer token after login.
         if (!_stricmp(message->command.c_str(), "NOTICE") && !message->parameters.empty() &&
             !_strnicmp(message->parameters.back().c_str(), "SESSIONTOKEN ", 13)) return true;
+        // An open room call's signalling (its PING barrier, MEDIA failures and events).
+        if (OnyxCallReceive(this, *message)) return true;
         if (usesAccount && message->command == "001" && !m_replayingWelcome) m_lastWelcome = szLine;
         if (m_servicesPending) NoteServicesReply(*message);
         if (usesAccount && HandleAccountMessage(*message)) return true;

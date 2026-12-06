@@ -118,6 +118,13 @@ properties.
     close the gap a hidden option left and show **No whispers** (greyed
     unless the server supports it); the User List's status line sits above
     its buttons, as in the Chat Room List.
+  - **Message windows of its own**: every message and question the program
+    shows (a server that can't be reached, a file that can't be opened,
+    confirming a deletion and so on) appears in a window drawn like the rest
+    of the program, in light or dark, with a round status mark in the theme's
+    colours and its buttons on a footer band, instead of the old Windows
+    message box. Long messages scroll, and Ctrl+C copies the message, as it
+    did before.
   - Tooltips with Windows 11's rounded corners.
   - When a whisper, or a message that names you, arrives while you are in
     another window, the taskbar button lights up and gets a dot in your
@@ -236,6 +243,21 @@ Accounts, protected (end-to-end encrypted) rooms with device review, and room
 voice and video calls with a device picker, in the Qt client and the x64
 Windows client.
 
+**Onyx calls replace NetMeeting** in `CChat.exe`. Room calls are now part of
+the x64 client itself and no longer need the optional Qt bridge: choose
+**Room > Onyx Room Call**, **Member > Start Onyx Call** (where NetMeeting's
+call used to be, also on a member's right-click menu) or the camera button
+on the member toolbar. The call window joins the room's call with your
+microphone, or your microphone and camera; picks the microphone, speaker and
+camera; mutes you; shows the room's video with your own picture in the
+corner; and says how many others are in the call. It speaks the same Onyx
+native media as the Qt client (Cadence voice and video in authenticated
+UDP frames), so both clients can be in one call. Calls are offered only in
+a joined Onyx room whose verified policy permits them, on a verified TLS
+connection with a signed-in account, and the window says plainly that call
+media is not encrypted. The camera uses Media Foundation where Windows has
+it; voice calls work without it.
+
 ### Repository layout
 
 The clients now live together under `clients/`: `clients/windows` (was
@@ -263,7 +285,8 @@ the two modernized companion files moved into `clients/windows/core`.
   toolbar button and option, calls to and from other members (the NETMEET
   request is no longer answered), the NetMeeting-hosted chat mode and its
   menus, toolbars and pages, the conferencing headers and its automation
-  command. NetMeeting is gone from Windows.
+  command. NetMeeting is gone from Windows; Onyx room calls take its place
+  (see Onyx).
 - **Content Advisor**, entirely: the ratings option and its checks before
   listing rooms, entering one, receiving files or invitations, or fetching
   characters and backgrounds. MSRATING.DLL is gone from Windows.

@@ -2,6 +2,7 @@
 //
 
 #include "stdafx.h"
+#include "msgwnd.h"
 #include "uitheme.h"
 #include <afxpriv.h>
 #include "chat.h"
@@ -2339,7 +2340,7 @@ int CChatApp::DoMessageBox(LPCTSTR lpszPrompt, UINT nType, UINT nIDPrompt)
 	_AFX_THREAD_STATE* pThreadState = AfxGetThreadState();
 	CWnd* pUseParentWnd = GetInThreadOwner (pWnd); // Make sure parent is in same thread.
 	int nResult =
-		::MessageBox(pUseParentWnd->GetSafeHwnd(), lpszPrompt, m_pszAppName, nType);
+		ChatMessageWindow(pUseParentWnd->GetSafeHwnd(), lpszPrompt, m_pszAppName, nType);
 	*pdwContext = dwOldPromptContext;
 
 	// re-enable windows

@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include "stdafx.h"
+#include "msgwnd.h"
 #include "chat.h"
 #include "conn.h"
 #include "ircsock.h"
@@ -294,7 +295,7 @@ protected:
         std::string error;
         const std::string made = scripts_.create(toUtf8(ask.m_name), std::string((LPCSTR)ask.m_language), error);
         if (made.empty()) {
-            MessageBox(fromUtf8(error), "New Script", MB_OK | MB_ICONWARNING);
+            ChatMessageWindow(m_hWnd, fromUtf8(error), "New Script", MB_OK | MB_ICONWARNING);
             return;
         }
         Refresh();
@@ -320,7 +321,7 @@ protected:
         if (name.empty()) return;
         CString question;
         question.Format("Delete %s? This cannot be undone.", (LPCSTR)fromUtf8(name));
-        if (MessageBox(question, "Remove Script", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
+        if (ChatMessageWindow(m_hWnd, question, "Remove Script", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
         scripts_.remove(name);
         Refresh();
     }

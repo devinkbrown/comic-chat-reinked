@@ -2,6 +2,7 @@
 //
 
 #include "stdafx.h"
+#include "msgwnd.h"
 #include "chat.h"
 #include "userinfo.h"
 #include "chatprot.h"
@@ -622,7 +623,7 @@ void OurMessageBox(const char *mesg) {
 //	wnd->MessageBox(mesg, title);
 	HWND fwnd = GetForegroundWindow();
 	CWnd *wnd = CWnd::FromHandle(fwnd);
-	wnd->MessageBox(mesg, title, MB_SETFOREGROUND);
+	ChatMessageWindow(wnd ? wnd->GetSafeHwnd() : NULL, mesg, title, MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
 }
 
 void OurMessageBox(UINT id) {

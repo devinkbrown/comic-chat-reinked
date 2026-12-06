@@ -144,6 +144,8 @@ BEGIN
     SEPARATOR
     BUTTON      ID_SEND_EMAIL
     BUTTON      ID_VISIT_HOMEPAGE
+    SEPARATOR
+    BUTTON      ID_ONYX_ROOM_CALL
 END
 
 
@@ -286,10 +288,10 @@ BEGIN
         MENUITEM SEPARATOR
         MENUITEM "&Room List...",               ID_CHATROOM_LIST
         MENUITEM "Room &Properties...",         ID_CHANNELPROPS
-#ifdef COMIC_CHAT_NATIVE_DEVICE_REVIEW
         MENUITEM SEPARATOR
+        MENUITEM "&Onyx Room Call...",          ID_ONYX_ROOM_CALL
+#ifdef COMIC_CHAT_NATIVE_DEVICE_REVIEW
         MENUITEM "Verify Onyx &devices...",      ID_ONYX_DEVICE_REVIEW
-        MENUITEM "Room &call...",               ID_ONYX_ROOM_CALL
 #ifdef COMIC_CHAT_NATIVE_GROUP_ACCEPTANCE
         MENUITEM "&Protected Onyx room...",      ID_ONYX_PROTECTED_ROOM
 #endif
@@ -310,6 +312,7 @@ BEGIN
         MENUITEM "Send &E-mail",                ID_SEND_EMAIL
         MENUITEM "Send &File...",               ID_SEND_FILE
         MENUITEM "Visit H&ome Page",            ID_VISIT_HOMEPAGE
+        MENUITEM "&Start Onyx Call...",         ID_ONYX_ROOM_CALL
         MENUITEM SEPARATOR
         MENUITEM "&Version",                    ID_GET_VERSION
         MENUITEM "Lag &Time",                   ID_PING_USER
@@ -454,9 +457,10 @@ BEGIN
         MENUITEM SEPARATOR
         MENUITEM "&Connect...",                 ID_SESSION_CONNECT
         MENUITEM "&Disconnect",                 ID_SESSION_DISCONNECT
+        MENUITEM SEPARATOR
+        MENUITEM "&Onyx Room Call...",          ID_ONYX_ROOM_CALL
 #ifdef COMIC_CHAT_NATIVE_DEVICE_REVIEW
         MENUITEM "Verify Onyx &devices...",      ID_ONYX_DEVICE_REVIEW
-        MENUITEM "Room &call...",               ID_ONYX_ROOM_CALL
 #ifdef COMIC_CHAT_NATIVE_GROUP_ACCEPTANCE
         MENUITEM "&Protected Onyx room...",      ID_ONYX_PROTECTED_ROOM
 #endif
@@ -477,6 +481,7 @@ BEGIN
         MENUITEM "Send &E-mail",                ID_SEND_EMAIL
         MENUITEM "Send &File...",               ID_SEND_FILE
         MENUITEM "Visit H&ome Page",            ID_VISIT_HOMEPAGE
+        MENUITEM "&Start Onyx Call...",         ID_ONYX_ROOM_CALL
         MENUITEM SEPARATOR
         MENUITEM "&Version",                    ID_GET_VERSION
         MENUITEM "Lag &Time",                   ID_PING_USER
@@ -519,6 +524,7 @@ BEGIN
         MENUITEM "Send &E-mail",                ID_SEND_EMAIL
         MENUITEM "Send &File...",               ID_SEND_FILE
         MENUITEM "Visit H&ome Page",            ID_VISIT_HOMEPAGE
+        MENUITEM "&Start Onyx Call...",         ID_ONYX_ROOM_CALL
         MENUITEM SEPARATOR
         MENUITEM "&Version",                    ID_GET_VERSION
         MENUITEM "Lag &Time",                   ID_PING_USER
@@ -627,6 +633,7 @@ BEGIN
         MENUITEM "Send &E-mail",                ID_SEND_EMAIL
         MENUITEM "Send &File...",               ID_SEND_FILE
         MENUITEM "Visit H&ome Page",            ID_VISIT_HOMEPAGE
+        MENUITEM "&Start Onyx Call...",         ID_ONYX_ROOM_CALL
         MENUITEM SEPARATOR
         MENUITEM "&Version",                    ID_GET_VERSION
         MENUITEM "Lag &Time",                   ID_PING_USER
@@ -1434,6 +1441,28 @@ BEGIN
                     IDC_STATIC,10,141,240,9
     DEFPUSHBUTTON   "OK",IDOK,146,164,50,14
     PUSHBUTTON      "Cancel",IDCANCEL,200,164,50,14
+END
+
+IDD_ONYXCALL DIALOGEX 0, 0, 280, 307
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Onyx Room Call"
+FONT 9, "Segoe UI", 400, 0, 0x0
+BEGIN
+    LTEXT           "Room call",IDC_HEADING,10,7,260,16,SS_NOPREFIX
+    LTEXT           "",IDC_CALL_STATUS,10,25,260,9,SS_NOPREFIX
+    CONTROL         "",IDC_CALL_PICTURE,"Static",SS_OWNERDRAW,10,39,260,150
+    LTEXT           "Calls send audio and video without encryption. Other people on the network can receive them.",IDC_STATIC,10,194,260,18
+    LTEXT           "&Microphone:",IDC_STATIC,10,218,52,9
+    COMBOBOX        IDC_CALL_MIC,64,216,206,120,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "S&peaker:",IDC_STATIC,10,235,52,9
+    COMBOBOX        IDC_CALL_SPEAKER,64,233,206,120,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "C&amera:",IDC_STATIC,10,252,52,9
+    COMBOBOX        IDC_CALL_CAMERA,64,250,206,120,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    CONTROL         "M&ute my microphone",IDC_CALL_MUTE,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,64,267,206,10
+    DEFPUSHBUTTON   "&Join",IDOK,22,286,56,14
+    PUSHBUTTON      "Join with &Video",IDC_CALL_JOINVIDEO,82,286,68,14
+    PUSHBUTTON      "&Leave",IDC_CALL_LEAVE,154,286,56,14
+    PUSHBUTTON      "Close",IDCANCEL,214,286,56,14
 END
 
 IDD_THEMEDLG DIALOGEX 0, 0, 300, 310
@@ -3083,6 +3112,7 @@ END
 STRINGTABLE DISCARDABLE 
 BEGIN
     ID_SEND_FILE            "Sends file to another user.\nSend File"
+    ID_ONYX_ROOM_CALL       "Starts or joins a voice or video call in this Onyx room.\nOnyx Room Call"
     ID_HELP_FREESTUFF       "Opens the Comic Chat free stuff page.\nFree Stuff"
     ID_HELP_PRODUCTNEWS     "Opens the Comic Chat product news page.\nProduct News"
     ID_HELP_FAQ             "Opens the scripting guide in your web browser.\nScripting Guide"
