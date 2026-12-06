@@ -63,7 +63,9 @@ SANITIZER=""
 EXTRAPARA=""
 ADVANCED=""
 EOF
-		./Config -quick
+		# The bundled argon2 is built with -march=native by default, which
+		# crashes when the cached build lands on a runner with an older CPU.
+		OPTTARGET=x86-64-v2 ./Config -quick
 		make -j"$jobs"
 		make install
 		;;
