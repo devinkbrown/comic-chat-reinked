@@ -50,7 +50,18 @@ std::set<std::string> IrcSession::wantedCapabilities() const {
     std::set<std::string> wanted{"multi-prefix", "server-time", "message-tags", "chghost"};
     // Room history arrives in labelled batches.
     if (options_.history) wanted.insert({"batch", "draft/chathistory", "labeled-response"});
+    // Read markers belong to an account.
+    if (!options_.account.empty()) wanted.insert("draft/read-marker");
     return wanted;
+}
+
+// A server-time tag that may go back into a line as it is.
+static bool timestampSafe(const std::string& time) {
+    if (time.empty() || time.size() > 40) return false;
+    for (const char c : time)
+        if (!std::isdigit(static_cast<unsigned char>(c)) && c != '-' && c != ':' && c != '.' && c != 'T' && c != 'Z' && c != '+')
+            return false;
+    return true;
 }
 
 std::vector<std::string> readPemBundle(const std::string& path) {
@@ -488,6 +499,27 @@ void IrcSession::handle(const ircv3::Message& m) {
         if (events_.status) events_.status(who + " sets mode " + text + " on " + param(0));
         return;
     }
+    // Typing notices, and the newest message time of each room for MARKREAD.
+    if ((cmd == "TAGMSG" || cmd == "PRIVMSG") && !p.empty() && m.prefix.find('!') != std::string::npos) {
+        const std::string room = joinedRoom(std::string(syntax_.status_target(param(0))));
+        if (!room.empty()) {
+            if (cmd == "PRIVMSG") {
+                const auto time = m.tags.find("time");
+                if (time != m.tags.end() && time->second && timestampSafe(*time->second) &&
+                    (latestTime_.size() < 512 || latestTime_.count(fold(room))))
+                    latestTime_[fold(room)] = *time->second;
+            }
+            auto typing = m.tags.find("+typing");
+            if (typing == m.tags.end()) typing = m.tags.find("+draft/typing");
+            if (fold(who) != fold(nick_)) {
+                if (typing != m.tags.end() && typing->second)
+                    roomEvent(room, events_.typing, who, *typing->second == "active");
+                else if (cmd == "PRIVMSG")
+                    roomEvent(room, events_.typing, who, false);  // a message ends typing
+            }
+        }
+        if (cmd == "TAGMSG") return;
+    }
     if (cmd == "PRIVMSG" || cmd == "NOTICE") {
         // STATUSMSG (PRIVMSG @#room) still belongs to the room.
         const std::string target(syntax_.status_target(param(0)));
@@ -786,6 +818,23 @@ bool IrcSession::requestHistory() {
     if (!request) return false;
     writeLine(*request);
     historyDeadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    return true;
+}
+
+bool IrcSession::sendTyping(bool active) {
+    if (!canSpeak() || !caps_.enabled("message-tags")) return false;
+    queue(std::string("@+typing=") + (active ? "active" : "done") + " TAGMSG " + channel());
+    return true;
+}
+
+bool IrcSession::canMarkRead() const {
+    return registered_ && !secondFactor_ && !closing_ && signedIn_ && !channel().empty() &&
+           caps_.enabled("draft/read-marker") && latestTime_.count(fold(channel()));
+}
+
+bool IrcSession::markRead() {
+    if (!canMarkRead()) return false;
+    queue("MARKREAD " + channel() + " timestamp=" + latestTime_.at(fold(channel())));
     return true;
 }
 

@@ -130,6 +130,15 @@ void ComicEngine::setDark(bool dark) {
 }
 
 void ComicEngine::setBubbleStyle(int style) { d->canvas->setBubbleStyle(style); }
+void ComicEngine::setComicFont(const std::string& family, double points) {
+    if (family.empty() || !(points >= 6 && points <= 72)) return;
+    QFont font(q(family));
+    font.setPointSizeF(points);
+    d->canvas->setComicFont(font);
+    d->laidOut = {};
+}
+std::string ComicEngine::comicFontFamily() const { return s(d->canvas->font().family()); }
+double ComicEngine::comicFontPoints() const { return d->canvas->font().pointSizeF(); }
 int ComicEngine::bubbleStyle() const { return d->canvas->bubbleStyle(); }
 void ComicEngine::setPanelColumns(int columns) { d->canvas->setPanelColumns(columns); d->laidOut = {}; }
 void ComicEngine::setPanelSize(int size) { d->canvas->setPanelSize(size); d->laidOut = {}; }

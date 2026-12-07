@@ -132,6 +132,9 @@ public:
         // The Onyx encryption policy of the room in focus changed. Speaking is
         // possible only when canSpeak() says so.
         std::function<void(const std::string& room, ircv3::RoomEncryption encryption)> policy;
+        // A member of the room (eventRoom()) started (active) or stopped
+        // typing: +typing on TAGMSG, and a message from them ends it.
+        std::function<void(const std::string& nick, bool active)> typing;
         // Every live message from the server, after the session has handled
         // it (calls watch these for their signalling).
         std::function<void(const ircv3::Message& message)> line;
@@ -210,6 +213,14 @@ public:
     // keeps none, a request is on its way, or there is no more.
     bool requestHistory();
     bool historyAvailable() const;
+    // Tells the room in focus you are typing (or stopped): a +typing TAGMSG,
+    // on servers with message-tags. The caller keeps it to one every few
+    // seconds. False when nothing was sent.
+    bool sendTyping(bool active);
+    // MARKREAD: marks the room in focus read up to its newest message, for
+    // your other devices (draft/read-marker, signed in to an account).
+    bool canMarkRead() const;
+    bool markRead();
     // Whether what you type may go to the room in focus: on Onyx servers only
     // once the room's policy, read over verified TLS, allows plain messages.
     bool canSpeak() const;
@@ -262,6 +273,7 @@ private:
     std::chrono::steady_clock::time_point historyDeadline_{};
     std::set<std::string> announcePending_;  // folded rooms whose announcement waits for their policy
     std::string historyRoom_;              // the room policy_ and history_ follow
+    std::map<std::string, std::string> latestTime_;  // folded room -> newest server-time seen
     std::set<std::string> wantedCapabilities() const;
     void selectRoom(const std::string& room);
     void autoHistory();

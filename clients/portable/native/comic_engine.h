@@ -46,6 +46,11 @@ public:
     Image renderPage();
 
     void setDark(bool dark);
+    // The comic's lettering (View > Comic Font): a font family and its size
+    // in points. An empty family, or a size outside 6 to 72, changes nothing.
+    void setComicFont(const std::string& family, double points);
+    std::string comicFontFamily() const;
+    double comicFontPoints() const;
     void setBubbleStyle(int style); // 0 classic, 1 rounded, 2 square, 3 soft
     int bubbleStyle() const;
     // Panels per row: 0 automatic (as many as fit), or 1 to 8.

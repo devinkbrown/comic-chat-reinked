@@ -51,6 +51,18 @@ properties.
   end-to-end encryption have no calls.
 - **Room history**: on servers that keep it (`draft/chathistory`), a room's
   recent messages appear above the live ones when you open it.
+- The GTK 4 app catches up with the Qt client's everyday tools:
+  - **Window › Private Messages**: a conversation with each person, with
+    unread marks and a reply line; members' **Private Message…** opens one.
+  - **Typing notices**: "Lynnea is typing…" above the composer, and your own
+    typing shared with the room (Tools › Let Others See When I Am Typing).
+  - **Room › Load Older Messages** and **Mark Read** (`draft/read-marker`,
+    for your other devices when you are signed in to an account).
+  - A **Format** menu: bold, italic, underline, text color and clear
+    formatting, around the selection or from the cursor on.
+  - **File › Save Comic as PDF** and **Print Comic**, the whole page over as
+    many sheets as it takes; **View › Comic Font**, **Member List** and
+    **Status Bar**; **Favorites › Clear Favorites**.
 - On Onyx servers the apps read each room's encryption policy before you can
   speak in it. A room that requires end-to-end encryption says so and stays
   read-only here; protected rooms need the Qt client.

@@ -180,6 +180,32 @@ static void rejoinFlow() {
     CHECK(!session.waitingForSecondFactor() && !session.submitSecondFactor("123456"));
 }
 
+// Typing notices, and no read markers without an account.
+static void typingFlow() {
+    std::string sent;
+    std::vector<std::string> typing;
+    IrcSession::Events events;
+    events.send = [&](std::string_view bytes) { sent.append(bytes); };
+    events.typing = [&](const std::string& nick, bool active) {
+        typing.push_back(nick + (active ? " on" : " off"));
+    };
+    IrcSession session({"irc.example", "Tester", "#room", false, false, {}}, events);
+    session.connected();
+    CHECK(!session.sendTyping(true));  // not in a room yet
+    session.receive(":srv CAP * LS :message-tags server-time\r\n");
+    session.receive(":srv CAP * ACK :message-tags server-time\r\n:srv 001 Tester :Welcome\r\n:Tester!u@h JOIN #room\r\n");
+    sent.clear();
+    CHECK(session.sendTyping(true));
+    session.tick();
+    CHECK(sent.find("@+typing=active TAGMSG #room\r\n") != std::string::npos);
+    session.receive("@+typing=active :Ann!a@h TAGMSG #room\r\n");
+    session.receive("@+typing=active :Tester!u@h TAGMSG #room\r\n");  // your own: not shown
+    session.receive("@+typing=active :Ann!a@h TAGMSG #elsewhere\r\n");  // not a room you are in
+    session.receive("@time=2026-01-02T03:04:05.000Z :Ann!a@h PRIVMSG #room :hello\r\n");
+    CHECK(typing == (std::vector<std::string>{"Ann on", "Ann off"}));
+    CHECK(!session.canMarkRead() && !session.markRead());
+}
+
 // Several rooms on one connection, as the GTK window has them: each event
 // names its room, focus picks where you speak, and a quit reaches them all.
 static void multipleRoomsFlow() {
@@ -570,6 +596,7 @@ int main(int argc, char** argv) {
     multipleRoomsFlow();
     accountFlow();
     rejoinFlow();
+    typingFlow();
     roomToolsFlow();
     comicDataFlow();
     backdropProfileFlow();
