@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include "../ircv3.h"
+
 namespace comic_native {
 
 // Premultiplied 32-bit pixels, 0xAARRGGBB in native byte order (Cairo's
@@ -94,6 +96,9 @@ public:
     std::string characterName() const;
     // Plain text for the transcript: the annotation removed.
     std::string plainText(const std::string& wire) const;
+    // Earlier messages of the room (CHATHISTORY), oldest first, placed
+    // before the panels already on the page.
+    void prependHistory(const std::vector<ircv3::HistoryEntry>& entries);
 
 private:
     struct State;

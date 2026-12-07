@@ -67,8 +67,16 @@ public:
         bool multipleRooms = false;
         // Sign in to an account (an Onyx account, or services that take SASL):
         // SCRAM-SHA-512, SCRAM-SHA-256, then PLAIN, and only over TLS whose
-        // certificate was verified. The password is wiped once used.
+        // certificate was verified. The password is wiped once used. An
+        // Onyx account with two-factor sign-in asks for its code through
+        // Events::secondFactor after registration.
         std::string account, password;
+        // More rooms to join once registered, after channel: the rooms open
+        // when a dropped connection is made again.
+        std::vector<std::string> rooms;
+        // Ask for each room's recent messages when it is first shown, on
+        // servers with draft/chathistory.
+        bool history = true;
     };
     // Room events (joined, left, names, userJoined, userLeft, message,
     // topic, backdrop) concern the room eventRoom() names while they run.
@@ -116,6 +124,17 @@ public:
         std::function<void(bool away)> away;
         // MONITOR: a watched person came online or left.
         std::function<void(const std::string& nick, bool online)> watched;
+        // The account needs its two-factor code: ask for it, then call
+        // submitSecondFactor() or cancelSecondFactor(). Unset, sign-in stops.
+        std::function<void(const std::string& account)> secondFactor;
+        // Earlier messages of the room (eventRoom()), oldest first.
+        std::function<void(const std::vector<ircv3::HistoryEntry>& entries)> history;
+        // The Onyx encryption policy of the room in focus changed. Speaking is
+        // possible only when canSpeak() says so.
+        std::function<void(const std::string& room, ircv3::RoomEncryption encryption)> policy;
+        // Every live message from the server, after the session has handled
+        // it (calls watch these for their signalling).
+        std::function<void(const ircv3::Message& message)> line;
     };
 
     IrcSession(Options options, Events events);
@@ -182,6 +201,26 @@ public:
     void watch(const std::vector<std::string>& nicks, bool add);
     bool monitorSupported() const { return monitorSupported_; }
     void raw(const std::string& line);
+    // Two-factor sign-in: the code from the authenticator (6 to 8 digits),
+    // or giving up. False when no code was asked for or it is not digits.
+    bool submitSecondFactor(const std::string& code);
+    void cancelSecondFactor();
+    bool waitingForSecondFactor() const { return secondFactor_ && !identifyPending_; }
+    // Asks for earlier messages of the room in focus. False when the server
+    // keeps none, a request is on its way, or there is no more.
+    bool requestHistory();
+    bool historyAvailable() const;
+    // Whether what you type may go to the room in focus: on Onyx servers only
+    // once the room's policy, read over verified TLS, allows plain messages.
+    bool canSpeak() const;
+    // Why canSpeak() is false, for the status line (empty when it is true).
+    std::string speechBlocked() const;
+    // Onyx: whether this connection can start a native room call in the room
+    // in focus (verified TLS, a server name, a policy allowing it).
+    bool canCall() const;
+    bool onyx() const { return policy_.active(); }
+    // The registration server's name (the prefix of its 001).
+    const std::string& serverName() const { return server_; }
     // Sends lines held back by flood pacing; call it often (every 40 ms or so).
     void tick();
     std::size_t queued() const { return outbox_.size(); }
@@ -191,6 +230,9 @@ public:
     const std::string& channel() const { return roster_.channel(); }
     const std::string& networkName() const { return network_; }
     bool registered() const { return registered_; }
+    // Whether this connection got as far as joining its rooms (signed in,
+    // two-factor done): a dropped connection that had is worth making again.
+    bool wasReady() const { return ready_; }
     // Traffic and connection numbers for /sysinfo client (client name,
     // rooms and people are the interface's to fill in).
     comic_sysinfo::ClientStats stats() const;
@@ -205,6 +247,25 @@ private:
     ircv3::Capabilities caps_;
     std::unique_ptr<ircv3::Scram> scram_;
     bool scramAnswered_ = false, scramFinalAck_ = false, signedIn_ = false;
+    // Two-factor: the code is asked for after 001; the server's reply to
+    // IDENTIFY (from the registration server only) completes it.
+    bool secondFactor_ = false, identifyPending_ = false, ready_ = false;
+    std::chrono::steady_clock::time_point identifyDeadline_{};
+    bool secondFactorReply(const ircv3::Message& message);
+    void joinRooms();
+    std::string server_;
+    // The room in focus's Onyx policy and history (one room at a time, as
+    // the Qt client keeps them).
+    ircv3::RoomPolicy policy_;
+    ircv3::ChannelHistory history_;
+    std::set<std::string> historyAsked_;   // folded rooms
+    std::chrono::steady_clock::time_point historyDeadline_{};
+    std::set<std::string> announcePending_;  // folded rooms whose announcement waits for their policy
+    std::string historyRoom_;              // the room policy_ and history_ follow
+    std::set<std::string> wantedCapabilities() const;
+    void selectRoom(const std::string& room);
+    void autoHistory();
+    bool roomAllowed(const std::string& room) const;
     std::string authMechanisms() const;
     bool signIn();  // false: stop, the connection has failed
     bool authPayload();

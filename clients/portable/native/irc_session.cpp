@@ -38,7 +38,20 @@ namespace {
 cc_armor_bytes bytesOf(std::string_view text) {
     return {reinterpret_cast<const uint8_t*>(text.data()), text.size()};
 }
+// ASCII case-insensitive comparison, for account names.
+bool sameWord(std::string_view a, std::string_view b) {
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+        return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
+    });
+}
 } // namespace
+
+std::set<std::string> IrcSession::wantedCapabilities() const {
+    std::set<std::string> wanted{"multi-prefix", "server-time", "message-tags", "chghost"};
+    // Room history arrives in labelled batches.
+    if (options_.history) wanted.insert({"batch", "draft/chathistory", "labeled-response"});
+    return wanted;
+}
 
 std::vector<std::string> readPemBundle(const std::string& path) {
     std::ifstream file(path);
@@ -128,6 +141,16 @@ void IrcSession::queue(const std::string& line) {
 
 void IrcSession::tick() {
     Batch batch(*this);
+    const auto now = std::chrono::steady_clock::now();
+    if (identifyPending_ && now > identifyDeadline_) {
+        fail("The server did not answer the two-factor code");
+        return;
+    }
+    if (historyDeadline_ != std::chrono::steady_clock::time_point{} && now > historyDeadline_) {
+        historyDeadline_ = {};
+        history_.expire();
+        if (events_.status) events_.status("The room history request timed out");
+    }
     while (!outbox_.empty() && !closing_) {
         const std::size_t bytes = outbox_.front().size() + 2;
         if (options_.flood && options_.flood->sendDelay(bytes).count() > 0) return;
@@ -163,7 +186,7 @@ void IrcSession::connected() {
     }
     if (!options_.tls) {
         if (events_.status) events_.status("Connected to " + options_.host + " (not encrypted); registering " + nick_ + "…");
-        writeLine(caps_.begin({"multi-prefix", "server-time", "message-tags", "chghost"}, authMechanisms()));
+        writeLine(caps_.begin(wantedCapabilities(), authMechanisms()));
         writeLine("NICK " + nick_);
         writeLine("USER " + nick_ + " 0 * :" COMIC_CHAT_PRODUCT);
         return;
@@ -201,7 +224,7 @@ void IrcSession::handleTls(const char* error, const void* output) {
         if (events_.secured) events_.secured(protection, !options_.insecure, known && group == 0x11EC);
         if (events_.status)
             events_.status((options_.insecure ? "Encrypted, certificate not checked: " : "Encrypted: ") + protection);
-        writeLine(caps_.begin({"multi-prefix", "server-time", "message-tags", "chghost"}, authMechanisms()));
+        writeLine(caps_.begin(wantedCapabilities(), authMechanisms()));
         writeLine("NICK " + nick_);
         writeLine("USER " + nick_ + " 0 * :" COMIC_CHAT_PRODUCT);
     }
@@ -222,8 +245,11 @@ void IrcSession::disconnected(const std::string& reason) {
     const bool was = closing_;
     closing_ = true;
     registered_ = false;
+    secondFactor_ = identifyPending_ = false;
     forgetPassword();
     outbox_.clear();
+    history_.select({});
+    historyDeadline_ = {};
     if (options_.flood) options_.flood->reset();
     for (const auto& room : roster_.rooms()) roomEvent(room, events_.left, room);
     roster_.reset(nick_);
@@ -242,10 +268,26 @@ void IrcSession::plain(std::string_view bytes) {
         ++linesIn_;
         auto message = ircv3::parse(line);
         if (!message) continue;
+        // History replay is shown as history and never changes live state.
+        const auto replay = history_.receive(*message);
+        using Kind = ircv3::HistoryResult::Kind;
+        if (replay.kind != Kind::live) {
+            if (replay.kind == Kind::invalid) { fail("The server sent invalid IRC batch framing"); return; }
+            if (replay.kind == Kind::page || replay.kind == Kind::failed) {
+                historyDeadline_ = {};
+                if (replay.kind == Kind::failed) {
+                    if (events_.status) events_.status(replay.detail);
+                } else if (!replay.entries.empty() && !historyRoom_.empty()) {
+                    roomEvent(historyRoom_, events_.history, replay.entries);
+                }
+            }
+            continue;
+        }
         line_ = &line;
         scriptsSaw_ = held_ = false;
         handle(*message);
         noteOperator();
+        if (!closing_ && events_.line) events_.line(*message);
         if (!closing_ && !held_) scripted();
         line_ = nullptr;
     }
@@ -272,6 +314,17 @@ void IrcSession::handle(const ircv3::Message& m) {
     };
     for (const auto& reply : caps_.receive(m)) writeLine(reply);
     if (!signIn()) return;
+    if (secondFactorReply(m)) return;
+    {
+        // Onyx room policy, read only from the server that registered us.
+        const auto before = policy_.encryption();
+        const std::string& self = cmd == "001" && !p.empty() ? p[0] : nick_;
+        if (const auto reply = policy_.receive(m, secure_ && !options_.insecure, self)) writeLine(*reply);
+        if (before != policy_.encryption()) {
+            if (events_.policy) events_.policy(historyRoom_, policy_.encryption());
+            if (canSpeak() && announcePending_.erase(fold(channel()))) announceCharacter();
+        }
+    }
     if (cmd == "CAP") return;
     if (cmd == "PING") { writeLine("PONG :" + param(0)); return; }
     if (cmd == "ERROR") { fail(param(0).empty() ? "The server ended the connection" : param(0)); return; }
@@ -279,8 +332,15 @@ void IrcSession::handle(const ircv3::Message& m) {
         registered_ = true;
         registeredAt_ = std::chrono::steady_clock::now();
         if (!param(0).empty()) nick_ = param(0);
+        if (!m.prefix.empty() && m.prefix.find_first_of("!@") == std::string::npos) server_ = m.prefix;
+        if (caps_.auth() == ircv3::Capabilities::Auth::second_factor) {
+            secondFactor_ = true;
+            if (events_.status) events_.status("Registered on " + options_.host + " as " + nick_ + "; waiting for the two-factor code");
+            if (events_.secondFactor) events_.secondFactor(options_.account);
+            return;
+        }
         if (events_.status) events_.status("Registered on " + options_.host + " as " + nick_);
-        if (!options_.channel.empty()) join(options_.channel);
+        joinRooms();
         return;
     }
     if (cmd == "005") {
@@ -341,6 +401,7 @@ void IrcSession::handle(const ircv3::Message& m) {
                 roomEvent(room, events_.joined, room);
                 if (events_.status) events_.status("Joined " + room);
                 comicPeers_.clear();
+                selectRoom(channel());
             }
             announceCharacter();
         } else if (change.kind == Kind::member_joined) {
@@ -353,8 +414,10 @@ void IrcSession::handle(const ircv3::Message& m) {
         if (change.kind == Kind::left) {
             pendingNames_.erase(fold(change.room));
             backdropPairs_.erase(fold(change.room));
+            historyAsked_.erase(fold(change.room));
             roomEvent(change.room, events_.left, change.room);
             if (events_.status) events_.status("Left " + change.room);
+            if (fold(historyRoom_) == fold(change.room)) selectRoom(channel());
         } else if (change.kind == Kind::member_left) {
             if (cmd == "PART") flooded(comic_flood::Event::part, m.prefix);
             roomEvent(change.room, events_.userLeft, change.who, cmd == "KICK" ? param(2) : param(1));
@@ -561,6 +624,10 @@ void IrcSession::say(const std::string& text, SpeechMode mode, const std::string
                      const std::string& announcement) {
     const std::string room = channel();
     if (room.empty() || text.empty()) return;
+    if (!canSpeak()) {
+        if (events_.status) events_.status(speechBlocked());
+        return;
+    }
     Batch batch(*this);
     if (mode == SpeechMode::action) {
         queue("PRIVMSG " + room + " :\001ACTION " + text + "\001");
@@ -578,6 +645,11 @@ void IrcSession::say(const std::string& text, SpeechMode mode, const std::string
 void IrcSession::announceCharacter() {
     const std::string room = channel();
     if (room.empty() || !events_.announce) return;
+    // On Onyx the announcement waits until the room's policy allows it.
+    if (!roomAllowed(room)) {
+        if (announcePending_.size() < 4096) announcePending_.insert(fold(room));
+        return;
+    }
     // The announcement is the room's: the interface may keep one per room.
     std::string outer = std::exchange(eventRoom_, room);
     const std::string announcement = events_.announce();
@@ -656,13 +728,13 @@ void IrcSession::noteOperator() {
 
 bool IrcSession::syncBackdrop(const std::string& backdrop) {
     const auto key = comic_data::backdrop_key(backdrop);
-    if (channel().empty() || key.empty() || !roster_.is_operator(nick_)) return false;
+    if (channel().empty() || key.empty() || !roster_.is_operator(nick_) || !roomAllowed(channel())) return false;
     for (const auto& line : comic_data::backdrop_messages(key)) queue("PRIVMSG " + channel() + " :" + line);
     return true;
 }
 
 void IrcSession::join(const std::string& channel) {
-    if (channel.empty() || channel.find_first_of(" ,\r\n") != std::string::npos) return;
+    if (channel.empty() || channel.find_first_of(" ,\r\n") != std::string::npos || secondFactor_) return;
     if (!options_.multipleRooms && !this->channel().empty() && fold(this->channel()) != fold(channel)) part();
     // Already there: just bring it into focus.
     if (focus(channel)) return;
@@ -672,7 +744,76 @@ void IrcSession::join(const std::string& channel) {
 bool IrcSession::focus(const std::string& room) {
     if (!roster_.focus(room)) return false;
     noteOperator();
+    if (fold(historyRoom_) != fold(channel())) selectRoom(channel());
     return true;
+}
+
+void IrcSession::joinRooms() {
+    Batch batch(*this);
+    ready_ = true;
+    if (!options_.channel.empty()) join(options_.channel);
+    for (const auto& room : options_.rooms)
+        if (fold(room) != fold(options_.channel)) join(room);
+}
+
+// The room in focus changed: its policy is read again and its history asked
+// for once. A history request still on its way is dropped and asked again
+// the next time the room is shown.
+void IrcSession::selectRoom(const std::string& room) {
+    if (history_.pending() && !historyRoom_.empty()) historyAsked_.erase(fold(historyRoom_));
+    historyRoom_ = room;
+    historyDeadline_ = {};
+    history_.select(room);
+    policy_.select(room);
+    if (const auto reply = policy_.query()) writeLine(*reply);
+    if (events_.policy) events_.policy(room, policy_.encryption());
+    autoHistory();
+}
+
+void IrcSession::autoHistory() {
+    if (!options_.history || historyRoom_.empty() || !historyAvailable()) return;
+    if (historyAsked_.size() < 4096 && historyAsked_.insert(fold(historyRoom_)).second) requestHistory();
+}
+
+bool IrcSession::historyAvailable() const {
+    return registered_ && !secondFactor_ && !closing_ && !historyRoom_.empty() && caps_.enabled("batch") &&
+           caps_.enabled("server-time") && caps_.enabled("message-tags") && caps_.enabled("draft/chathistory");
+}
+
+bool IrcSession::requestHistory() {
+    if (!historyAvailable() || history_.pending()) return false;
+    const auto request = history_.request(caps_.enabled("labeled-response"));
+    if (!request) return false;
+    writeLine(*request);
+    historyDeadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    return true;
+}
+
+bool IrcSession::roomAllowed(const std::string& room) const {
+    return !policy_.active() || policy_.allows_message(room);
+}
+
+bool IrcSession::canSpeak() const {
+    return registered_ && !secondFactor_ && !closing_ && !channel().empty() && roomAllowed(channel());
+}
+
+std::string IrcSession::speechBlocked() const {
+    if (canSpeak()) return {};
+    if (!registered_ || closing_) return "Not connected";
+    if (secondFactor_) return "Waiting for two-factor sign-in";
+    if (channel().empty()) return "Join a room first";
+    if (!secure_ || options_.insecure)
+        return "This Onyx room's policy can be read only over TLS with a verified certificate";
+    switch (policy_.encryption()) {
+    case ircv3::RoomEncryption::required:
+        return "This room requires end-to-end encryption; open it in the Qt client to take part";
+    case ircv3::RoomEncryption::unknown: return "Reading this room's encryption policy…";
+    default: return "This room does not allow plain messages now";
+    }
+}
+
+bool IrcSession::canCall() const {
+    return canSpeak() && secure_ && !options_.insecure && policy_.active() && !server_.empty();
 }
 
 void IrcSession::part(const std::string& room) {
@@ -701,9 +842,15 @@ bool IrcSession::signIn() {
         fail("Signing in to " + options_.account + " failed");
         return false;
     case Auth::second_factor:
-        forgetPassword();
-        fail("This account uses two-factor sign-in, which this app does not have yet; the Qt client does");
-        return false;
+        // The password was right; the code is asked for after registration,
+        // and IDENTIFY carries both.
+        if (!events_.secondFactor || options_.password.find(' ') != std::string::npos) {
+            forgetPassword();
+            fail(events_.secondFactor ? "Two-factor sign-in sends the password with IDENTIFY, which cannot carry spaces"
+                                      : "This account uses two-factor sign-in, which this app cannot ask for");
+            return false;
+        }
+        return true;
     case Auth::payload:
         if (!authPayload()) {
             forgetPassword();
@@ -785,6 +932,65 @@ void IrcSession::sendAuthenticate(std::string& raw) {
     }
     if (encoded.size() % 400 == 0) writeLine("AUTHENTICATE +");
     std::fill(encoded.begin(), encoded.end(), '\0');
+}
+
+bool IrcSession::submitSecondFactor(const std::string& code) {
+    if (!secondFactor_ || identifyPending_ || closing_) return false;
+    if (code.size() < 6 || code.size() > 8 ||
+        !std::all_of(code.begin(), code.end(), [](char c) { return c >= '0' && c <= '9'; }))
+        return false;
+    if (options_.password.empty()) {
+        fail("Two-factor sign-in has no password to send");
+        return false;
+    }
+    Batch batch(*this);
+    std::string frame = "IDENTIFY " + options_.account + " " + options_.password + " " + code;
+    forgetPassword();
+    writeLine(frame);
+    std::fill(frame.begin(), frame.end(), '\0');
+    identifyPending_ = true;
+    identifyDeadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    if (events_.status) events_.status("Checking the two-factor code…");
+    return true;
+}
+
+void IrcSession::cancelSecondFactor() {
+    if (!secondFactor_ || closing_) return;
+    forgetPassword();
+    fail("Two-factor sign-in was cancelled");
+}
+
+// Only the registration server's own reply to IDENTIFY completes two-factor
+// sign-in, as in the Qt client.
+bool IrcSession::secondFactorReply(const ircv3::Message& m) {
+    if (!identifyPending_ || server_.empty() || m.prefix != server_ || m.tags.contains("batch") || m.tags.contains("label"))
+        return false;
+    const auto& p = m.parameters;
+    const bool toMe = !p.empty() && fold(p[0]) == fold(nick_);
+    if (m.command == "NOTICE" && toMe && p.size() == 2) {
+        constexpr std::string_view identified = "You are now identified as ";
+        if (std::string_view(p[1]).substr(0, identified.size()) == identified) {
+            if (!sameWord(std::string_view(p[1]).substr(identified.size()), options_.account)) {
+                fail("The server signed in a different account");
+                return true;
+            }
+            identifyPending_ = secondFactor_ = false;
+            caps_.second_factor_passed();
+            signedIn_ = true;
+            if (events_.status) events_.status("Signed in as " + options_.account + " (two-factor)");
+            joinRooms();
+            return true;
+        }
+        if (p[1].rfind("FAIL IDENTIFY ", 0) == 0) {
+            fail("The two-factor code was not accepted");
+            return true;
+        }
+    }
+    if ((m.command == "FAIL" && !p.empty() && p[0] == "IDENTIFY") || (m.command == "464" && toMe)) {
+        fail("The two-factor code was not accepted");
+        return true;
+    }
+    return false;
 }
 
 void IrcSession::quit() {

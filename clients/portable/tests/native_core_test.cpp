@@ -154,6 +154,32 @@ static void accountFlow() {
     }
 }
 
+// A connection made again joins every room it was in, in one write.
+static void rejoinFlow() {
+    std::string sent;
+    int writes = 0;
+    IrcSession::Events events;
+    events.send = [&](std::string_view bytes) { sent.append(bytes); ++writes; };
+    IrcSession::Options options{"irc.example", "Tester", "#room", false, false, {}};
+    options.multipleRooms = true;
+    options.rooms = {"#a", "#ROOM", "#b"};
+    IrcSession session(options, events);
+    session.connected();
+    CHECK(!session.wasReady());
+    sent.clear();
+    writes = 0;
+    session.receive(":srv 001 Tester :Welcome\r\n");
+    CHECK(sent == "JOIN #room\r\nJOIN #a\r\nJOIN #b\r\n");
+    CHECK(writes == 1 && session.wasReady());
+    // A plain server has no room policy: speaking needs only a room.
+    CHECK(!session.onyx() && !session.canSpeak() && !session.canCall());
+    session.receive(":Tester!u@h JOIN #room\r\n");
+    CHECK(session.canSpeak() && !session.canCall() && session.speechBlocked().empty());
+    // No history without draft/chathistory.
+    CHECK(!session.historyAvailable() && !session.requestHistory());
+    CHECK(!session.waitingForSecondFactor() && !session.submitSecondFactor("123456"));
+}
+
 // Several rooms on one connection, as the GTK window has them: each event
 // names its room, focus picks where you speak, and a quit reaches them all.
 static void multipleRoomsFlow() {
@@ -543,6 +569,7 @@ int main(int argc, char** argv) {
     sessionFlow();
     multipleRoomsFlow();
     accountFlow();
+    rejoinFlow();
     roomToolsFlow();
     comicDataFlow();
     backdropProfileFlow();

@@ -145,6 +145,13 @@ jobs:
           pwsh -NoProfile -File "clients\windows\tests\test-classic-armor.ps1"
           if errorlevel 1 exit /b 1
 
+      - name: Sign the programs (when a certificate is configured)
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_PFX: ${{ secrets.WINDOWS_SIGNING_PFX }}
+          WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
+        run: ./scripts/sign-windows.ps1 clients/classic/chat.exe clients/windows/x64/Release/CChat.exe
+
       - name: Create archival ZIP files
         shell: pwsh
         run: |

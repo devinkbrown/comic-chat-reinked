@@ -214,6 +214,14 @@ if(COMIC_CHAT_BUILD_QT_APP)
         endif()
         add_library(comic_native_engine STATIC native/comic_engine.cpp)
         target_link_libraries(comic_native_engine PUBLIC comic_chat_art comic_chat_ircv3 Qt6::Widgets)
+        # Room calls run the Qt client's call engine; without Qt Multimedia the
+        # apps are built without them.
+        add_library(comic_native_call STATIC native/room_call.cpp)
+        target_link_libraries(comic_native_call PUBLIC comic_native_engine comic_chat_ircv3)
+        if(TARGET comic_chat_media)
+            target_link_libraries(comic_native_call PRIVATE comic_chat_media Qt6::Network)
+            target_compile_definitions(comic_native_call PRIVATE COMIC_CHAT_NATIVE_CALLS)
+        endif()
 
         # GTK 4 interface for Linux and FreeBSD desktops.
         find_package(PkgConfig QUIET)
@@ -222,7 +230,7 @@ if(COMIC_CHAT_BUILD_QT_APP)
         endif()
         if(TARGET PkgConfig::GTK4)
             add_executable(comic-chat-gtk native/gtk/main.cpp)
-            target_link_libraries(comic-chat-gtk PRIVATE comic_native_engine comic_native_session PkgConfig::GTK4)
+            target_link_libraries(comic-chat-gtk PRIVATE comic_native_engine comic_native_session comic_native_call PkgConfig::GTK4)
             add_dependencies(comic-chat-gtk build_classic_art)
             include(GNUInstallDirs)
             install(TARGETS comic-chat-gtk RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
@@ -234,7 +242,7 @@ if(COMIC_CHAT_BUILD_QT_APP)
             enable_language(OBJCXX)
             add_executable(comic-chat-mac MACOSX_BUNDLE native/macos/main.mm "${app_icns}" "${art_bundle}")
             set_source_files_properties(native/macos/main.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-            target_link_libraries(comic-chat-mac PRIVATE comic_native_engine comic_native_session
+            target_link_libraries(comic-chat-mac PRIVATE comic_native_engine comic_native_session comic_native_call
                 "-framework Cocoa" "-framework Network" "-framework Security" "-framework UniformTypeIdentifiers")
             set_target_properties(comic-chat-mac PROPERTIES
                 OUTPUT_NAME "Comic Chat"
@@ -313,9 +321,13 @@ if(BUILD_TESTING)
         add_test(NAME classic_art COMMAND classic_art_test)
         set_tests_properties(classic_art PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
         add_executable(native_core_test tests/native_core_test.cpp)
-        target_link_libraries(native_core_test PRIVATE comic_native_engine comic_native_session)
+        target_link_libraries(native_core_test PRIVATE comic_native_engine comic_native_session comic_native_call)
         add_test(NAME native_core COMMAND native_core_test)
         set_tests_properties(native_core PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+        # The native session over real TLS against Qt's TLS server.
+        add_executable(native_tls_test tests/native_tls_test.cpp)
+        target_link_libraries(native_tls_test PRIVATE comic_native_session Qt6::Network)
+        add_test(NAME native_tls COMMAND native_tls_test)
         add_executable(qt_irc_test tests/qt_irc_test.cpp qt_dialogs.cpp protected_room.cpp fast_connect.cpp)
         target_compile_definitions(qt_irc_test PRIVATE COMIC_CHAT_GROUP_ACCEPTANCE)
         if(TARGET comic_chat_media)

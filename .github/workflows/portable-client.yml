@@ -86,7 +86,7 @@ jobs:
           sleep 1
           GSK_RENDERER=cairo timeout 120 xvfb-run -a -s '-screen 0 1280x900x24'             build/portable-cmake/comic-chat-gtk --self-test "$RUNNER_TEMP/gtk-shots" 127.0.0.1 16667
           rm -rf "$RUNNER_TEMP/gtk-shots/config"
-          for shot in room rounded three-per-row text dark status connect; do test -s "$RUNNER_TEMP/gtk-shots/gtk-$shot.png"; done
+          for shot in room rounded three-per-row text dark status connect rooms; do test -s "$RUNNER_TEMP/gtk-shots/gtk-$shot.png"; done
 
       - name: Upload the GTK 4 screenshots
         if: always()
@@ -192,6 +192,13 @@ jobs:
 
       - name: Package both apps
         working-directory: build/portable-macos
+        env:
+          MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          MACOS_SIGNING_PASSWORD: ${{ secrets.MACOS_SIGNING_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
           set -eux
           qt="$(brew --prefix qt)"
@@ -206,13 +213,13 @@ jobs:
           chmod u+w "Comic Chat.app/Contents/PlugIns/platforms/libqoffscreen.dylib"
           install_name_tool -add_rpath @loader_path/../../Frameworks "Comic Chat.app/Contents/PlugIns/platforms/libqoffscreen.dylib"
           otool -L "Comic Chat.app/Contents/PlugIns/platforms/libqoffscreen.dylib"
-          for app in "Comic Chat" "Comic Chat Qt"; do
-            codesign --force --deep --sign - "$app.app"
-            codesign --verify --deep "$app.app"
-          done
+          # A Developer ID signature when one is configured, otherwise ad hoc.
+          sh "$GITHUB_WORKSPACE/.github/scripts/sign-macos.sh" "$GITHUB_WORKSPACE/clients/portable/macos/entitlements.plist" \
+            "Comic Chat.app" "Comic Chat Qt.app"
           mkdir -p dmg
           cp -R "Comic Chat.app" "Comic Chat Qt.app" dmg/
           hdiutil create -volname "Comic Chat" -srcfolder dmg -ov -format UDZO comic-chat-macos.dmg
+          sh "$GITHUB_WORKSPACE/.github/scripts/notarize-macos.sh" comic-chat-macos.dmg
 
       - name: Run the native app against a scripted server
         run: |

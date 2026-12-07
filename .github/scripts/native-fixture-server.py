@@ -65,6 +65,9 @@ def serve(client: socket.socket) -> None:
                 send(f":fixture 353 {nick} = {channel} :@Bolo +Lynnea {nick}")
                 send(f":fixture 366 {nick} {channel} :End of NAMES")
                 threading.Thread(target=converse, daemon=True).start()
+            elif verb == "PART":
+                channel = rest.split()[0].lstrip(":")
+                send(f":{nick}!{nick.lower()}@fixture PART {channel}")
             elif verb == "QUIT":
                 client.close()
                 return

@@ -431,6 +431,8 @@ public:
             if (socket && useTls && !secureReady) failAuthentication("ArmorTLS handshake timed out");
         });
         connect(&authTimer, &QTimer::timeout, this, [this] { failAuthentication("Account authentication timed out"); });
+        reconnectTimer.setSingleShot(true);
+        connect(&reconnectTimer, &QTimer::timeout, this, [this] { reconnect(); });
         statusBar()->showMessage("Disconnected · choose Connect to enter an IRC server");
         startScripts();
     }
@@ -503,6 +505,7 @@ private:
         }
         event->ignore();
         closeRequested = true;
+        reconnectTimer.stop();
         closeConnection();
     }
     QWidget *makeMemberPane() {
@@ -1465,8 +1468,16 @@ private:
     void showConnectDialog() {
         if (socket && socket->state() != QAbstractSocket::UnconnectedState) {
             statusBar()->showMessage("Disconnecting from " + serverName + "…");
+            reconnectTimer.stop();
+            reconnectAttempt = 0;
             closeConnection();
             return;
+        }
+        if (reconnectTimer.isActive()) {
+            // Connect while waiting to connect again: stop waiting first.
+            reconnectTimer.stop();
+            reconnectAttempt = 0;
+            statusBar()->showMessage(tr("Not connecting again"));
         }
         QDialog dialog(this);
         dialog.setWindowTitle(tr("Chat Connection"));
@@ -1743,6 +1754,19 @@ private:
             statusBar()->showMessage(tr("Resume requires the same TLS host, port and account as the remembered attachment."));
             return;
         }
+        connectOnyx = onyx->isChecked();
+        connectAttachment = attachmentMode != AttachmentMode::none;
+        // A connection you make yourself ends any plan to remake the old one.
+        reconnectTimer.stop();
+        reconnectAttempt = 0;
+        reconnectRooms.clear();
+        startConnection();
+    }
+    // Opens the connection described by the members the Connect dialog set
+    // (and a reconnection reuses).
+    void startConnection() {
+        lastSocketError.reset();
+        serverEnded = false;
         currentChannel.clear(); updateTabs();
         setComposerEnabled(false);
         statBytesIn = statBytesOut = statLinesIn = statLinesOut = 0;
@@ -1758,6 +1782,14 @@ private:
             connect(socket, &QTcpSocket::readyRead, this, [this] { readServer(); });
             connect(socket,&QTcpSocket::bytesWritten,this,[this](qint64){if(socket && !socket->bytesToWrite())groupQueued=false;});
             connect(socket, &QTcpSocket::disconnected, this, [this] {
+                // What a reconnection needs, before the rooms are closed.
+                const bool live = registered;
+                QStringList open;
+                for (const auto& page : pages) if (!page.name.isEmpty()) open.push_back(page.name);
+                // closing: this client ended it (Disconnect, or a check that failed).
+                const bool dropped = serverEnded || (!closing && lastSocketError &&
+                    (*lastSocketError == QAbstractSocket::RemoteHostClosedError || *lastSocketError == QAbstractSocket::NetworkError ||
+                     *lastSocketError == QAbstractSocket::SocketTimeoutError));
                 if (scripts) scripts->disconnected();
                 retireCall();
                 const bool truncated = useTls && secureReady && !closing;
@@ -1786,8 +1818,10 @@ private:
                 statusBar()->showMessage(truncated ? "ArmorTLS connection ended without close notification"
                                                    : "Disconnected from " + serverName);
                 if (closeRequested) QTimer::singleShot(0, this, &QWidget::close);
+                else if (dropped && (live || reconnectAttempt > 0)) scheduleReconnect(open);
             });
-            connect(socket, &QTcpSocket::errorOccurred, this, [this](QAbstractSocket::SocketError) {
+            connect(socket, &QTcpSocket::errorOccurred, this, [this](QAbstractSocket::SocketError error) {
+                lastSocketError = error;
                 authTimer.stop();
                 eraseBytes(authSecret);
                 statusBar()->showMessage("IRC connection error: " + socket->errorString());
@@ -1795,7 +1829,7 @@ private:
         }
         socket->abort();
         queuedRoom.clear();
-        roomPolicy.reset(onyx->isChecked() || authMechanism=="SESSION-TOKEN" || attachmentMode != AttachmentMode::none);
+        roomPolicy.reset(connectOnyx || authMechanism=="SESSION-TOKEN" || attachmentMode != AttachmentMode::none);
         armor = useTls ? std::make_shared<ArmorSession>() : nullptr;
         handshakePending = secureReady = false;
         unverifiedTls = allowUnverifiedTls;
@@ -1807,11 +1841,11 @@ private:
         history = {};
         clearRedactionOwner();
         updateHistoryAction();
-        statusBar()->showMessage(QString("Resolving %1:%2 (%3)…").arg(serverName).arg(port->value()).arg(useTls ? "TLS" : "plaintext"));
+        statusBar()->showMessage(QString("Resolving %1:%2 (%3)…").arg(serverName).arg(connectionPort).arg(useTls ? "TLS" : "plaintext"));
         // Happy Eyeballs over IPv6 and IPv4, then the socket is adopted.
         if (connector) connector->deleteLater();
         const quint64 attempt = ++connectGeneration;
-        connector = new FastConnect(this, serverName, quint16(port->value()), [this, attempt](qintptr fd, const QString& error) {
+        connector = new FastConnect(this, serverName, quint16(connectionPort), [this, attempt](qintptr fd, const QString& error) {
             if (attempt != connectGeneration) { if (fd >= 0) QTcpSocket().setSocketDescriptor(fd); return; }
             auto* finished = std::exchange(connector, nullptr);
             const QString route = finished ? finished->route() : QString{};
@@ -1821,6 +1855,7 @@ private:
                 authTimer.stop();
                 eraseBytes(authSecret);
                 statusBar()->showMessage(tr("IRC connection error: %1").arg(error));
+                if (reconnectAttempt > 0) scheduleReconnect({});
                 return;
             }
             if (!socket->setSocketDescriptor(fd, QAbstractSocket::ConnectedState)) {
@@ -1832,6 +1867,61 @@ private:
         });
         if (useTls) handshakeTimer.start(30000);
         if (!authMechanism.empty() && connector) authTimer.start(30000);
+    }
+    // --- making a dropped connection again: after 2, 4, 8 … up to 120
+    // seconds, to the rooms that were open. Only a connection the server or
+    // the network ended is made again, never one this client closed.
+    QTimer reconnectTimer;
+    int reconnectAttempt = 0;
+    QStringList reconnectRooms;
+    bool connectOnyx = false, connectAttachment = false, serverEnded = false;
+    std::optional<QAbstractSocket::SocketError> lastSocketError;
+    void scheduleReconnect(QStringList rooms) {
+        if (closeRequested || reconnectTimer.isActive() || serverName.isEmpty()) return;
+        if (connectAttachment || authMechanism == "SESSION-TOKEN") {
+            statusBar()->showMessage(tr("Disconnected from %1. Connect again from the Connect button.").arg(serverName));
+            return;
+        }
+        if (!rooms.isEmpty()) reconnectRooms = std::move(rooms);
+        const int delay = std::min(120, 2 << std::min(reconnectAttempt, 6));
+        ++reconnectAttempt;
+        statusBar()->showMessage(tr("Connection to %1 lost; connecting again in %2 seconds").arg(serverName).arg(delay));
+        reconnectTimer.start(delay * 1000);
+    }
+    void reconnect() {
+        if (closeRequested || (socket && socket->state() != QAbstractSocket::UnconnectedState)) return;
+        if (!authMechanism.empty() && authMechanism != "EXTERNAL") {
+            // The password is never kept: ask for it again.
+            bool ok = false;
+            QString entry = QInputDialog::getText(this, tr("Sign In Again"),
+                tr("The connection to %1 was lost. Enter the password for %2 to connect again.")
+                    .arg(serverName, QString::fromUtf8(authAccount)), QLineEdit::Password, {}, &ok);
+            if (!ok || entry.isEmpty() || reconnectTimer.isActive() ||
+                (socket && socket->state() != QAbstractSocket::UnconnectedState)) {
+                entry.fill(QChar(0));
+                if (!ok || entry.isEmpty()) { reconnectAttempt = 0; statusBar()->showMessage(tr("Not connecting again")); }
+                return;
+            }
+            eraseBytes(authSecret);
+            authSecret = entry.toUtf8();
+            entry.fill(QChar(0));
+        }
+        eraseBytes(pendingIdentityPem);
+        if (useTls && !clientCertificatePath.isEmpty()) {
+            QFile file(clientCertificatePath);
+            if (!file.open(QIODevice::ReadOnly) || file.size() > 256 * 1024 || (pendingIdentityPem = file.readAll()).isEmpty()) {
+                eraseBytes(pendingIdentityPem);
+                eraseBytes(authSecret);
+                statusBar()->showMessage(tr("Could not read the client certificate file %1").arg(clientCertificatePath));
+                return;
+            }
+        }
+        registered = joined = false;
+        session.reset(nickName.toStdString());
+        profileRequests.clear();
+        registrationServer.clear();
+        attachmentMode = AttachmentMode::none;
+        startConnection();
     }
     // Binds account features and joins once the account is proven, either at
     // registration or after the two-factor code.
@@ -1847,7 +1937,13 @@ private:
         statusBar()->showMessage(status);
         if (attachmentMode != AttachmentMode::none) {
             if (!beginAttachment(welcomeMessage)) return false;
-        } else if (!pendingChannel.isEmpty()) sendRaw("JOIN " + pendingChannel);
+        } else {
+            if (!pendingChannel.isEmpty()) sendRaw("JOIN " + pendingChannel);
+            // A connection made again goes back to every room that was open.
+            for (const auto& room : std::exchange(reconnectRooms, {}))
+                if (room.compare(pendingChannel, Qt::CaseInsensitive) != 0) sendRaw("JOIN " + room);
+        }
+        reconnectAttempt = 0;
         updateComposerReadiness();
         return true;
     }
@@ -2527,7 +2623,7 @@ private:
             showTlsIdentity();
         }
         if (!result.plain.isEmpty() && !consumeIrc(result.plain)) return false;
-        if (result.peerClosed) { closeConnection(); return false; }
+        if (result.peerClosed) { serverEnded = true; closeConnection(); return false; }
         return socket->state() == QAbstractSocket::ConnectedState;
     }
     bool consumeIrc(QByteArrayView bytes) {

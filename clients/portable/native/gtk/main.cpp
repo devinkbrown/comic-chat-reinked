@@ -5,6 +5,7 @@
 #include "../../comic_data.h"
 #include "../comic_engine.h"
 #include "../irc_session.h"
+#include "../room_call.h"
 #include "../script_host.h"
 #include "../../portable_help.h"
 
@@ -31,7 +32,13 @@ using namespace comic_native;
 namespace {
 
 const char* g_argv0 = nullptr;
-struct SelfTest { std::string dir, host; int port = 0; bool active = false; } g_selfTest;
+struct SelfTest { std::string dir, host; int port = 0; bool active = false; int failures = 0; } g_selfTest;
+// A self-test check: a failure is printed and makes the program exit 1.
+void selfCheck(bool ok, const char* what) {
+    if (ok) return;
+    ++g_selfTest.failures;
+    std::fprintf(stderr, "self-test check failed: %s\n", what);
+}
 
 // ---------------------------------------------------------------- settings
 std::string configPath() {
@@ -222,6 +229,10 @@ public:
         for (auto& room : rooms) forgetRoomWidgets(*room);
         if (scripts) scripts->stop();
         tlsLabel = nullptr;
+        userClosed = true;
+        cancelReconnect();
+        endCall();
+        *alive = false;
         closeConnection();
         std::erase(g_windows, this);
     }
@@ -254,8 +265,269 @@ public:
         if (GAction* action = g_action_map_lookup_action(G_ACTION_MAP(window), name))
             g_simple_action_set_enabled(G_SIMPLE_ACTION(action), enabled);
     }
-    void connectTo(const SavedServer& server, const std::string& nick, std::string password = {});
-    void quitServer() { if (session) session->quit(); }
+    // again: making a dropped connection again, to the rooms it was in.
+    void connectTo(const SavedServer& server, const std::string& nick, std::string password = {}, bool again = false);
+    void quitServer() {
+        userClosed = true;
+        cancelReconnect();
+        if (session) session->quit();
+    }
+
+    // --- asking for a line (a two-factor code, a password). done gets the
+    // text, or nothing when the question was cancelled or closed; it is not
+    // called once this window is gone.
+    std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+    void askText(const std::string& title, const std::string& prompt, bool secret,
+                 std::function<void(std::optional<std::string>)> done) {
+        struct Ask {
+            std::function<void(std::optional<std::string>)> done;
+            std::weak_ptr<bool> alive;
+            GtkWidget* entry = nullptr;
+        };
+        auto* ask = new Ask{std::move(done), alive};
+        GtkWidget* dialog = gtk_window_new();
+        gtk_window_set_title(GTK_WINDOW(dialog), title.c_str());
+        gtk_window_set_transient_for(GTK_WINDOW(dialog), GTK_WINDOW(window));
+        gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
+        gtk_window_set_destroy_with_parent(GTK_WINDOW(dialog), TRUE);
+        gtk_window_set_default_size(GTK_WINDOW(dialog), 380, -1);
+        GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+        for (auto margin : {&gtk_widget_set_margin_top, &gtk_widget_set_margin_bottom, &gtk_widget_set_margin_start, &gtk_widget_set_margin_end})
+            margin(box, 16);
+        GtkWidget* label = gtk_label_new(prompt.c_str());
+        gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+        gtk_label_set_xalign(GTK_LABEL(label), 0);
+        gtk_box_append(GTK_BOX(box), label);
+        ask->entry = secret ? gtk_password_entry_new() : gtk_entry_new();
+        if (!secret) gtk_entry_set_input_purpose(GTK_ENTRY(ask->entry), GTK_INPUT_PURPOSE_DIGITS);
+        gtk_accessible_update_property(GTK_ACCESSIBLE(ask->entry), GTK_ACCESSIBLE_PROPERTY_LABEL, prompt.c_str(), -1);
+        gtk_box_append(GTK_BOX(box), ask->entry);
+        GtkWidget* buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+        GtkWidget* cancel = gtk_button_new_with_mnemonic("_Cancel");
+        GtkWidget* ok = gtk_button_new_with_mnemonic("_OK");
+        gtk_widget_add_css_class(ok, "suggested-action");
+        gtk_box_append(GTK_BOX(buttons), cancel);
+        gtk_box_append(GTK_BOX(buttons), ok);
+        gtk_box_append(GTK_BOX(box), buttons);
+        gtk_window_set_child(GTK_WINDOW(dialog), box);
+        // Closing or cancelling answers with nothing.
+        g_object_set_data_full(G_OBJECT(dialog), "ask", ask, +[](gpointer data) {
+            auto* a = static_cast<Ask*>(data);
+            auto done = std::move(a->done);
+            const bool live = !a->alive.expired();
+            delete a;
+            if (done && live) done(std::nullopt);
+        });
+        auto answer = +[](GtkWidget*, gpointer d) {
+            auto* a = static_cast<Ask*>(g_object_get_data(G_OBJECT(d), "ask"));
+            if (!a || !a->done) return;
+            std::string text = gtk_editable_get_text(GTK_EDITABLE(a->entry));
+            gtk_editable_set_text(GTK_EDITABLE(a->entry), "");
+            auto done = std::move(a->done);
+            a->done = nullptr;
+            const bool live = !a->alive.expired();
+            gtk_window_destroy(GTK_WINDOW(d));
+            if (live) done(text);
+            std::fill(text.begin(), text.end(), '\0');
+        };
+        g_signal_connect(ok, "clicked", G_CALLBACK(answer), dialog);
+        g_signal_connect(ask->entry, "activate", G_CALLBACK(answer), dialog);
+        g_signal_connect_swapped(cancel, "clicked", G_CALLBACK(gtk_window_destroy), dialog);
+        gtk_window_present(GTK_WINDOW(dialog));
+        gtk_widget_grab_focus(ask->entry);
+    }
+
+    // --- making a dropped connection again: after 2, 4, 8 … up to 120
+    // seconds, to the rooms it was in. Leaving on purpose stops it.
+    unsigned connectionId = 0;
+    guint reconnectTimer = 0;
+    int reconnectAttempt = 0;
+    bool userClosed = false;
+    std::vector<std::string> reconnectRooms;
+    std::string reconnectNick, peerAddress;
+    void cancelReconnect() {
+        if (reconnectTimer) g_source_remove(reconnectTimer);
+        reconnectTimer = 0;
+    }
+    void connectionEnded(const std::vector<std::string>& rooms, bool live) {
+        if (userClosed || (!live && reconnectAttempt == 0)) return;
+        scheduleReconnect(rooms.empty() ? reconnectRooms : rooms);
+    }
+    void scheduleReconnect(std::vector<std::string> rooms) {
+        if (userClosed || reconnectTimer || server.host.empty()) return;
+        reconnectRooms = std::move(rooms);
+        const int delay = std::min(120, 2 << std::min(reconnectAttempt, 6));
+        ++reconnectAttempt;
+        appendStatus("Connection lost; connecting again in " + std::to_string(delay) +
+                     " seconds (File › Disconnect stops this)");
+        reconnectTimer = g_timeout_add_seconds(guint(delay), +[](gpointer self) -> gboolean {
+            auto* w = static_cast<ChatWindow*>(self);
+            w->reconnectTimer = 0;
+            w->reconnect();
+            return G_SOURCE_REMOVE;
+        }, this);
+    }
+    void reconnect() {
+        if (userClosed) return;
+        if (server.account.empty()) { connectTo(server, reconnectNick, {}, true); return; }
+        // The password is never kept: ask for it again.
+        askText("Sign In Again", "The connection to " + server.host + " was lost. Enter the password for " +
+                server.account + " to connect again.", true, [this](std::optional<std::string> password) {
+            if (userClosed || reconnectTimer) return;
+            if (!password || password->empty()) {
+                reconnectAttempt = 0;
+                appendStatus("Not connecting again");
+                return;
+            }
+            connectTo(server, reconnectNick, std::move(*password), true);
+        });
+    }
+
+    // --- room calls (Onyx): the Qt client's call engine in a window of ours.
+    struct CallUi {
+        GtkWidget *window = nullptr, *status = nullptr, *picture = nullptr;
+        GtkWidget *voice = nullptr, *video = nullptr, *leave = nullptr;
+        GtkWidget *microphone = nullptr, *speaker = nullptr, *camera = nullptr;
+        std::vector<std::string> microphones, speakers, cameras;  // ids; the first is the default
+    };
+    std::unique_ptr<RoomCall> call;
+    CallUi callUi;
+    guint callPump = 0;
+    bool callAllowed() const {
+        return call && session && session->canCall() &&
+               g_ascii_strcasecmp(session->channel().c_str(), call->room().c_str()) == 0;
+    }
+    void endCall(const std::string& reason = {}) {
+        if (!call && !callUi.window) return;
+        if (callPump) { g_source_remove(callPump); callPump = 0; }
+        auto old = std::move(call);
+        if (old) old->leave();
+        old.reset();
+        if (GtkWidget* w = std::exchange(callUi.window, nullptr)) gtk_window_destroy(GTK_WINDOW(w));
+        callUi = {};
+        if (!reason.empty()) appendStatus(reason);
+    }
+    void setCallBusy(bool busy) {
+        if (!callUi.window) return;
+        const bool may = !busy && callAllowed();
+        gtk_widget_set_sensitive(callUi.voice, may);
+        gtk_widget_set_sensitive(callUi.video, may);
+        gtk_widget_set_sensitive(callUi.leave, busy);
+        for (GtkWidget* pick : {callUi.microphone, callUi.speaker, callUi.camera}) gtk_widget_set_sensitive(pick, !busy);
+    }
+    static GtkWidget* devicePicker(const char* none, const std::vector<CallDevice>& devices, std::vector<std::string>& ids) {
+        GtkStringList* names = gtk_string_list_new(nullptr);
+        gtk_string_list_append(names, none);
+        ids.assign(1, std::string());
+        for (const auto& device : devices) {
+            gtk_string_list_append(names, device.name.c_str());
+            ids.push_back(device.id);
+        }
+        GtkWidget* pick = gtk_drop_down_new(G_LIST_MODEL(names), nullptr);
+        gtk_accessible_update_property(GTK_ACCESSIBLE(pick), GTK_ACCESSIBLE_PROPERTY_LABEL, none, -1);
+        return pick;
+    }
+    static std::string picked(GtkWidget* pick, const std::vector<std::string>& ids) {
+        const guint at = gtk_drop_down_get_selected(GTK_DROP_DOWN(pick));
+        return at < ids.size() ? ids[at] : std::string();
+    }
+    void showCallWindow() {
+        if (callUi.window) { gtk_window_present(GTK_WINDOW(callUi.window)); return; }
+        if (!RoomCall::available()) { appendStatus("This build has no call support (Qt Multimedia was not found)"); return; }
+        if (!session || !session->canCall()) {
+            appendStatus("Calls need a joined Onyx room, over TLS with a verified certificate, whose policy allows plain media");
+            return;
+        }
+        const std::string room = session->channel();
+        const unsigned id = connectionId;
+        RoomCall::Events ev;
+        ev.send = [this, id](const std::string& line) {
+            if (!session || id != connectionId || !session->registered()) return false;
+            session->raw(line);
+            return true;
+        };
+        ev.allowed = [this, id] { return id == connectionId && callAllowed(); };
+        ev.status = [this](const std::string& text) {
+            if (callUi.status) gtk_label_set_text(GTK_LABEL(callUi.status), text.c_str());
+        };
+        ev.busy = [this](bool busy) { setCallBusy(busy); };
+        ev.picture = [this](const Image& image) {
+            if (!callUi.picture) return;
+            GdkTexture* texture = textureOf(image);
+            gtk_picture_set_paintable(GTK_PICTURE(callUi.picture), texture ? GDK_PAINTABLE(texture) : nullptr);
+            if (texture) g_object_unref(texture);
+        };
+        call = std::make_unique<RoomCall>(room, session->nick(), session->serverName(), server.host, peerAddress, std::move(ev));
+        CallUi& ui = callUi;
+        ui.window = gtk_window_new();
+        gtk_window_set_title(GTK_WINDOW(ui.window), ("Room Call · " + room).c_str());
+        gtk_window_set_transient_for(GTK_WINDOW(ui.window), GTK_WINDOW(window));
+        gtk_window_set_destroy_with_parent(GTK_WINDOW(ui.window), TRUE);
+        gtk_window_set_default_size(GTK_WINDOW(ui.window), 360, -1);
+        GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+        for (auto margin : {&gtk_widget_set_margin_top, &gtk_widget_set_margin_bottom, &gtk_widget_set_margin_start, &gtk_widget_set_margin_end})
+            margin(box, 14);
+        ui.status = gtk_label_new(("Join the native call in " + room).c_str());
+        gtk_label_set_xalign(GTK_LABEL(ui.status), 0);
+        gtk_label_set_wrap(GTK_LABEL(ui.status), TRUE);
+        gtk_box_append(GTK_BOX(box), ui.status);
+        GtkWidget* privacy = gtk_label_new("Native UDP calls send audio and video unencrypted. Other people on the network can receive them.");
+        gtk_label_set_wrap(GTK_LABEL(privacy), TRUE);
+        gtk_label_set_xalign(GTK_LABEL(privacy), 0);
+        gtk_widget_add_css_class(privacy, "dim-label");
+        gtk_box_append(GTK_BOX(box), privacy);
+        ui.picture = gtk_picture_new();
+        gtk_widget_set_size_request(ui.picture, 320, 240);
+        gtk_box_append(GTK_BOX(box), ui.picture);
+        GtkWidget* grid = gtk_grid_new();
+        gtk_grid_set_row_spacing(GTK_GRID(grid), 6);
+        gtk_grid_set_column_spacing(GTK_GRID(grid), 10);
+        ui.microphone = devicePicker("System default microphone", RoomCall::microphones(), ui.microphones);
+        ui.speaker = devicePicker("System default speaker", RoomCall::speakers(), ui.speakers);
+        ui.camera = devicePicker("System default camera", RoomCall::cameras(), ui.cameras);
+        int row = 0;
+        using Row = std::pair<const char*, GtkWidget*>;
+        for (const auto& [label, pick] : {Row{"Microphone", ui.microphone}, Row{"Speaker", ui.speaker}, Row{"Camera", ui.camera}}) {
+            GtkWidget* name = gtk_label_new(label);
+            gtk_label_set_xalign(GTK_LABEL(name), 0);
+            gtk_widget_set_hexpand(pick, TRUE);
+            gtk_grid_attach(GTK_GRID(grid), name, 0, row, 1, 1);
+            gtk_grid_attach(GTK_GRID(grid), pick, 1, row++, 1, 1);
+        }
+        gtk_box_append(GTK_BOX(box), grid);
+        ui.voice = gtk_button_new_with_mnemonic("Join with _microphone");
+        ui.video = gtk_button_new_with_mnemonic("Join with microphone and _camera");
+        ui.leave = gtk_button_new_with_mnemonic("_Leave call");
+        gtk_widget_set_sensitive(ui.leave, FALSE);
+        for (GtkWidget* b : {ui.voice, ui.video, ui.leave}) gtk_box_append(GTK_BOX(box), b);
+        gtk_window_set_child(GTK_WINDOW(ui.window), box);
+        g_signal_connect(ui.voice, "clicked", G_CALLBACK(+[](GtkWidget*, gpointer self) {
+            auto* w = static_cast<ChatWindow*>(self);
+            if (w->call) w->call->start(false, picked(w->callUi.microphone, w->callUi.microphones),
+                                        picked(w->callUi.speaker, w->callUi.speakers), {});
+        }), this);
+        g_signal_connect(ui.video, "clicked", G_CALLBACK(+[](GtkWidget*, gpointer self) {
+            auto* w = static_cast<ChatWindow*>(self);
+            if (w->call) w->call->start(true, picked(w->callUi.microphone, w->callUi.microphones),
+                                        picked(w->callUi.speaker, w->callUi.speakers), picked(w->callUi.camera, w->callUi.cameras));
+        }), this);
+        g_signal_connect_swapped(ui.leave, "clicked", G_CALLBACK(gtk_window_destroy), ui.window);
+        // Closing the window leaves the call.
+        g_signal_connect(ui.window, "destroy", G_CALLBACK(+[](GtkWidget* closed, gpointer self) {
+            auto* w = static_cast<ChatWindow*>(self);
+            if (w->callUi.window != closed) return;
+            w->callUi.window = nullptr;
+            w->endCall();
+        }), this);
+        // Qt runs the call: pump it often enough for 20 ms audio blocks.
+        callPump = g_timeout_add(10, +[](gpointer self) -> gboolean {
+            auto* w = static_cast<ChatWindow*>(self);
+            if (w->engine) w->engine->pump();
+            return G_SOURCE_CONTINUE;
+        }, this);
+        gtk_window_present(GTK_WINDOW(ui.window));
+    }
 
     // --- room, member and alert tools (the original's Room, Member and
     // Tools menus)
@@ -1434,6 +1706,9 @@ private:
     void activateRoom(size_t at, bool showTab) {
         showRoom(at);
         if (session && !current().name.empty()) session->focus(current().name);
+        // A call belongs to the room it was made in, as in the Qt client.
+        if (call && g_ascii_strcasecmp(call->room().c_str(), current().name.c_str()) != 0)
+            endCall("Left the call in " + call->room());
         if (showTab) {
             switchingTabs = true;
             gtk_notebook_set_current_page(GTK_NOTEBOOK(tabs), gtk_notebook_page_num(GTK_NOTEBOOK(tabs), roomStack));
@@ -1544,6 +1819,7 @@ private:
     void idle() {
         engine->pump();
         if (session) session->tick();
+        if (session && session->wasReady()) reconnectAttempt = 0;
         if (scripts) scripts->tick();
         const int width = gtk_widget_get_width(pageScroll);
         const int height = gtk_widget_get_height(pageScroll);
@@ -1798,11 +2074,15 @@ private:
         return true;
     }
     void lost(const std::string& reason) {
+        const auto rooms = session ? session->rooms() : std::vector<std::string>{};
+        const bool live = session && session->wasReady();
+        endCall();
         if (session) session->disconnected(reason);
         if (scripts) scripts->disconnected();
         closeConnection();
         updateTitle();
         refreshMembers();
+        connectionEnded(rooms, live);
     }
     void closeConnection() {
         if (cancel) { g_cancellable_cancel(cancel); g_clear_object(&cancel); }
@@ -1889,7 +2169,84 @@ private:
             }
             touched(room);
         };
-        e.closed = [this](const std::string&) { closeConnection(); };
+        e.closed = [this](const std::string&) {
+            const auto rooms = session ? session->rooms() : std::vector<std::string>{};
+            const bool live = session && session->wasReady();
+            endCall();
+            closeConnection();
+            connectionEnded(rooms, live);
+        };
+        e.secondFactor = [this](const std::string& account) {
+            const unsigned id = connectionId;
+            askText("Two-Factor Sign-In", "Enter the code from your authenticator app for " + account + ".", false,
+                [this, id](std::optional<std::string> code) {
+                    if (!session || id != connectionId || !session->waitingForSecondFactor()) return;
+                    if (!code) {
+                        userClosed = true;  // cancelled: do not connect again
+                        session->cancelSecondFactor();
+                        return;
+                    }
+                    std::string digits;
+                    for (char c : *code) if (c != ' ' && c != '-') digits += c;
+                    if (!session->submitSecondFactor(digits)) {
+                        appendStatus("A two-factor code is 6 to 8 digits");
+                        userClosed = true;
+                        session->cancelSecondFactor();
+                    }
+                    std::fill(digits.begin(), digits.end(), '\0');
+                });
+        };
+        e.history = [this](const std::vector<ircv3::HistoryEntry>& entries) {
+            Room& room = eventRoom();
+            room.engine->prependHistory(entries);
+            std::string block;
+            for (const auto& entry : entries) {
+                if (entry.text.rfind("# Appears as ", 0) == 0 || comic_data::is_backdrop(entry.text)) continue;
+                std::string stamp;
+                if (GDateTime* when = g_date_time_new_from_iso8601(entry.time.c_str(), nullptr)) {
+                    GDateTime* local = g_date_time_to_local(when);
+                    gchar* text = g_date_time_format(local, "%H:%M ");
+                    stamp = text;
+                    g_free(text);
+                    g_date_time_unref(local);
+                    g_date_time_unref(when);
+                }
+                std::string text = entry.text;
+                if (text.rfind("\001ACTION ", 0) == 0) {
+                    text = text.substr(8);
+                    if (!text.empty() && text.back() == '\001') text.pop_back();
+                    block += stamp + "* " + entry.sender + " " + text + "\n";
+                } else {
+                    block += stamp + entry.sender + ": " + room.engine->plainText(text) + "\n";
+                }
+            }
+            if (!block.empty()) {
+                GtkTextBuffer* buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(room.text));
+                GtkTextIter start;
+                gtk_text_buffer_get_start_iter(buffer, &start);
+                gtk_text_buffer_insert(buffer, &start, (block + "— earlier messages above —\n").c_str(), -1);
+            }
+            pageDirty = true;
+        };
+        e.policy = [this](const std::string& room, ircv3::RoomEncryption encryption) {
+            if (!session || room.empty() || !session->onyx()) return;
+            if (encryption == ircv3::RoomEncryption::required) {
+                const std::string why = session->speechBlocked();
+                const int at = roomAt(room);
+                if (at >= 0) append(rooms[size_t(at)]->text, why);
+                appendStatus(why);
+            }
+            if (call && !callAllowed()) endCall("Left the call: the room's policy changed");
+        };
+        e.line = [this](const ircv3::Message& m) {
+            if (!call || !session) return;
+            const std::string owner = m.prefix.substr(0, m.prefix.find('!'));
+            const bool accountChanged =
+                ((m.command == "900" || m.command == "901") && m.prefix == session->serverName()) ||
+                (m.command == "ACCOUNT" && g_ascii_strcasecmp(owner.c_str(), session->nick().c_str()) == 0);
+            if (accountChanged || !callAllowed()) { endCall("Left the call"); return; }
+            call->receive(m);
+        };
         e.announce = [this] { return eventRoom().engine->announcement(); };
         e.character = [this] { return eventRoom().engine->characterName(); };
         e.profile = [] { return configString("profile", "text"); };
@@ -1977,8 +2334,12 @@ void ChatWindow::addActions() {
         }, "i", nullptr, nullptr, {}},
         {"disconnect", +[](GSimpleAction*, GVariant*, gpointer self) {
             auto* w = static_cast<ChatWindow*>(self);
+            w->userClosed = true;
+            w->reconnectAttempt = 0;
+            if (w->reconnectTimer) { w->cancelReconnect(); w->appendStatus("Not connecting again"); }
             if (w->session) { w->session->quit(); w->lost("Disconnected"); }
         }, nullptr, nullptr, nullptr, {}},
+        {"room-call", +[](GSimpleAction*, GVariant*, gpointer self) { static_cast<ChatWindow*>(self)->showCallWindow(); }, nullptr, nullptr, nullptr, {}},
         {"join", +[](GSimpleAction*, GVariant*, gpointer self) {
             auto* w = static_cast<ChatWindow*>(self);
             if (!w->session || !w->session->registered()) { w->appendStatus("Connect to a server first"); return; }
@@ -2618,8 +2979,19 @@ void ChatWindow::showScriptsDialog() {
 }
 
 // ---------------------------------------------------------------- connect
-void ChatWindow::connectTo(const SavedServer& target, const std::string& nick, std::string password) {
+void ChatWindow::connectTo(const SavedServer& target, const std::string& nick, std::string password, bool again) {
+    // Ending the old connection on purpose: it is not made again.
+    userClosed = true;
     if (session) { session->quit(); lost("Disconnected"); }
+    userClosed = false;
+    cancelReconnect();
+    if (!again) {
+        reconnectAttempt = 0;
+        reconnectRooms.clear();
+    }
+    reconnectNick = nick;
+    peerAddress.clear();
+    ++connectionId;
     server = target;
     IrcSession::Options options{target.host, nick, target.channel, target.tls, target.tls && target.insecure,
                                 target.tls ? trustRoots() : std::vector<std::string>{}};
@@ -2630,6 +3002,7 @@ void ChatWindow::connectTo(const SavedServer& target, const std::string& nick, s
     options.account = target.account;
     options.password = std::move(password);
     std::fill(password.begin(), password.end(), '\0');
+    if (again) options.rooms = reconnectRooms;
     watchOnline.clear();
     awayNow = false;
     if (GAction* away = g_action_map_lookup_action(G_ACTION_MAP(window), "away"))
@@ -2652,6 +3025,7 @@ void ChatWindow::connectTo(const SavedServer& target, const std::string& nick, s
                 w->appendStatus(std::string("Could not connect: ") + (error ? error->message : "unknown error"));
                 g_clear_error(&error);
                 w->closeConnection();
+                if (w->reconnectAttempt > 0) w->scheduleReconnect(w->reconnectRooms);
                 return;
             }
             w->connection = made;
@@ -2660,6 +3034,12 @@ void ChatWindow::connectTo(const SavedServer& target, const std::string& nick, s
             if (peer) {
                 const bool six = g_socket_address_get_family(peer) == G_SOCKET_FAMILY_IPV6;
                 w->appendStatus(std::string("Connected over ") + (six ? "IPv6" : "IPv4"));
+                // Room calls compare the server's media address with this one.
+                if (G_IS_INET_SOCKET_ADDRESS(peer)) {
+                    gchar* text = g_inet_address_to_string(g_inet_socket_address_get_address(G_INET_SOCKET_ADDRESS(peer)));
+                    w->peerAddress = text ? text : "";
+                    g_free(text);
+                }
                 g_object_unref(peer);
             }
             w->read();
@@ -2975,6 +3355,31 @@ void ChatWindow::selfTestShots() {
             if (!about) showAbout(GTK_WINDOW(w->window));
             return G_SOURCE_CONTINUE;
         }
+        // Rooms in tabs: join a second room, switch between them, close one.
+        case 8:
+            selfCheck(w->rooms.size() == 1 && w->current().name == "#root", "one room, #root, before joining another");
+            w->joinRoom("#second");
+            return G_SOURCE_CONTINUE;
+        case 9:
+            selfCheck(w->rooms.size() == 2, "joining #second opens a second room");
+            selfCheck(gtk_notebook_get_n_pages(GTK_NOTEBOOK(w->tabs)) == 3, "a status tab and a tab for each room");
+            selfCheck(w->current().name == "#second" && w->session && w->session->channel() == "#second",
+                      "the room just joined is in front and in focus");
+            savePng(w->window, dir + "gtk-rooms.png");
+            gtk_notebook_set_current_page(GTK_NOTEBOOK(w->tabs),
+                gtk_notebook_page_num(GTK_NOTEBOOK(w->tabs), w->rooms[0]->stack));
+            return G_SOURCE_CONTINUE;
+        case 10:
+            selfCheck(w->current().name == "#root" && w->session && w->session->channel() == "#root",
+                      "choosing the #root tab brings it to the front and into focus");
+            // The tab's close button leaves the room.
+            gtk_widget_activate(w->rooms[1]->close);
+            return G_SOURCE_CONTINUE;
+        case 11:
+            selfCheck(w->rooms.size() == 1 && w->current().name == "#root", "closing #second's tab leaves it");
+            selfCheck(gtk_notebook_get_n_pages(GTK_NOTEBOOK(w->tabs)) == 2, "its tab is gone");
+            selfCheck(w->session && w->session->rooms().size() == 1, "the session is in one room");
+            return G_SOURCE_CONTINUE;
         default:
             std::printf("self-test screenshots written to %s\n", g_selfTest.dir.c_str());
             std::fflush(stdout);
@@ -3073,6 +3478,7 @@ GMenu* buildMenu() {
     GMenu* room = g_menu_new();
     section(room, {{"_Join Room…", "win.join"}, {"_Leave Room", "win.leave"}});
     section(room, {{"Room _List…", "win.room-list"}, {"Room _Properties…", "win.room-properties"}});
+    section(room, {{"Room _Call…", "win.room-call"}});
     section(room, {{"Send _Backdrop to Room", "win.sync-backdrop"}});
     submenu("_Room", room);
     GMenu* member = g_menu_new();
@@ -3218,5 +3624,5 @@ int main(int argc, char** argv) {
     g_signal_connect(app, "activate", G_CALLBACK(activate), nullptr);
     const int status = g_application_run(G_APPLICATION(app), argc, argv);
     g_object_unref(app);
-    return status;
+    return g_selfTest.failures ? 1 : status;
 }

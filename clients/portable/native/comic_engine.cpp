@@ -212,6 +212,10 @@ std::string ComicEngine::characterName() const {
     return pack ? s(pack->wireName) : std::string();
 }
 
+void ComicEngine::prependHistory(const std::vector<ircv3::HistoryEntry>& entries) {
+    if (!entries.empty()) d->canvas->prependHistory(entries);
+}
+
 std::string ComicEngine::announcement() {
     const auto* pack = d->canvas->artwork().avatarPack(d->canvas->localAvatarName());
     if (!pack || pack->wireName.isEmpty()) return {};

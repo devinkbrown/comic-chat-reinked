@@ -42,7 +42,18 @@ properties.
   the account and password in the Connect dialog. SCRAM-SHA-512 or -256 is
   used when the server offers it, then PLAIN, and only over TLS with a
   verified certificate. The account is saved with the server; the password
-  never is.
+  never is. An Onyx account with two-factor sign-in asks for the code from
+  your authenticator app once the password has been accepted.
+- **Room calls** (Room › Room Call…) in Onyx rooms, using the Qt client's
+  call engine: pick the microphone, speaker and camera, then join with the
+  microphone or with the camera too. As in the Qt client, the media travels
+  unencrypted over UDP, the window says so, and rooms that require
+  end-to-end encryption have no calls.
+- **Room history**: on servers that keep it (`draft/chathistory`), a room's
+  recent messages appear above the live ones when you open it.
+- On Onyx servers the apps read each room's encryption policy before you can
+  speak in it. A room that requires end-to-end encryption says so and stays
+  read-only here; protected rooms need the Qt client.
 - The macOS download is a DMG holding both `Comic Chat.app` and
   `Comic Chat Qt.app`.
 
@@ -169,6 +180,12 @@ properties.
     found the current way, so a moved or redirected folder is honoured.
 
 ### Networking and security
+
+- **Reconnecting.** When the server or the network drops a connection, every
+  client connects again after 2, 4, 8 … up to 120 seconds and rejoins every
+  room that was open. An account's password is asked for again, because it
+  is never kept. Disconnecting yourself, or a check that fails (a wrong
+  certificate, a refused sign-in), does not reconnect.
 
 - TLS 1.3 through ArmorTLS, preferring the post-quantum hybrid
   **X25519MLKEM768** key exchange and AES-256-GCM. The status bar says when a
@@ -332,8 +349,13 @@ the two modernized companion files moved into `clients/windows/core`.
 
 ## Known limitations
 
-- Builds are unsigned; Windows SmartScreen and macOS Gatekeeper may ask you to
-  confirm the first launch.
-- The Mac and GTK apps sign in to accounts but do not yet have two-factor
-  sign-in, protected rooms or calls; the Qt client has them.
+- Builds are unsigned until signing certificates are configured, so Windows
+  SmartScreen and macOS Gatekeeper may ask you to confirm the first launch.
+  The build workflows sign with Authenticode, and with a Developer ID and
+  notarization, as soon as those certificates are added as repository
+  secrets (`WINDOWS_SIGNING_PFX`, `WINDOWS_SIGNING_PASSWORD`;
+  `MACOS_SIGNING_P12`, `MACOS_SIGNING_PASSWORD`, `MACOS_SIGNING_IDENTITY`,
+  and for notarization `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD`).
+- The Mac and GTK apps do not have protected (end-to-end encrypted) rooms;
+  the Qt client does.
 - See each client's README for its remaining differences from the original.

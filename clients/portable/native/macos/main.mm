@@ -6,11 +6,13 @@
 #import <Cocoa/Cocoa.h>
 #import <Network/Network.h>
 #import <Security/Security.h>
+#include <arpa/inet.h>
 #include <netinet/in.h>
 
 #include "../../comic_data.h"
 #include "../comic_engine.h"
 #include "../irc_session.h"
+#include "../room_call.h"
 #include "../script_host.h"
 
 #include <algorithm>
@@ -859,6 +861,23 @@ struct MacRoom {
     NSSize _pageSize;
     int _emotion;
     CCConnectSheet* _sheet;
+    // Making a dropped connection again: after 2, 4, 8 … up to 120 seconds,
+    // to the rooms it was in. Leaving on purpose stops it.
+    unsigned _connectionId;
+    NSTimer* _reconnectTimer;
+    int _reconnectAttempt;
+    bool _userClosed;
+    std::vector<std::string> _reconnectRooms;
+    std::string _reconnectNick, _peerAddress;
+    // A room call (Onyx), run by the Qt client's call engine.
+    std::unique_ptr<RoomCall> _call;
+    NSPanel* _callPanel;
+    NSTextField* _callStatus;
+    NSImageView* _callPicture;
+    NSButton *_callVoice, *_callVideo, *_callLeave;
+    NSPopUpButton *_callMic, *_callSpeaker, *_callCamera;
+    std::vector<std::string> _callMics, _callSpeakers, _callCameras;
+    NSTimer* _callPump;
 }
 
 - (instancetype)init {
@@ -946,6 +965,18 @@ struct MacRoom {
 }
 
 - (void)windowWillClose:(NSNotification*)note {
+    if (note.object != self.window) {
+        // Closing the call panel leaves the call.
+        if (_callPanel && note.object == _callPanel) {
+            _callPanel = nil;
+            [self endCall:nil];
+        }
+        return;
+    }
+    _userClosed = true;
+    [_reconnectTimer invalidate];
+    _reconnectTimer = nil;
+    [self endCall:nil];
     [_timer invalidate];
     if (_scripts) _scripts->stop();
     if (_session) _session->quit();
@@ -1352,6 +1383,9 @@ static NSString* const kToolItems[][3] = {
     _engine = room.engine.get();
     room.unread = false;
     if (_session && !room.name.empty()) _session->focus(room.name);
+    // A call belongs to the room it was made in, as in the Qt client.
+    if (_call && strcasecmp(_call->room().c_str(), room.name.c_str()) != 0)
+        [self endCall:NS("Left the call in " + _call->room())];
     _pageDirty = true;
     _showingStatus = false;
     [self updateTitle];
@@ -1494,6 +1528,7 @@ static NSString* const kToolItems[][3] = {
 - (void)idle:(NSTimer*)timer {
     _engine->pump();
     if (_session) _session->tick();
+    if (_session && _session->wasReady()) _reconnectAttempt = 0;
     if (_scripts) _scripts->tick();
     const bool dark = DarkAppearance();
     if (dark != _dark) {
@@ -1630,12 +1665,205 @@ static NSString* const kToolItems[][3] = {
     _tlsLabel.stringValue = @"";
 }
 - (void)lost:(NSString*)reason {
+    const auto rooms = _session ? _session->rooms() : std::vector<std::string>{};
+    const bool live = _session && _session->wasReady();
+    [self endCall:nil];
     if (_session) _session->disconnected(STD(reason));
     if (_scripts) _scripts->disconnected();
     [self closeConnection];
     [self updateTitle];
     [self refreshMembers];
+    [self connectionEnded:rooms live:live];
 }
+
+// --- asking for a line (a two-factor code, a password); done gets nil
+// when it was cancelled.
+- (void)ask:(NSString*)title text:(NSString*)text secret:(bool)secret done:(void (^)(NSString* answer))done {
+    NSAlert* alert = [[NSAlert alloc] init];
+    alert.messageText = title;
+    alert.informativeText = text;
+    NSTextField* field = secret ? [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, 0, 260, 24)]
+                                : [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 260, 24)];
+    field.accessibilityLabel = text;
+    alert.accessoryView = field;
+    [alert addButtonWithTitle:@"OK"];
+    [alert addButtonWithTitle:@"Cancel"];
+    alert.window.initialFirstResponder = field;
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        NSString* answer = response == NSAlertFirstButtonReturn ? [field.stringValue copy] : nil;
+        field.stringValue = @"";
+        done(answer);
+    }];
+}
+
+// --- making a dropped connection again
+- (void)cancelReconnect {
+    [_reconnectTimer invalidate];
+    _reconnectTimer = nil;
+}
+- (void)connectionEnded:(const std::vector<std::string>&)rooms live:(bool)live {
+    if (_userClosed || (!live && _reconnectAttempt == 0)) return;
+    [self scheduleReconnect:rooms.empty() ? _reconnectRooms : rooms];
+}
+- (void)scheduleReconnect:(std::vector<std::string>)rooms {
+    if (_userClosed || _reconnectTimer || _server.host.empty()) return;
+    _reconnectRooms = std::move(rooms);
+    const int delay = std::min(120, 2 << std::min(_reconnectAttempt, 6));
+    ++_reconnectAttempt;
+    [self appendStatus:[NSString stringWithFormat:@"Connection lost; connecting again in %d seconds (Disconnect stops this)", delay]];
+    __weak CCChatWindow* weakSelf = self;
+    _reconnectTimer = [NSTimer scheduledTimerWithTimeInterval:delay repeats:NO block:^(NSTimer*) {
+        CCChatWindow* w = weakSelf;
+        if (!w) return;
+        w->_reconnectTimer = nil;
+        [w reconnect];
+    }];
+}
+- (void)reconnect {
+    if (_userClosed) return;
+    if (_server.account.empty()) {
+        [self connectTo:_server nick:_reconnectNick password:std::string() again:true];
+        return;
+    }
+    // The password is never kept: ask for it again.
+    __weak CCChatWindow* weakSelf = self;
+    [self ask:@"Sign In Again"
+         text:NS("The connection to " + _server.host + " was lost. Enter the password for " + _server.account + " to connect again.")
+       secret:true
+         done:^(NSString* password) {
+             CCChatWindow* w = weakSelf;
+             if (!w || w->_userClosed || w->_reconnectTimer) return;
+             if (password.length == 0) {
+                 w->_reconnectAttempt = 0;
+                 [w appendStatus:@"Not connecting again"];
+                 return;
+             }
+             [w connectTo:w->_server nick:w->_reconnectNick password:STD(password) again:true];
+         }];
+}
+
+// --- room calls
+- (bool)callAllowed {
+    return _call && _session && _session->canCall() && strcasecmp(_session->channel().c_str(), _call->room().c_str()) == 0;
+}
+- (void)endCall:(NSString*)reason {
+    if (!_call && !_callPanel) return;
+    [_callPump invalidate];
+    _callPump = nil;
+    auto old = std::move(_call);
+    if (old) old->leave();
+    old.reset();
+    NSPanel* panel = _callPanel;
+    _callPanel = nil;
+    [panel close];
+    _callStatus = nil;
+    _callPicture = nil;
+    if (reason.length) [self appendStatus:reason];
+}
+- (void)setCallBusy:(bool)busy {
+    if (!_callPanel) return;
+    const bool may = !busy && [self callAllowed];
+    _callVoice.enabled = may;
+    _callVideo.enabled = may;
+    _callLeave.enabled = busy;
+    _callMic.enabled = _callSpeaker.enabled = _callCamera.enabled = !busy;
+}
+static NSPopUpButton* DevicePicker(NSString* none, const std::vector<CallDevice>& devices, std::vector<std::string>& ids) {
+    NSPopUpButton* pick = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+    // Through the menu, so devices with the same name are all listed.
+    [pick.menu addItemWithTitle:none action:nil keyEquivalent:@""];
+    ids.assign(1, std::string());
+    for (const auto& device : devices) {
+        [pick.menu addItemWithTitle:NS(device.name) action:nil keyEquivalent:@""];
+        ids.push_back(device.id);
+    }
+    [pick selectItemAtIndex:0];
+    pick.accessibilityLabel = none;
+    return pick;
+}
+static std::string Picked(NSPopUpButton* pick, const std::vector<std::string>& ids) {
+    const NSInteger at = pick.indexOfSelectedItem;
+    return at >= 0 && size_t(at) < ids.size() ? ids[size_t(at)] : std::string();
+}
+- (IBAction)roomCallAction:(id)sender {
+    if (_callPanel) { [_callPanel makeKeyAndOrderFront:nil]; return; }
+    if (!RoomCall::available()) { [self appendStatus:@"This build has no call support (Qt Multimedia was not found)"]; return; }
+    if (!_session || !_session->canCall()) {
+        [self appendStatus:@"Calls need a joined Onyx room, over TLS with a verified certificate, whose policy allows plain media"];
+        return;
+    }
+    const std::string room = _session->channel();
+    const unsigned generation = _connectionId;
+    __weak CCChatWindow* weakSelf = self;
+    RoomCall::Events ev;
+    ev.send = [weakSelf, generation](const std::string& line) {
+        CCChatWindow* w = weakSelf;
+        if (!w || !w->_session || generation != w->_connectionId || !w->_session->registered()) return false;
+        w->_session->raw(line);
+        return true;
+    };
+    ev.allowed = [weakSelf, generation] {
+        CCChatWindow* w = weakSelf;
+        return w && generation == w->_connectionId && [w callAllowed];
+    };
+    ev.status = [weakSelf](const std::string& text) {
+        CCChatWindow* w = weakSelf;
+        if (w && w->_callStatus) w->_callStatus.stringValue = NS(text);
+    };
+    ev.busy = [weakSelf](bool busy) { [weakSelf setCallBusy:busy]; };
+    ev.picture = [weakSelf](const Image& image) {
+        CCChatWindow* w = weakSelf;
+        if (w && w->_callPicture) w->_callPicture.image = ImageOf(image);
+    };
+    _call = std::make_unique<RoomCall>(room, _session->nick(), _session->serverName(), _server.host, _peerAddress, std::move(ev));
+
+    NSPanel* panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 360, 470)
+                                                styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskUtilityWindow
+                                                  backing:NSBackingStoreBuffered defer:NO];
+    panel.title = NS("Room Call · " + room);
+    panel.releasedWhenClosed = NO;
+    panel.delegate = self;
+    _callStatus = [NSTextField wrappingLabelWithString:NS("Join the native call in " + room)];
+    NSTextField* privacy = [NSTextField wrappingLabelWithString:
+        @"Native UDP calls send audio and video unencrypted. Other people on the network can receive them."];
+    privacy.textColor = NSColor.secondaryLabelColor;
+    _callPicture = [NSImageView imageViewWithImage:[[NSImage alloc] initWithSize:NSMakeSize(320, 240)]];
+    _callPicture.imageScaling = NSImageScaleProportionallyUpOrDown;
+    [_callPicture.widthAnchor constraintEqualToConstant:320].active = YES;
+    [_callPicture.heightAnchor constraintEqualToConstant:240].active = YES;
+    _callMic = DevicePicker(@"System default microphone", RoomCall::microphones(), _callMics);
+    _callSpeaker = DevicePicker(@"System default speaker", RoomCall::speakers(), _callSpeakers);
+    _callCamera = DevicePicker(@"System default camera", RoomCall::cameras(), _callCameras);
+    NSGridView* grid = [NSGridView gridViewWithViews:@[
+        @[[NSTextField labelWithString:@"Microphone"], _callMic],
+        @[[NSTextField labelWithString:@"Speaker"], _callSpeaker],
+        @[[NSTextField labelWithString:@"Camera"], _callCamera]]];
+    _callVoice = [NSButton buttonWithTitle:@"Join with Microphone" target:self action:@selector(callVoiceAction:)];
+    _callVideo = [NSButton buttonWithTitle:@"Join with Microphone and Camera" target:self action:@selector(callVideoAction:)];
+    _callLeave = [NSButton buttonWithTitle:@"Leave Call" target:self action:@selector(callLeaveAction:)];
+    _callLeave.enabled = NO;
+    NSStackView* stack = [NSStackView stackViewWithViews:@[_callStatus, privacy, _callPicture, grid, _callVoice, _callVideo, _callLeave]];
+    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.alignment = NSLayoutAttributeLeading;
+    stack.spacing = 8;
+    stack.edgeInsets = NSEdgeInsetsMake(14, 14, 14, 14);
+    panel.contentView = stack;
+    _callPanel = panel;
+    // Qt runs the call: pump it often enough for 20 ms audio blocks.
+    _callPump = [NSTimer scheduledTimerWithTimeInterval:0.01 repeats:YES block:^(NSTimer*) {
+        CCChatWindow* w = weakSelf;
+        if (w && w->_engine) w->_engine->pump();
+    }];
+    [panel center];
+    [panel makeKeyAndOrderFront:nil];
+}
+- (IBAction)callVoiceAction:(id)sender {
+    if (_call) _call->start(false, Picked(_callMic, _callMics), Picked(_callSpeaker, _callSpeakers));
+}
+- (IBAction)callVideoAction:(id)sender {
+    if (_call) _call->start(true, Picked(_callMic, _callMics), Picked(_callSpeaker, _callSpeakers), Picked(_callCamera, _callCameras));
+}
+- (IBAction)callLeaveAction:(id)sender { [self endCall:nil]; }
 - (void)write:(std::string_view)bytes {
     if (!_connection) return;
     dispatch_data_t data = dispatch_data_create(bytes.data(), bytes.size(), dispatch_get_main_queue(), DISPATCH_DATA_DESTRUCTOR_DEFAULT);
@@ -1741,7 +1969,91 @@ static NSString* const kToolItems[][3] = {
         }
         [w touched:room];
     };
-    e.closed = [weakSelf](const std::string&) { [weakSelf closeConnection]; };
+    e.closed = [weakSelf](const std::string&) {
+        CCChatWindow* w = weakSelf;
+        if (!w) return;
+        const auto rooms = w->_session ? w->_session->rooms() : std::vector<std::string>{};
+        const bool live = w->_session && w->_session->wasReady();
+        [w endCall:nil];
+        [w closeConnection];
+        [w connectionEnded:rooms live:live];
+    };
+    e.secondFactor = [weakSelf](const std::string& account) {
+        CCChatWindow* w = weakSelf;
+        if (!w) return;
+        const unsigned generation = w->_connectionId;
+        [w ask:@"Two-Factor Sign-In" text:NS("Enter the code from your authenticator app for " + account + ".") secret:false
+          done:^(NSString* code) {
+              CCChatWindow* s = weakSelf;
+              if (!s || !s->_session || generation != s->_connectionId || !s->_session->waitingForSecondFactor()) return;
+              if (!code) {
+                  s->_userClosed = true;  // cancelled: do not connect again
+                  s->_session->cancelSecondFactor();
+                  return;
+              }
+              std::string digits;
+              for (char c : STD(code)) if (c != ' ' && c != '-') digits += c;
+              if (!s->_session->submitSecondFactor(digits)) {
+                  [s appendStatus:@"A two-factor code is 6 to 8 digits"];
+                  s->_userClosed = true;
+                  s->_session->cancelSecondFactor();
+              }
+          }];
+    };
+    e.history = [weakSelf](const std::vector<ircv3::HistoryEntry>& entries) {
+        CCChatWindow* w = weakSelf;
+        if (!w) return;
+        MacRoom* room = [w eventRoom];
+        room->engine->prependHistory(entries);
+        NSDictionary* attributes = @{NSFontAttributeName: [NSFont systemFontOfSize:13], NSForegroundColorAttributeName: NSColor.secondaryLabelColor};
+        NSISO8601DateFormatter* precise = [[NSISO8601DateFormatter alloc] init];
+        precise.formatOptions = NSISO8601DateFormatWithInternetDateTime | NSISO8601DateFormatWithFractionalSeconds;
+        NSISO8601DateFormatter* plain = [[NSISO8601DateFormatter alloc] init];
+        NSDateFormatter* local = [[NSDateFormatter alloc] init];
+        local.dateFormat = @"HH:mm ";
+        NSMutableAttributedString* block = [[NSMutableAttributedString alloc] init];
+        for (const auto& entry : entries) {
+            if (entry.text.rfind("# Appears as ", 0) == 0 || comic_data::is_backdrop(entry.text)) continue;
+            NSDate* when = [precise dateFromString:NS(entry.time)] ?: [plain dateFromString:NS(entry.time)];
+            std::string text = entry.text, line;
+            if (text.rfind("\001ACTION ", 0) == 0) {
+                text = text.substr(8);
+                if (!text.empty() && text.back() == '\001') text.pop_back();
+                line = "* " + entry.sender + " " + text;
+            } else {
+                line = entry.sender + ": " + room->engine->plainText(text);
+            }
+            NSString* row = [NSString stringWithFormat:@"%@%@\n", when ? [local stringFromDate:when] : @"", NS(line)];
+            [block appendAttributedString:[[NSAttributedString alloc] initWithString:row attributes:attributes]];
+        }
+        if (block.length) {
+            [block appendAttributedString:[[NSAttributedString alloc] initWithString:@"— earlier messages above —\n" attributes:attributes]];
+            if (room == w->_rooms[w->_active].get()) [w->_roomView.textStorage insertAttributedString:block atIndex:0];
+            else [room->transcript insertAttributedString:block atIndex:0];
+        }
+        if (room == w->_rooms[w->_active].get()) w->_pageDirty = true;
+    };
+    e.policy = [weakSelf](const std::string& room, ircv3::RoomEncryption encryption) {
+        CCChatWindow* w = weakSelf;
+        if (!w || !w->_session || room.empty() || !w->_session->onyx()) return;
+        if (encryption == ircv3::RoomEncryption::required) {
+            NSString* why = NS(w->_session->speechBlocked());
+            const int at = [w roomAt:room];
+            if (at >= 0) [w append:why toRoom:w->_rooms[size_t(at)].get()];
+            [w appendStatus:why];
+        }
+        if (w->_call && ![w callAllowed]) [w endCall:@"Left the call: the room's policy changed"];
+    };
+    e.line = [weakSelf](const ircv3::Message& m) {
+        CCChatWindow* w = weakSelf;
+        if (!w || !w->_call || !w->_session) return;
+        const std::string owner = m.prefix.substr(0, m.prefix.find('!'));
+        const bool accountChanged =
+            ((m.command == "900" || m.command == "901") && m.prefix == w->_session->serverName()) ||
+            (m.command == "ACCOUNT" && strcasecmp(owner.c_str(), w->_session->nick().c_str()) == 0);
+        if (accountChanged || ![w callAllowed]) { [w endCall:@"Left the call"]; return; }
+        w->_call->receive(m);
+    };
     e.announce = [weakSelf]() -> std::string { CCChatWindow* w = weakSelf; return w ? [w eventRoom]->engine->announcement() : std::string(); };
     e.character = [weakSelf]() -> std::string { CCChatWindow* w = weakSelf; return w ? [w eventRoom]->engine->characterName() : std::string(); };
     e.profile = []() -> std::string { return STD([Defaults() stringForKey:@"profile"]); };
@@ -1769,7 +2081,22 @@ static NSString* const kToolItems[][3] = {
     [self connectTo:target nick:nick password:std::string()];
 }
 - (void)connectTo:(const SavedServer&)target nick:(const std::string&)nick password:(std::string)password {
+    [self connectTo:target nick:nick password:std::move(password) again:false];
+}
+// again: making a dropped connection again, to the rooms it was in.
+- (void)connectTo:(const SavedServer&)target nick:(const std::string&)nick password:(std::string)password again:(bool)again {
+    // Ending the old connection on purpose: it is not made again.
+    _userClosed = true;
     if (_session) { _session->quit(); [self lost:@"Disconnected"]; }
+    _userClosed = false;
+    [self cancelReconnect];
+    if (!again) {
+        _reconnectAttempt = 0;
+        _reconnectRooms.clear();
+    }
+    _reconnectNick = nick;
+    _peerAddress.clear();
+    ++_connectionId;
     _server = target;
     IrcSession::Options options{target.host, nick, target.channel, target.tls, target.tls && target.insecure,
                                 target.tls ? TrustRoots() : std::vector<std::string>{}};
@@ -1778,6 +2105,8 @@ static NSString* const kToolItems[][3] = {
     options.multipleRooms = true;  // a sidebar row for each room you join
     options.account = target.account;
     options.password = std::move(password);
+    std::fill(password.begin(), password.end(), '\0');
+    if (again) options.rooms = _reconnectRooms;
     _scriptHost.connectTo(nullptr, {});
     _session = std::make_unique<IrcSession>(options, [self events]);
     _scriptHost.connectTo(_session.get(), target.host);
@@ -1809,6 +2138,13 @@ static NSString* const kToolItems[][3] = {
             nw_endpoint_t remote = path ? nw_path_copy_effective_remote_endpoint(path) : nil;
             const sockaddr* address = remote && nw_endpoint_get_type(remote) == nw_endpoint_type_address ? nw_endpoint_get_address(remote) : nullptr;
             if (address) [w appendStatus:address->sa_family == AF_INET6 ? @"Connected over IPv6" : @"Connected over IPv4"];
+            // Room calls compare the server's media address with this one.
+            char text[INET6_ADDRSTRLEN] = {};
+            if (address && address->sa_family == AF_INET6)
+                inet_ntop(AF_INET6, &reinterpret_cast<const sockaddr_in6*>(address)->sin6_addr, text, sizeof text);
+            else if (address && address->sa_family == AF_INET)
+                inet_ntop(AF_INET, &reinterpret_cast<const sockaddr_in*>(address)->sin_addr, text, sizeof text);
+            w->_peerAddress = text;
             [w readFrom:connection];
             if (w->_session) w->_session->connected();
         } else if (state == nw_connection_state_waiting || state == nw_connection_state_failed) {
@@ -1826,7 +2162,11 @@ static NSString* const kToolItems[][3] = {
     });
     nw_connection_start(connection);
 }
-- (void)quitServer { if (_session) _session->quit(); }
+- (void)quitServer {
+    _userClosed = true;
+    [self cancelReconnect];
+    if (_session) _session->quit();
+}
 
 // --- menu and toolbar actions
 - (void)showConnectSheet:(const SavedServer*)preset {
@@ -1835,6 +2175,9 @@ static NSString* const kToolItems[][3] = {
 }
 - (IBAction)connectAction:(id)sender { [self showConnectSheet:nullptr]; }
 - (IBAction)disconnectAction:(id)sender {
+    _userClosed = true;
+    _reconnectAttempt = 0;
+    if (_reconnectTimer) { [self cancelReconnect]; [self appendStatus:@"Not connecting again"]; }
     if (_session) { _session->quit(); [self lost:@"Disconnected"]; }
 }
 - (comic_flood::Guard*)floodGuard { return &_flood; }
@@ -2175,7 +2518,8 @@ static NSMenuItem* Chosen(id sender) {
     top([self menu:@"Room" items:@[
         [self item:@"Join Room…" action:@selector(joinAction:) key:@"j"],
         [self item:@"Leave Room" action:@selector(leaveAction:) key:nil], NSMenuItem.separatorItem,
-        [self item:@"Send Backdrop to Room" action:@selector(syncBackdropAction:) key:nil]]]);
+        [self item:@"Send Backdrop to Room" action:@selector(syncBackdropAction:) key:nil], NSMenuItem.separatorItem,
+        [self item:@"Room Call…" action:@selector(roomCallAction:) key:nil]]]);
     NSMenuItem* commandsItem = [self item:@"Script Commands" action:nil key:nil];
     commandsItem.submenu = [[NSMenu alloc] initWithTitle:@"Script Commands"];
     commandsItem.submenu.delegate = self;  // the scripts' menubar menu, as it opens
