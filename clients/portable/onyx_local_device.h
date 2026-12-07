@@ -45,31 +45,35 @@ class OnyxLocalDevice : public QObject {
         connect(inspect, &QPushButton::clicked, this, [this] { begin(onyx::VaultIntent::inspect); });
         connect(enroll, &QPushButton::clicked, this, [this] {
             const auto owner = generation;
-            if (!busy() &&
-                QMessageBox::question(
-                    window, tr("Enroll Onyx device"),
-                    tr("Store this device's private keys in your operating system credential store and "
-                       "publish its public record to %1 for %2?")
-                        .arg(QString::fromUtf8(scope.host), QString::fromUtf8(scope.account)),
-                    QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes &&
-                owner == generation)
-                begin(onyx::VaultIntent::enroll);
+            if (!busy())
+                confirm(tr("Enroll Onyx device"),
+                        tr("Store this device's private keys in your operating system credential store and "
+                           "publish its public record to %1 for %2?")
+                            .arg(QString::fromUtf8(scope.host), QString::fromUtf8(scope.account)),
+                        [this, owner] {
+                            if (owner == generation && !busy())
+                                begin(onyx::VaultIntent::enroll);
+                        });
         });
         connect(retire, &QPushButton::clicked, this, [this] {
             const auto owner = generation;
-            if (!busy() && !displayed.id.isEmpty() &&
-                QMessageBox::question(
-                    window, tr("Retire Onyx device"),
-                    tr("Remove %1 from %2's directory, then erase this device's private keys from your "
-                       "credential store?")
-                        .arg(QString::fromLatin1(displayed.id), QString::fromUtf8(scope.account)),
-                    QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes &&
-                owner == generation)
-                begin(onyx::VaultIntent::retire);
+            const auto id = displayed.id;
+            if (!busy() && !id.isEmpty())
+                confirm(tr("Retire Onyx device"),
+                        tr("Remove %1 from %2's directory, then erase this device's private keys from your "
+                           "credential store?")
+                            .arg(QString::fromLatin1(id), QString::fromUtf8(scope.account)),
+                        [this, owner, id] {
+                            if (owner == generation && !busy() && displayed.id == id)
+                                begin(onyx::VaultIntent::retire);
+                        });
         });
         reset();
     }
     std::function<void()> ambiguousReply;
+    // Asks before enrolling or retiring: yes runs only on Yes. Unset, a Qt
+    // message box asks (an interface without Qt windows sets it).
+    std::function<void(const QString &title, const QString &text, std::function<void()> yes)> ask;
     bool busy() const { return phase != Phase::idle; }
     void reset() {
         ++generation;
@@ -236,6 +240,15 @@ class OnyxLocalDevice : public QObject {
                 timeout.start();
                 detail->setText(tr("Waiting for the server to confirm this device change."));
             });
+    }
+    void confirm(const QString &title, const QString &text, std::function<void()> yes) {
+        if (ask) {
+            ask(title, text, std::move(yes));
+            return;
+        }
+        if (QMessageBox::question(window, title, text, QMessageBox::Yes | QMessageBox::No, QMessageBox::No) ==
+            QMessageBox::Yes)
+            yes();
     }
     void showDevice(const onyx::Peer &p, const QString &state) {
         displayed = p;

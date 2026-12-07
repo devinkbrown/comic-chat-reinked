@@ -5,6 +5,7 @@
 #include "../../comic_data.h"
 #include "../comic_engine.h"
 #include "../irc_session.h"
+#include "../protected_bridge.h"
 #include "../room_call.h"
 #include "../script_host.h"
 #include "../../portable_help.h"
@@ -253,6 +254,7 @@ public:
         }
         for (auto& c : conversations) g_object_unref(c.buffer);
         closeConnection();
+        secure.reset();  // before the session its callbacks use
         std::erase(g_windows, this);
     }
 
@@ -546,6 +548,425 @@ public:
             return G_SOURCE_CONTINUE;
         }, this);
         gtk_window_present(GTK_WINDOW(ui.window));
+    }
+
+    // --- protected rooms (Onyx end-to-end encryption): the Qt client's
+    // protected room and device review, off screen, behind windows of ours.
+    using PForm = ProtectedBridge::Form;
+    using PKind = ProtectedBridge::Kind;
+    std::unique_ptr<ProtectedBridge> secure;
+    struct FormControl {
+        std::string key;
+        PKind kind = PKind::note;
+        GtkWidget *widget = nullptr, *label = nullptr;
+        std::string seen;                  // the form's text when last looked at
+        std::vector<std::string> choices;
+    };
+    struct FormUi {
+        GtkWidget* window = nullptr;
+        std::vector<FormControl> controls;
+        std::set<std::string> rejected;    // entries to put back to the form's text
+        guint poll = 0;
+        bool updating = false;
+    };
+    FormUi forms[2];
+    FormUi& formUi(PForm form) { return forms[form == PForm::room ? 0 : 1]; }
+    GtkWidget *protectedWindow = nullptr, *protectedLive = nullptr, *protectedHistory = nullptr,
+              *protectedHistoryBox = nullptr;
+    std::string protectedPending;  // the composer text being sealed
+    static void wipe(std::string& text) {
+        volatile char* p = text.data();
+        for (size_t i = 0; i < text.size(); ++i) p[i] = 0;
+        text.clear();
+    }
+    bool protectedUsable() const { return session && session->groupVerified(); }
+    ProtectedBridge& bridge() {
+        if (secure) return *secure;
+        ProtectedBridge::Host host;
+        host.verified = [this](ProtectedBridge::Scope& scope) {
+            if (!protectedUsable()) return false;
+            scope = {server.host, std::uint16_t(server.port), session->serverName(), session->account(), session->nick()};
+            return true;
+        };
+        host.capable = [this] { return session && session->groupCapable(); };
+        host.required = [this] { return session && session->groupRequired(); };
+        host.channel = [this] { return session ? session->channel() : std::string(); };
+        host.requestCaps = [this] { return session && session->requestGroupFeatures(); };
+        host.command = [this](const std::string& line) { return session && session->sendOnyxCommand(line); };
+        host.sealed = [this](const std::string& line) { return session && session->sendSealed(line); };
+        host.holdPolicy = [this] { if (session) session->holdPolicy(); };
+        host.readPolicy = [this] { if (session) session->readPolicy(); };
+        host.refreshHistory = [this] { return session && session->requestHistory(); };
+        host.show = [this](const std::string& sender, const std::string& text, const std::string& time,
+                           const std::string&, bool historical) { showProtected(sender, text, time, historical); };
+        host.clearShown = [this](bool historicalOnly) { clearProtected(historicalOnly); };
+        host.confirm = [this](const std::string& title, const std::string& text, std::function<void()> yes) {
+            GtkAlertDialog* dialog = gtk_alert_dialog_new("%s", title.c_str());
+            gtk_alert_dialog_set_detail(dialog, text.c_str());
+            const char* buttons[] = {"_No", "_Yes", nullptr};
+            gtk_alert_dialog_set_buttons(dialog, buttons);
+            gtk_alert_dialog_set_cancel_button(dialog, 0);
+            gtk_alert_dialog_set_default_button(dialog, 0);
+            struct Ask { std::shared_ptr<bool> alive; std::function<void()> yes; };
+            GtkWindow* parent = GTK_WINDOW(forms[1].window ? forms[1].window : window);
+            gtk_alert_dialog_choose(dialog, parent, nullptr, +[](GObject* source, GAsyncResult* result, gpointer data) {
+                std::unique_ptr<Ask> ask(static_cast<Ask*>(data));
+                if (gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(source), result, nullptr) == 1 && *ask->alive) ask->yes();
+            }, new Ask{alive, std::move(yes)});
+            g_object_unref(dialog);
+        };
+        host.sent = [this] {
+            const std::string now = gtk_editable_get_text(GTK_EDITABLE(input));
+            if (!protectedPending.empty() && now == protectedPending) gtk_editable_set_text(GTK_EDITABLE(input), "");
+            wipe(protectedPending);
+            gtk_label_set_text(GTK_LABEL(statusLabel), "Sent, encrypted for the room's members");
+        };
+        // Encrypted backups of room keys, readable only by you.
+        gchar* folder = g_build_filename(g_get_user_data_dir(), "comic-chat", "room-key-backups", nullptr);
+        g_mkdir_with_parents(folder, 0700);
+        secure = std::make_unique<ProtectedBridge>(std::move(host), folder);
+        g_free(folder);
+        return *secure;
+    }
+    // Ends everything protected: on disconnecting and on closing.
+    void endProtected() {
+        for (PForm form : {PForm::room, PForm::devices})
+            if (GtkWidget* w = formUi(form).window) gtk_window_destroy(GTK_WINDOW(w));
+        if (secure) secure->reset();
+        wipe(protectedPending);
+        if (GtkWidget* w = std::exchange(protectedWindow, nullptr)) gtk_window_destroy(GTK_WINDOW(w));
+        protectedLive = protectedHistory = protectedHistoryBox = nullptr;
+    }
+    static std::string clockOf(const std::string& iso) {
+        std::string stamp;
+        if (GDateTime* when = iso.empty() ? nullptr : g_date_time_new_from_iso8601(iso.c_str(), nullptr)) {
+            GDateTime* local = g_date_time_to_local(when);
+            gchar* text = g_date_time_format(local, "%H:%M ");
+            stamp = text;
+            g_free(text);
+            g_date_time_unref(local);
+            g_date_time_unref(when);
+        }
+        return stamp;
+    }
+    void ensureProtectedWindow() {
+        if (protectedWindow) return;
+        protectedWindow = gtk_window_new();
+        const std::string room = session ? session->channel() : std::string();
+        gtk_window_set_title(GTK_WINDOW(protectedWindow), ("Protected conversation Â· " + room).c_str());
+        gtk_window_set_transient_for(GTK_WINDOW(protectedWindow), GTK_WINDOW(window));
+        gtk_window_set_destroy_with_parent(GTK_WINDOW(protectedWindow), TRUE);
+        gtk_window_set_default_size(GTK_WINDOW(protectedWindow), 460, 420);
+        GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+        for (auto margin : {&gtk_widget_set_margin_top, &gtk_widget_set_margin_bottom, &gtk_widget_set_margin_start, &gtk_widget_set_margin_end})
+            margin(box, 12);
+        GtkWidget* note = gtk_label_new("Messages here are end-to-end encrypted. Type in the main window: what you "
+                                        "say in this room is sealed for its verified members.");
+        gtk_label_set_wrap(GTK_LABEL(note), TRUE);
+        gtk_label_set_xalign(GTK_LABEL(note), 0);
+        gtk_widget_add_css_class(note, "dim-label");
+        gtk_box_append(GTK_BOX(box), note);
+        auto transcript = [](GtkWidget*& view) {
+            view = gtk_text_view_new();
+            gtk_text_view_set_editable(GTK_TEXT_VIEW(view), FALSE);
+            gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(view), FALSE);
+            gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(view), GTK_WRAP_WORD_CHAR);
+            GtkWidget* scroll = gtk_scrolled_window_new();
+            gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), view);
+            gtk_widget_set_vexpand(scroll, TRUE);
+            return scroll;
+        };
+        protectedHistoryBox = gtk_expander_new_with_mnemonic("Recovered room _history");
+        gtk_expander_set_child(GTK_EXPANDER(protectedHistoryBox), transcript(protectedHistory));
+        gtk_widget_set_visible(protectedHistoryBox, FALSE);
+        gtk_box_append(GTK_BOX(box), protectedHistoryBox);
+        gtk_box_append(GTK_BOX(box), transcript(protectedLive));
+        gtk_window_set_child(GTK_WINDOW(protectedWindow), box);
+        g_signal_connect(protectedWindow, "destroy", G_CALLBACK(+[](GtkWidget* closed, gpointer self) {
+            auto* w = static_cast<ChatWindow*>(self);
+            if (w->protectedWindow != closed) return;
+            w->protectedWindow = w->protectedLive = w->protectedHistory = w->protectedHistoryBox = nullptr;
+        }), this);
+        gtk_window_present(GTK_WINDOW(protectedWindow));
+    }
+    void showProtected(const std::string& sender, const std::string& text, const std::string& time, bool historical) {
+        ensureProtectedWindow();
+        std::string line = clockOf(time);
+        if (text.rfind("\001ACTION ", 0) == 0) {
+            std::string act = text.substr(8);
+            if (!act.empty() && act.back() == '\001') act.pop_back();
+            line += "* " + sender + " " + engine->plainText(act);
+        } else {
+            line += sender + ": " + engine->plainText(text);
+        }
+        line += "\n";
+        GtkWidget* view = historical ? protectedHistory : protectedLive;
+        if (historical) gtk_widget_set_visible(protectedHistoryBox, TRUE);
+        GtkTextBuffer* buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(view));
+        GtkTextIter end;
+        gtk_text_buffer_get_end_iter(buffer, &end);
+        gtk_text_buffer_insert(buffer, &end, line.c_str(), -1);
+        wipe(line);
+        gtk_text_buffer_get_end_iter(buffer, &end);
+        GtkTextMark* bottom = gtk_text_buffer_create_mark(buffer, nullptr, &end, FALSE);
+        gtk_text_view_scroll_mark_onscreen(GTK_TEXT_VIEW(view), bottom);
+        gtk_text_buffer_delete_mark(buffer, bottom);
+    }
+    void clearProtected(bool historicalOnly) {
+        if (!protectedWindow) return;
+        gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(protectedHistory)), "", 0);
+        gtk_widget_set_visible(protectedHistoryBox, FALSE);
+        if (!historicalOnly) gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(protectedLive)), "", 0);
+    }
+    // Room > Protected Roomâ€¦ and Room > Verify Onyx Devicesâ€¦: the forms,
+    // field by field, kept in step with the Qt form underneath.
+    void showProtectedForm(PForm form) {
+        if (!protectedUsable()) {
+            appendStatus("Protected rooms need an Onyx account signed in with its password, over TLS with a "
+                         "verified certificate");
+            return;
+        }
+        FormUi& ui = formUi(form);
+        if (!bridge().present(form)) { appendStatus("This connection cannot use protected rooms now"); return; }
+        if (ui.window) {
+            gtk_window_present(GTK_WINDOW(ui.window));
+            refreshForm(form);
+            return;
+        }
+        ui.window = gtk_window_new();
+        const bool room = form == PForm::room;
+        gtk_window_set_title(GTK_WINDOW(ui.window),
+                             room ? ("Protected Onyx room Â· " + session->channel()).c_str() : "Verify Onyx devices");
+        gtk_window_set_transient_for(GTK_WINDOW(ui.window), GTK_WINDOW(window));
+        gtk_window_set_destroy_with_parent(GTK_WINDOW(ui.window), TRUE);
+        gtk_window_set_default_size(GTK_WINDOW(ui.window), 520, room ? 640 : -1);
+        GtkWidget* grid = gtk_grid_new();
+        gtk_grid_set_row_spacing(GTK_GRID(grid), 6);
+        gtk_grid_set_column_spacing(GTK_GRID(grid), 10);
+        for (auto margin : {&gtk_widget_set_margin_top, &gtk_widget_set_margin_bottom, &gtk_widget_set_margin_start, &gtk_widget_set_margin_end})
+            margin(grid, 14);
+        int row = 0;
+        for (const auto& f : bridge().fields(form)) {
+            FormControl c;
+            c.key = f.key;
+            c.kind = f.kind;
+            switch (f.kind) {
+            case PKind::text:
+                c.widget = gtk_entry_new();
+                gtk_editable_set_text(GTK_EDITABLE(c.widget), f.text.c_str());
+                c.seen = f.text;
+                break;
+            case PKind::secret:
+                c.widget = gtk_password_entry_new();
+                gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(c.widget), TRUE);
+                break;
+            case PKind::choice: {
+                GtkStringList* names = gtk_string_list_new(nullptr);
+                for (const auto& choice : f.choices) gtk_string_list_append(names, choice.c_str());
+                c.widget = gtk_drop_down_new(G_LIST_MODEL(names), nullptr);
+                c.choices = f.choices;
+                if (f.current >= 0) gtk_drop_down_set_selected(GTK_DROP_DOWN(c.widget), guint(f.current));
+                break;
+            }
+            case PKind::button:
+                c.widget = gtk_button_new_with_label(f.text.c_str());
+                break;
+            case PKind::note:
+                c.widget = gtk_label_new(f.text.c_str());
+                gtk_label_set_wrap(GTK_LABEL(c.widget), TRUE);
+                gtk_label_set_xalign(GTK_LABEL(c.widget), 0);
+                gtk_label_set_selectable(GTK_LABEL(c.widget), TRUE);
+                c.seen = f.text;
+                break;
+            }
+            g_object_set_data_full(G_OBJECT(c.widget), "key", g_strdup(f.key.c_str()), g_free);
+            g_object_set_data(G_OBJECT(c.widget), "form", GINT_TO_POINTER(int(form)));
+            if (!f.label.empty()) {
+                c.label = gtk_label_new(f.label.c_str());
+                gtk_label_set_xalign(GTK_LABEL(c.label), 0);
+                gtk_label_set_wrap(GTK_LABEL(c.label), TRUE);
+                gtk_widget_set_size_request(c.label, 160, -1);
+                gtk_grid_attach(GTK_GRID(grid), c.label, 0, row, 1, 1);
+                gtk_accessible_update_property(GTK_ACCESSIBLE(c.widget), GTK_ACCESSIBLE_PROPERTY_LABEL, f.label.c_str(), -1);
+            }
+            gtk_widget_set_hexpand(c.widget, TRUE);
+            if (f.kind == PKind::note && f.label.empty()) gtk_grid_attach(GTK_GRID(grid), c.widget, 0, row++, 2, 1);
+            else gtk_grid_attach(GTK_GRID(grid), c.widget, 1, row++, 1, 1);
+            gtk_widget_set_sensitive(c.widget, f.enabled);
+            switch (f.kind) {
+            case PKind::text:
+            case PKind::secret:
+                g_signal_connect(c.widget, "changed", G_CALLBACK(+[](GtkEditable* entry, gpointer self) {
+                    static_cast<ChatWindow*>(self)->formEdited(GTK_WIDGET(entry));
+                }), this);
+                break;
+            case PKind::choice:
+                g_signal_connect(c.widget, "notify::selected", G_CALLBACK(+[](GObject* pick, GParamSpec*, gpointer self) {
+                    static_cast<ChatWindow*>(self)->formChosen(GTK_WIDGET(pick));
+                }), this);
+                break;
+            case PKind::button:
+                g_signal_connect(c.widget, "clicked", G_CALLBACK(+[](GtkButton* button, gpointer self) {
+                    static_cast<ChatWindow*>(self)->formPressed(GTK_WIDGET(button));
+                }), this);
+                break;
+            case PKind::note:
+                break;
+            }
+            ui.controls.push_back(std::move(c));
+        }
+        GtkWidget* scroll = gtk_scrolled_window_new();
+        gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+        gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll), TRUE);
+        gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), grid);
+        gtk_window_set_child(GTK_WINDOW(ui.window), scroll);
+        g_object_set_data(G_OBJECT(ui.window), "form", GINT_TO_POINTER(int(form)));
+        g_signal_connect(ui.window, "destroy", G_CALLBACK(+[](GtkWidget* closed, gpointer self) {
+            auto* w = static_cast<ChatWindow*>(self);
+            const auto form = PForm(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(closed), "form")));
+            FormUi& ui = w->formUi(form);
+            if (ui.window != closed) return;
+            if (ui.poll) g_source_remove(ui.poll);
+            ui = FormUi{};
+            if (w->secure) w->secure->dismissed(form);
+        }), this);
+        // Replies from the server and key work change the form: look often.
+        ui.poll = g_timeout_add(250, room ? +[](gpointer self) -> gboolean {
+            static_cast<ChatWindow*>(self)->refreshForm(PForm::room);
+            return G_SOURCE_CONTINUE;
+        } : +[](gpointer self) -> gboolean {
+            static_cast<ChatWindow*>(self)->refreshForm(PForm::devices);
+            return G_SOURCE_CONTINUE;
+        }, this);
+        gtk_window_present(GTK_WINDOW(ui.window));
+    }
+    static std::string formKey(GtkWidget* widget) {
+        const char* key = static_cast<const char*>(g_object_get_data(G_OBJECT(widget), "key"));
+        return key ? key : "";
+    }
+    static PForm formOf(GtkWidget* widget) { return PForm(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(widget), "form"))); }
+    void formEdited(GtkWidget* entry) {
+        const PForm form = formOf(entry);
+        FormUi& ui = formUi(form);
+        if (ui.updating || !secure) return;
+        std::string text = gtk_editable_get_text(GTK_EDITABLE(entry));
+        const std::string key = formKey(entry);
+        // Refused text is put back by the next look at the form, not from
+        // inside this change.
+        if (!secure->setText(form, key, text)) ui.rejected.insert(key);  // text is wiped either way
+        else refreshForm(form);
+    }
+    void formChosen(GtkWidget* pick) {
+        const PForm form = formOf(pick);
+        if (formUi(form).updating || !secure) return;
+        const guint at = gtk_drop_down_get_selected(GTK_DROP_DOWN(pick));
+        if (at != GTK_INVALID_LIST_POSITION) secure->choose(form, formKey(pick), int(at));
+        refreshForm(form);
+    }
+    void formPressed(GtkWidget* button) {
+        const PForm form = formOf(button);
+        if (!secure) return;
+        const std::string key = formKey(button);
+        if (form == PForm::room && key == ProtectedBridge::browseKey) {
+            chooseBackupFile();
+            return;
+        }
+        secure->press(form, key);
+        refreshForm(form);
+    }
+    void chooseBackupFile() {
+        GtkFileDialog* dialog = gtk_file_dialog_new();
+        gtk_file_dialog_set_title(dialog, "Choose an encrypted room backup");
+        GFile* folder = g_file_new_for_path(secure->backupDirectory().c_str());
+        gtk_file_dialog_set_initial_folder(dialog, folder);
+        g_object_unref(folder);
+        struct Pick { std::shared_ptr<bool> alive; ChatWindow* window; };
+        GtkWindow* parent = GTK_WINDOW(forms[0].window ? forms[0].window : window);
+        gtk_file_dialog_open(dialog, parent, nullptr, +[](GObject* source, GAsyncResult* result, gpointer data) {
+            std::unique_ptr<Pick> pick(static_cast<Pick*>(data));
+            GFile* file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), result, nullptr);
+            if (!file) return;
+            char* path = g_file_get_path(file);
+            g_object_unref(file);
+            ChatWindow* w = pick->window;
+            if (path && *pick->alive && w->secure && w->forms[0].window) {
+                std::string text = path;
+                w->secure->setText(PForm::room, ProtectedBridge::backupFileKey, text);
+                w->refreshForm(PForm::room);
+            }
+            g_free(path);
+        }, new Pick{alive, this});
+        g_object_unref(dialog);
+    }
+    void refreshForm(PForm form) {
+        FormUi& ui = formUi(form);
+        if (!ui.window || !secure) return;
+        const auto fields = secure->fields(form);
+        ui.updating = true;
+        for (auto& c : ui.controls) {
+            const auto f = std::find_if(fields.begin(), fields.end(), [&](const auto& field) { return field.key == c.key; });
+            const bool shown = f != fields.end();
+            gtk_widget_set_visible(c.widget, shown);
+            if (c.label) gtk_widget_set_visible(c.label, shown);
+            if (!shown) continue;
+            if (gtk_widget_get_sensitive(c.widget) != f->enabled) gtk_widget_set_sensitive(c.widget, f->enabled);
+            const bool rejected = ui.rejected.erase(c.key) > 0;
+            switch (c.kind) {
+            case PKind::text:
+                // The form changed it (or refused what was typed): show the form's text.
+                if ((rejected || f->text != c.seen) && f->text != gtk_editable_get_text(GTK_EDITABLE(c.widget)))
+                    gtk_editable_set_text(GTK_EDITABLE(c.widget), f->text.c_str());
+                c.seen = f->text;
+                break;
+            case PKind::secret: {
+                // Never read back; the form emptying it (used, or forgotten) empties ours.
+                const std::string filled = f->empty ? "" : "1";
+                if ((rejected || (filled.empty() && !c.seen.empty())) &&
+                    *gtk_editable_get_text(GTK_EDITABLE(c.widget)))
+                    gtk_editable_set_text(GTK_EDITABLE(c.widget), "");
+                c.seen = filled;
+                break;
+            }
+            case PKind::choice:
+                if (f->choices != c.choices) {
+                    GtkStringList* names = gtk_string_list_new(nullptr);
+                    for (const auto& choice : f->choices) gtk_string_list_append(names, choice.c_str());
+                    gtk_drop_down_set_model(GTK_DROP_DOWN(c.widget), G_LIST_MODEL(names));
+                    g_object_unref(names);
+                    c.choices = f->choices;
+                }
+                if (gtk_drop_down_get_selected(GTK_DROP_DOWN(c.widget)) !=
+                    (f->current >= 0 ? guint(f->current) : GTK_INVALID_LIST_POSITION))
+                    gtk_drop_down_set_selected(GTK_DROP_DOWN(c.widget), f->current >= 0 ? guint(f->current) : GTK_INVALID_LIST_POSITION);
+                break;
+            case PKind::button:
+                if (f->text != gtk_button_get_label(GTK_BUTTON(c.widget)))
+                    gtk_button_set_label(GTK_BUTTON(c.widget), f->text.c_str());
+                break;
+            case PKind::note:
+                if (f->text != c.seen) {
+                    gtk_label_set_text(GTK_LABEL(c.widget), f->text.c_str());
+                    c.seen = f->text;
+                }
+                break;
+            }
+        }
+        ui.updating = false;
+    }
+    // What you type into a protected room goes through the bridge.
+    void sendProtected(const std::string& text, bool action) {
+        std::string payload = action ? "\001ACTION " + text + "\001" : text;
+        if (payload.size() > 3031) {
+            wipe(payload);
+            appendStatus("Protected text is limited to 3031 UTF-8 bytes");
+            return;
+        }
+        if (bridge().submit(payload)) {
+            protectedPending = text;
+            gtk_label_set_text(GTK_LABEL(statusLabel), "Checking current room membership before the encrypted sendâ€¦");
+        } else {
+            appendStatus("Review the protected room and its confirmed epoch before sending (Room > Protected Room)");
+        }
     }
 
     // --- room, member and alert tools (the original's Room, Member and
@@ -2392,6 +2813,7 @@ private:
         typingActive = false;
         refreshTyping();
         if (session && !current().name.empty()) session->focus(current().name);
+        if (secure) secure->select(session ? session->channel() : std::string());
         // A call belongs to the room it was made in, as in the Qt client.
         if (call && g_ascii_strcasecmp(call->room().c_str(), current().name.c_str()) != 0)
             endCall("Left the call in " + call->room());
@@ -2602,6 +3024,14 @@ private:
             appendStatus("Join a room first");
             return;
         }
+        if (session->groupRequired() && (text[0] != '/' || lowered(text.substr(0, 4)) == "/me ")) {
+            // Sealed for the room's members; edits and replies stay plain-room features.
+            cancelCompose(false);
+            const bool action = text[0] == '/' || how == SpeechMode::action;
+            sendProtected(action && text[0] == '/' ? text.substr(4) : text, action);
+            typingActive = false;
+            return;  // the text stays until it is sent
+        }
         if (!editingId.empty() && text[0] != '/') {
             if (!session->editMessage(editingId, text)) appendStatus("This server or room does not accept message edits");
             cancelCompose(false);
@@ -2786,6 +3216,7 @@ private:
         connectionEnded(rooms, live);
     }
     void closeConnection() {
+        endProtected();
         if (cancel) { g_cancellable_cancel(cancel); g_clear_object(&cancel); }
         if (connection) { g_io_stream_close(G_IO_STREAM(connection), nullptr, nullptr); g_clear_object(&connection); }
         g_clear_object(&client);
@@ -2924,6 +3355,7 @@ private:
             }
             if (g_ascii_strcasecmp(editingId.c_str(), id.c_str()) == 0 || replyTo == id) cancelCompose(true);
             room.engine->removeMessage(id);
+            if (secure) secure->discard(id);
             if (&room == &current()) pageDirty = true;
         };
         e.typing = [this](const std::string& nick, bool active) {
@@ -2952,6 +3384,8 @@ private:
         };
         e.history = [this](const std::vector<ircv3::HistoryEntry>& entries) {
             Room& room = eventRoom();
+            if (secure && session && g_ascii_strcasecmp(session->eventRoom().c_str(), session->channel().c_str()) == 0)
+                secure->history(entries);
             room.engine->prependHistory(entries);
             std::string block;
             for (const auto& entry : entries) {
@@ -2993,6 +3427,7 @@ private:
             if (call && !callAllowed()) endCall("Left the call: the room's policy changed");
         };
         e.line = [this](const ircv3::Message& m) {
+            if (session && (secure || protectedUsable())) bridge().receive(m, session->nick());
             if (!call || !session) return;
             const std::string owner = m.prefix.substr(0, m.prefix.find('!'));
             const bool accountChanged =
@@ -3095,6 +3530,12 @@ void ChatWindow::addActions() {
             if (w->session) { w->session->quit(); w->lost("Disconnected"); }
         }, nullptr, nullptr, nullptr, {}},
         {"room-call", +[](GSimpleAction*, GVariant*, gpointer self) { static_cast<ChatWindow*>(self)->showCallWindow(); }, nullptr, nullptr, nullptr, {}},
+        {"protected-room", +[](GSimpleAction*, GVariant*, gpointer self) {
+            static_cast<ChatWindow*>(self)->showProtectedForm(ProtectedBridge::Form::room);
+        }, nullptr, nullptr, nullptr, {}},
+        {"onyx-devices", +[](GSimpleAction*, GVariant*, gpointer self) {
+            static_cast<ChatWindow*>(self)->showProtectedForm(ProtectedBridge::Form::devices);
+        }, nullptr, nullptr, nullptr, {}},
         {"message", +[](GSimpleAction*, GVariant* request, gpointer self) {
             if (request) static_cast<ChatWindow*>(self)->messageAction(g_variant_get_string(request, nullptr));
         }, "s", nullptr, nullptr, {}},
@@ -3801,6 +4242,7 @@ void ChatWindow::connectTo(const SavedServer& target, const std::string& nick, s
     options.scripts = scripts.get();
     options.watch = watchedPeople();
     options.multipleRooms = true;  // a tab for each room you join
+    options.protectedRooms = true;  // Room > Protected Room
     options.account = target.mechanism == "EXTERNAL" ? std::string() : target.account;
     options.password = std::move(password);
     std::fill(password.begin(), password.end(), '\0');
@@ -4373,10 +4815,29 @@ void ChatWindow::selfTestShots() {
             w->setTextMode(true);
             return G_SOURCE_CONTINUE;
         }
-        case 17:
+        case 17: {
             savePng(w->window, dir + "gtk-messages.png");
             w->setTextMode(false);
+            // A sealed room message is never shown as its ciphertext, and the
+            // protected room needs a proven account (the fixture has none).
+            if (!w->session) { selfCheck(false, "still connected"); return G_SOURCE_CONTINUE; }
+            w->session->receive("@+onyx/e2ee=mls :Bolo!bolo@fixture PRIVMSG #root :ONYXROOM1 c2VjcmV0\r\n");
+            Room& room = w->current();
+            GtkTextBuffer* buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(room.text));
+            GtkTextIter start, end;
+            gtk_text_buffer_get_bounds(buffer, &start, &end);
+            char* text = gtk_text_buffer_get_text(buffer, &start, &end, FALSE);
+            const std::string all = text ? text : "";
+            g_free(text);
+            selfCheck(all.find("Bolo: [Encrypted room message]") != std::string::npos &&
+                          all.find("ONYXROOM1") == std::string::npos,
+                      "a sealed message is shown as a placeholder, never as text");
+            g_action_group_activate_action(G_ACTION_GROUP(w->window), "protected-room", nullptr);
+            selfCheck(!w->forms[0].window && !w->secure &&
+                          std::string(gtk_label_get_text(GTK_LABEL(w->statusLabel))).find("Protected rooms need") == 0,
+                      "Room > Protected Room asks for a proven Onyx account");
             return G_SOURCE_CONTINUE;
+        }
         case 15:
             savePng(w->window, dir + "gtk-no-members.png");
             g_action_group_activate_action(G_ACTION_GROUP(w->window), "member-list", nullptr);
@@ -4489,6 +4950,7 @@ GMenu* buildMenu() {
     section(room, {{"Room _List…", "win.room-list"}, {"Room _Properties…", "win.room-properties"}});
     section(room, {{"Load _Older Messages", "win.older"}, {"_Mark Read", "win.mark-read"}});
     section(room, {{"Room _Call…", "win.room-call"}});
+    section(room, {{"_Protected Room…", "win.protected-room"}, {"_Verify Onyx Devices…", "win.onyx-devices"}});
     section(room, {{"Send _Backdrop to Room", "win.sync-backdrop"}});
     submenu("_Room", room);
     GMenu* member = g_menu_new();

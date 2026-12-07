@@ -77,6 +77,8 @@ class DeviceReviewDialog : public QDialog {
     std::function<void(const QByteArray&,const QList<onyx::Peer>&,bool)> directoryReviewed;
     bool usingDirectory() const {return local->busy() || fenced || directory.state()==onyx::DirectoryReview::State::collecting;}
     bool trusts(const onyx::Peer& peer) const {return directory.trusted(peer);}
+    // How the local device's enroll and retire questions are asked (see OnyxLocalDevice::ask).
+    void setAsk(std::function<void(const QString&, const QString&, std::function<void()>)> ask) {local->ask=std::move(ask);}
     void reset() {
         timeout.stop();
         fenced = false;

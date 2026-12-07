@@ -54,6 +54,8 @@ std::set<std::string> IrcSession::wantedCapabilities() const {
     wanted.insert({"echo-message", "draft/message-editing"});
     // Read markers and removing messages belong to an account.
     if (authWanted()) wanted.insert({"draft/read-marker", "draft/message-redaction"});
+    // Protected rooms attribute messages to accounts.
+    if (!options_.account.empty()) wanted.insert({"account-notify", "account-tag"});
     return wanted;
 }
 
@@ -641,6 +643,11 @@ void IrcSession::handle(const ircv3::Message& m) {
             }
         }
         if (cmd == "PRIVMSG" && !room.empty()) {
+            // A sealed message is never shown as text; ProtectedBridge opens it.
+            if (ircv3::encrypted_room_message(m)) {
+                text = "[Encrypted room message]";
+                action = false;
+            }
             roomEvent(room, events_.message, who, text, action, own);
         } else if (cmd == "PRIVMSG" && events_.privateMessage && fold(target) == fold(nick_) &&
                    m.prefix.find('!') != std::string::npos) {
@@ -1010,10 +1017,79 @@ std::string IrcSession::speechBlocked() const {
         return "This Onyx room's policy can be read only over TLS with a verified certificate";
     switch (policy_.encryption()) {
     case ircv3::RoomEncryption::required:
-        return "This room requires end-to-end encryption; open it in the Qt client to take part";
+        if (!options_.protectedRooms)
+            return "This room requires end-to-end encryption; open it in the Qt client to take part";
+        return groupVerified()
+                   ? "This room requires end-to-end encryption: use Room > Protected Room to take part"
+                   : "This room requires end-to-end encryption: sign in to your Onyx account (with a password, "
+                     "over TLS with a verified certificate) to take part";
     case ircv3::RoomEncryption::unknown: return "Reading this room's encryption policy…";
     default: return "This room does not allow plain messages now";
     }
+}
+
+bool IrcSession::groupVerified() const {
+    return registered_ && !secondFactor_ && !closing_ && signedIn_ && secure_ && !options_.insecure &&
+           caps_.auth() == ircv3::Capabilities::Auth::authenticated && policy_.active() && !server_.empty() &&
+           server_.find_first_of("!@ ") == std::string::npos && !options_.account.empty() &&
+           options_.mechanism.empty();
+}
+
+bool IrcSession::groupCapable() const {
+    return groupVerified() && caps_.enabled("onyx/e2ee") && caps_.enabled("account-notify") &&
+           caps_.enabled("account-tag") && caps_.enabled("message-tags");
+}
+
+bool IrcSession::groupRequired() const {
+    return groupVerified() && !channel().empty() && policy_.encryption() == ircv3::RoomEncryption::required;
+}
+
+bool IrcSession::requestGroupFeatures() {
+    if (!groupVerified()) return false;
+    const auto commands = caps_.request_group_features();
+    Batch batch(*this);
+    for (const auto& command : commands) writeLine(command);
+    return !commands.empty();
+}
+
+void IrcSession::holdPolicy() { policy_.hold_local_change(); }
+
+void IrcSession::readPolicy() {
+    if (const auto command = policy_.finish_local_change()) {
+        Batch batch(*this);
+        writeLine(*command);
+    }
+}
+
+namespace {
+bool oneLine(const std::string& line) {
+    return !line.empty() && line.size() <= 8192 && line.find_first_of(std::string("\r\n\0", 3)) == std::string::npos;
+}
+} // namespace
+
+bool IrcSession::sendOnyxCommand(const std::string& line) {
+    if (!groupVerified() || !oneLine(line)) return false;
+    Batch batch(*this);
+    writeLine(line);
+    return true;
+}
+
+bool IrcSession::sendSealed(const std::string& line) {
+    if (!groupCapable() || !groupRequired() || !oneLine(line)) return false;
+    const auto parsed = ircv3::parse(line);
+    if (!parsed || parsed->parameters.empty() || !parsed->prefix.empty() || fold(parsed->parameters[0]) != fold(channel()))
+        return false;
+    const auto& p = parsed->parameters;
+    const bool control = parsed->command == "E2EEGROUP" && parsed->tags.empty() && p.size() >= 4 &&
+                         (p[1] == "commit" || p[1] == "welcome");
+    const auto e2ee = parsed->tags.find("+onyx/e2ee");
+    const bool sealed = parsed->command == "PRIVMSG" && p.size() == 2 && p[1].rfind("ONYXROOM1 ", 0) == 0 &&
+                        parsed->tags.size() == 1 && e2ee != parsed->tags.end() && e2ee->second &&
+                        *e2ee->second == "mls";
+    if (!control && !sealed) return false;
+    Batch batch(*this);
+    writeLine(line);
+    return true;
 }
 
 bool IrcSession::canCall() const {

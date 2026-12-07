@@ -4,6 +4,7 @@
 #include "../comic_data.h"
 #include "../native/comic_engine.h"
 #include "../native/irc_session.h"
+#include "../native/protected_bridge.h"
 #include "../native/script_host.h"
 
 #include <cstdio>
@@ -654,6 +655,92 @@ static void roomToolsFlow() {
     CHECK(sent.empty());
 }
 
+// Protected rooms: the session keeps sealed text off screen and group lines
+// to verified connections; the bridge mirrors the Qt forms.
+static void protectedFlow(const char* argv0) {
+    std::string sent;
+    std::vector<std::string> seen;
+    IrcSession::Events events;
+    events.send = [&](std::string_view bytes) { sent.append(bytes); };
+    events.message = [&](const std::string& nick, const std::string& text, bool, bool) { seen.push_back(nick + ": " + text); };
+    IrcSession session({"irc.example", "Tester", "#room", false, false, {}}, events);
+    session.connected();
+    session.receive(":srv 001 Tester :Welcome\r\n:Tester!u@h JOIN #room\r\n");
+    session.receive("@+onyx/e2ee=mls :Ann!a@h PRIVMSG #room :ONYXROOM1 c2VjcmV0\r\n");
+    CHECK(seen.size() == 1 && seen[0] == "Ann: [Encrypted room message]");
+    CHECK(!session.groupVerified() && !session.groupRequired() && !session.requestGroupFeatures());
+    CHECK(!session.sendOnyxCommand("E2EEKEY LIST ann") && !session.sendSealed("@+onyx/e2ee=mls PRIVMSG #room :ONYXROOM1 x"));
+
+    ComicEngine engine(argv0);  // Qt, for the off-screen forms
+    using Bridge = ProtectedBridge;
+    std::vector<std::string> commands, asked;
+    bool verified = true;
+    Bridge::Host host;
+    host.verified = [&](Bridge::Scope& scope) {
+        scope = {"irc.example", 6697, "srv.example", "tester", "Tester"};
+        return verified;
+    };
+    host.capable = [] { return false; };
+    host.required = [] { return false; };
+    host.channel = [] { return std::string("#room"); };
+    host.command = [&](const std::string& line) { commands.push_back(line); return true; };
+    host.confirm = [&](const std::string& title, const std::string&, std::function<void()>) { asked.push_back(title); };
+    const std::string backups = (std::filesystem::temp_directory_path() / "comic-chat-native-test-backups").string();
+    Bridge bridge(host, backups);
+    auto field = [&](Bridge::Form form, const std::string& key) {
+        for (const auto& f : bridge.fields(form))
+            if (f.key == key) return f;
+        return Bridge::Field{};
+    };
+    CHECK(bridge.present(Bridge::Form::room));
+    const auto room = bridge.fields(Bridge::Form::room);
+    CHECK(room.size() > 15);
+    CHECK(field(Bridge::Form::room, "groupNetwork").kind == Bridge::Kind::text);
+    CHECK(field(Bridge::Form::room, "groupNetwork").label == "Group network ID");
+    CHECK(field(Bridge::Form::room, "groupBackupPass").kind == Bridge::Kind::secret);
+    CHECK(field(Bridge::Form::room, "groupAuthority").kind == Bridge::Kind::choice);
+    CHECK(field(Bridge::Form::room, "groupActivate").kind == Bridge::Kind::button);
+    CHECK(field(Bridge::Form::room, "groupStatus").kind == Bridge::Kind::note);
+    CHECK(field(Bridge::Form::room, Bridge::browseKey).kind == Bridge::Kind::button);
+    std::string epoch = "abc";
+    CHECK(!bridge.setText(Bridge::Form::room, "groupEpoch", epoch) && epoch.empty());
+    epoch = "12";
+    CHECK(bridge.setText(Bridge::Form::room, "groupEpoch", epoch));
+    CHECK(field(Bridge::Form::room, "groupEpoch").text == "12");
+    std::string secret = "correct horse battery";
+    CHECK(bridge.setText(Bridge::Form::room, "groupBackupPass", secret) && secret.empty());
+    CHECK(field(Bridge::Form::room, "groupBackupPass").text.empty());  // never read back
+    std::string network = "net-1";
+    CHECK(bridge.setText(Bridge::Form::room, "groupNetwork", network));
+    CHECK(field(Bridge::Form::room, "groupStatus").text.find("Network ID changed") != std::string::npos);
+    std::string draft = "hello";
+    CHECK(!bridge.submit(draft) && draft.empty());  // no reviewed room yet
+
+    // Device review: the directory request goes out, and enrolling asks first.
+    CHECK(bridge.present(Bridge::Form::devices));
+    CHECK(field(Bridge::Form::devices, "enrollLocalDevice").kind == Bridge::Kind::button);
+    CHECK(field(Bridge::Form::devices, "inspectLocalDevice").label == "My device");
+    std::string account = "Ann";
+    CHECK(bridge.setText(Bridge::Form::devices, "deviceAccount", account));
+    bridge.press(Bridge::Form::devices, "lookupDevices");
+    CHECK(commands.size() == 1 && commands[0] == "E2EEKEY LIST ann");
+    bridge.press(Bridge::Form::devices, "enrollLocalDevice");
+    CHECK(asked.size() == 1 && asked[0] == "Enroll Onyx device");
+
+    // Signing in again forgets the room.
+    ircv3::Message relogin;
+    relogin.prefix = "srv.example";
+    relogin.command = "900";
+    bridge.receive(relogin, "Tester");
+    CHECK(bridge.present(Bridge::Form::room));
+    CHECK(field(Bridge::Form::room, "groupNetwork").text.empty());
+    verified = false;
+    bridge.reset();
+    CHECK(!bridge.present(Bridge::Form::room) && !bridge.matches("#room"));
+    std::error_code ignored;
+    std::filesystem::remove_all(backups, ignored);
+}
+
 int main(int argc, char** argv) {
     sessionFlow();
     multipleRoomsFlow();
@@ -668,6 +755,7 @@ int main(int argc, char** argv) {
     floodFlow();
     scriptFlow();
     engineFlow(argc > 0 ? argv[0] : nullptr);
+    protectedFlow(argc > 0 ? argv[0] : nullptr);
     if (failures) return 1;
     std::puts("native core: IRC session, comic page, icons, character and pose annotation passed");
     return 0;

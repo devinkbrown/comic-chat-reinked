@@ -222,6 +222,10 @@ if(COMIC_CHAT_BUILD_QT_APP)
             target_link_libraries(comic_native_call PRIVATE comic_chat_media Qt6::Network)
             target_compile_definitions(comic_native_call PRIVATE COMIC_CHAT_NATIVE_CALLS)
         endif()
+        # Protected Onyx rooms: the Qt client's protected room and device
+        # review, off screen, behind the apps' own windows.
+        add_library(comic_native_protected STATIC native/protected_bridge.cpp protected_room.cpp)
+        target_link_libraries(comic_native_protected PUBLIC comic_chat_armor comic_chat_ircv3 Qt6::Widgets)
 
         # GTK 4 interface for Linux and FreeBSD desktops.
         find_package(PkgConfig QUIET)
@@ -230,7 +234,8 @@ if(COMIC_CHAT_BUILD_QT_APP)
         endif()
         if(TARGET PkgConfig::GTK4)
             add_executable(comic-chat-gtk native/gtk/main.cpp)
-            target_link_libraries(comic-chat-gtk PRIVATE comic_native_engine comic_native_session comic_native_call PkgConfig::GTK4)
+            target_link_libraries(comic-chat-gtk PRIVATE comic_native_engine comic_native_session comic_native_call
+                                  comic_native_protected PkgConfig::GTK4)
             add_dependencies(comic-chat-gtk build_classic_art)
             include(GNUInstallDirs)
             install(TARGETS comic-chat-gtk RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
@@ -321,7 +326,8 @@ if(BUILD_TESTING)
         add_test(NAME classic_art COMMAND classic_art_test)
         set_tests_properties(classic_art PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
         add_executable(native_core_test tests/native_core_test.cpp)
-        target_link_libraries(native_core_test PRIVATE comic_native_engine comic_native_session comic_native_call)
+        target_link_libraries(native_core_test PRIVATE comic_native_engine comic_native_session comic_native_call
+                              comic_native_protected)
         add_test(NAME native_core COMMAND native_core_test)
         set_tests_properties(native_core PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
         # The native session over real TLS against Qt's TLS server.

@@ -28,6 +28,14 @@ def serve(client: socket.socket) -> None:
     def send(line: str) -> None:
         client.sendall((line + "\r\n").encode())
 
+    negotiating = False
+    user_seen = False
+
+    def welcome() -> None:
+        send(f":fixture 001 {nick} :Welcome to the fixture network")
+        send(f":fixture 005 {nick} NETWORK=Fixture CHANTYPES=# PREFIX=(ov)@+ :are supported")
+        send(f":fixture 376 {nick} :End of MOTD")
+
     def converse() -> None:
         time.sleep(1.0)
         for who, text in CONVERSATION:
@@ -48,16 +56,22 @@ def serve(client: socket.socket) -> None:
             verb, _, rest = line.partition(" ")
             verb = verb.upper()
             if verb == "CAP" and rest.startswith("LS"):
+                negotiating = True
                 send(":fixture CAP * LS :multi-prefix message-tags")
             elif verb == "CAP" and rest.startswith("REQ"):
                 # Everything asked for, as the client asks only for what was offered.
                 send(":fixture CAP * ACK :" + rest[4:].lstrip(":"))
+            elif verb == "CAP" and rest.startswith("END"):
+                negotiating = False
+                if user_seen:
+                    welcome()
             elif verb == "NICK":
                 nick = rest.split()[0].lstrip(":")
             elif verb == "USER":
-                send(f":fixture 001 {nick} :Welcome to the fixture network")
-                send(f":fixture 005 {nick} NETWORK=Fixture CHANTYPES=# PREFIX=(ov)@+ :are supported")
-                send(f":fixture 376 {nick} :End of MOTD")
+                # As real servers do, registration waits for CAP END.
+                user_seen = True
+                if not negotiating:
+                    welcome()
             elif verb == "PING":
                 send(f":fixture PONG fixture {rest}")
             elif verb == "JOIN":

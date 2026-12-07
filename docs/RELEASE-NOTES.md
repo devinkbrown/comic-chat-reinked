@@ -64,8 +64,26 @@ properties.
     many sheets as it takes; **View › Comic Font**, **Member List** and
     **Status Bar**; **Favorites › Clear Favorites**.
 - On Onyx servers the apps read each room's encryption policy before you can
-  speak in it. A room that requires end-to-end encryption says so and stays
-  read-only here; protected rooms need the Qt client.
+  speak in it. In the Mac app a room that requires end-to-end encryption says
+  so and stays read-only; protected rooms need the Qt or GTK client.
+- The GTK app now matches the Qt client on everything it was missing:
+  - **Protected (end-to-end encrypted) Onyx rooms**: **Room › Protected
+    Room…** and **Room › Verify Onyx Devices…** run the Qt client's protected
+    room and device review (enroll or retire this device, review members and
+    their devices, create a required room, rotate the room key, accept an
+    operator's checkpoint, recover past-epoch history from an encrypted
+    backup). What you type in such a room is sealed for its verified members,
+    and decrypted messages appear in a Protected conversation window. Sealed
+    text is never shown as text: the room shows "[Encrypted room message]".
+  - **Message actions**: right-click a message to **Reply** (quoted above the
+    composer), **React** with an emoji, **Edit** your own (Esc cancels),
+    **Remove for Everyone…** (room operators, signed in) or copy its text.
+    Edits, reactions and removals from others update the line.
+  - **Connect › Advanced security**: sign in with a **client certificate**
+    (SASL EXTERNAL, a PEM file with the certificate and key), and **trust a
+    server's certificate by its SHA-256 fingerprint** for a server with its
+    own certificate. A mismatched fingerprint closes the connection; the TLS
+    label's tooltip shows both fingerprints.
 - The macOS download is a DMG holding both `Comic Chat.app` and
   `Comic Chat Qt.app`.
 
@@ -368,6 +386,9 @@ the two modernized companion files moved into `clients/windows/core`.
   secrets (`WINDOWS_SIGNING_PFX`, `WINDOWS_SIGNING_PASSWORD`;
   `MACOS_SIGNING_P12`, `MACOS_SIGNING_PASSWORD`, `MACOS_SIGNING_IDENTITY`,
   and for notarization `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD`).
-- The Mac and GTK apps do not have protected (end-to-end encrypted) rooms;
-  the Qt client does.
+- The Mac app does not have protected (end-to-end encrypted) rooms, message
+  actions or the client certificate and pinning options; the Qt and GTK
+  clients do. In the GTK app protected rooms need password sign-in (not a
+  client certificate), and session tokens (SESSION-TOKEN) and resuming a
+  session are Qt only.
 - See each client's README for its remaining differences from the original.

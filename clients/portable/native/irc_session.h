@@ -100,6 +100,9 @@ public:
         // Ask for each room's recent messages when it is first shown, on
         // servers with draft/chathistory.
         bool history = true;
+        // The interface has protected rooms (ProtectedBridge), for what
+        // speechBlocked() suggests in a room that requires encryption.
+        bool protectedRooms = false;
     };
     // Room events (joined, left, names, userJoined, userLeft, message,
     // topic, backdrop) concern the room eventRoom() names while they run.
@@ -281,6 +284,26 @@ public:
     // in focus (verified TLS, a server name, a policy allowing it).
     bool canCall() const;
     bool onyx() const { return policy_.active(); }
+    // Protected (end-to-end encrypted) Onyx rooms, which ProtectedBridge runs.
+    // groupVerified: signed in to account() with a password over verified
+    // TLS, on an Onyx server whose name is known. groupCapable: and the
+    // server enabled the group capabilities. groupRequired: and the room in
+    // focus requires encryption.
+    bool groupVerified() const;
+    bool groupCapable() const;
+    bool groupRequired() const;
+    const std::string& account() const { return options_.account; }
+    // Asks for the group capabilities (onyx/e2ee and what it needs).
+    bool requestGroupFeatures();
+    // Holds the room policy while a new protected room is set up, then reads it.
+    void holdPolicy();
+    void readPolicy();
+    // An Onyx control or device directory line (E2EEKEY, E2EEGROUP...),
+    // written at once; false unless groupVerified().
+    bool sendOnyxCommand(const std::string& line);
+    // A group commit or welcome, or a sealed message, for the room in focus,
+    // written at once; false unless it is one and groupRequired().
+    bool sendSealed(const std::string& line);
     // The registration server's name (the prefix of its 001).
     const std::string& serverName() const { return server_; }
     // Sends lines held back by flood pacing; call it often (every 40 ms or so).
