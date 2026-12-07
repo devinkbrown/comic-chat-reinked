@@ -70,9 +70,12 @@ public:
     void join(const std::string& nick);
     void leave(const std::string& nick);
     void rename(const std::string& from, const std::string& to);
-    // A line as it arrived, pose annotation included.
-    void addMessage(const std::string& nick, const std::string& wire);
-    void addAction(const std::string& nick, const std::string& text);
+    // A line as it arrived, pose annotation included; id is its msgid, if any.
+    void addMessage(const std::string& nick, const std::string& wire, const std::string& id = {});
+    void addAction(const std::string& nick, const std::string& text, const std::string& id = {});
+    // Its author's new words for a message, and an operator's removal of one.
+    bool editMessage(const std::string& id, const std::string& nick, const std::string& wire);
+    void removeMessage(const std::string& id);
 
     std::vector<std::string> members() const;
     std::vector<std::string> avatars() const;

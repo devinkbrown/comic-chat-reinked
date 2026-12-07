@@ -38,7 +38,23 @@ struct SavedServer {
     bool insecure = false;
     // The account to sign in to; the password is asked for each time.
     std::string account;
+    // "" signs in with the account's password; "EXTERNAL" with the client
+    // certificate (SASL EXTERNAL), which needs no account or password.
+    std::string mechanism;
+    // A PEM file holding a client certificate and its private key, sent when
+    // the server asks for one (CertFP, SASL EXTERNAL). Only the path is saved.
+    std::string certificate;
+    // A server certificate to trust by its SHA-256 fingerprint, for a server
+    // with its own certificate: 64 hex digits, colons allowed. It replaces
+    // the certificate authority check and is verified.
+    std::string pin;
 };
+
+// The 32 bytes of a SHA-256 fingerprint typed as hex (colons, spaces and
+// dashes allowed), or empty when it is not one.
+std::string parseFingerprint(const std::string& text);
+// "AB:CD:…", for showing a fingerprint.
+std::string hexFingerprint(const std::string& digest);
 
 // Today's servers; the ones Comic Chat shipped with are gone.
 std::vector<SavedServer> defaultServers();
@@ -71,6 +87,13 @@ public:
         // Onyx account with two-factor sign-in asks for its code through
         // Events::secondFactor after registration.
         std::string account, password;
+        // "" (password: SCRAM, then PLAIN) or "EXTERNAL" (the client certificate).
+        std::string mechanism;
+        // PEM client certificate and key, wiped once handed to TLS.
+        std::string identityPem;
+        // A trusted server certificate's SHA-256 (32 bytes): checked instead
+        // of the certificate authorities, and then the connection is verified.
+        std::string pinned;
         // More rooms to join once registered, after channel: the rooms open
         // when a dropped connection is made again.
         std::vector<std::string> rooms;
@@ -132,6 +155,13 @@ public:
         // The Onyx encryption policy of the room in focus changed. Speaking is
         // possible only when canSpeak() says so.
         std::function<void(const std::string& room, ircv3::RoomEncryption encryption)> policy;
+        // Message actions (IRCv3 message-tags) in the room (eventRoom()): an
+        // author edited a message (+draft/edit), someone reacted to one
+        // (+draft/react or +draft/unreact), or an operator removed one
+        // (REDACT). id is the message's msgid.
+        std::function<void(const std::string& nick, const std::string& id, const std::string& text)> edited;
+        std::function<void(const std::string& nick, const std::string& id, const std::string& emoji, bool add)> reaction;
+        std::function<void(const std::string& id)> removed;
         // A member of the room (eventRoom()) started (active) or stopped
         // typing: +typing on TAGMSG, and a message from them ends it.
         std::function<void(const std::string& nick, bool active)> typing;
@@ -213,6 +243,27 @@ public:
     // keeps none, a request is on its way, or there is no more.
     bool requestHistory();
     bool historyAvailable() const;
+    // While Events::message runs: the message's msgid and the msgid it
+    // replies to (+draft/reply), each empty when there is none. Your own
+    // messages have one only on servers with echo-message.
+    std::string messageId() const;
+    std::string replyTo() const;
+    // Message actions in the room in focus. Each is false, and sends nothing,
+    // when the server or room does not allow it.
+    bool canTag() const;     // replies and reactions: message-tags, plain room
+    bool canEdit() const;    // draft/message-editing
+    bool canRemove() const;  // draft/message-redaction, signed in (operators only, the server checks)
+    bool reply(const std::string& id, const std::string& text, const std::string& annotation = {},
+               const std::string& announcement = {});
+    bool editMessage(const std::string& id, const std::string& text);
+    bool react(const std::string& id, const std::string& emoji, bool add);
+    bool removeMessage(const std::string& id);
+    static bool safeId(const std::string& id);
+    // The server's and your client certificate's SHA-256 ("AB:CD:…"), once
+    // TLS is up; empty without TLS or a client certificate.
+    const std::string& serverFingerprint() const { return serverFp_; }
+    const std::string& clientFingerprint() const { return clientFp_; }
+    bool pinnedCertificate() const { return !options_.pinned.empty(); }
     // Tells the room in focus you are typing (or stopped): a +typing TAGMSG,
     // on servers with message-tags. The caller keeps it to one every few
     // seconds. False when nothing was sent.
@@ -274,6 +325,12 @@ private:
     std::set<std::string> announcePending_;  // folded rooms whose announcement waits for their policy
     std::string historyRoom_;              // the room policy_ and history_ follow
     std::map<std::string, std::string> latestTime_;  // folded room -> newest server-time seen
+    const ircv3::Message* handling_ = nullptr;  // the message being handled
+    std::string serverFp_, clientFp_;
+    bool authWanted() const { return !options_.account.empty() || options_.mechanism == "EXTERNAL"; }
+    std::string tag(const char* name) const;
+    void speak(const std::string& tags, const std::string& text, const std::string& annotation,
+               const std::string& announcement);
     std::set<std::string> wantedCapabilities() const;
     void selectRoom(const std::string& room);
     void autoHistory();

@@ -158,12 +158,16 @@ void ComicEngine::beginChannel(const std::string& localNick) {
 void ComicEngine::join(const std::string& nick) { d->canvas->joinUser(q(nick)); }
 void ComicEngine::leave(const std::string& nick) { d->canvas->forgetUser(q(nick)); }
 void ComicEngine::rename(const std::string& from, const std::string& to) { d->canvas->renameUser(q(from), q(to)); }
-void ComicEngine::addMessage(const std::string& nick, const std::string& wire) {
-    d->canvas->addWireMessage(q(nick), wire);
+void ComicEngine::addMessage(const std::string& nick, const std::string& wire, const std::string& id) {
+    d->canvas->addWireMessage(q(nick), wire, {}, q(id));
 }
-void ComicEngine::addAction(const std::string& nick, const std::string& text) {
-    d->canvas->addWireMessage(q(nick), "\001ACTION " + text + "\001");
+void ComicEngine::addAction(const std::string& nick, const std::string& text, const std::string& id) {
+    d->canvas->addWireMessage(q(nick), "\001ACTION " + text + "\001", {}, q(id));
 }
+bool ComicEngine::editMessage(const std::string& id, const std::string& nick, const std::string& wire) {
+    return d->canvas->editMessage(q(id), q(nick), wire);
+}
+void ComicEngine::removeMessage(const std::string& id) { d->canvas->redactMessage(q(id)); }
 
 std::vector<std::string> ComicEngine::members() const {
     std::vector<std::string> out;

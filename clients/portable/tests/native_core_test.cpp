@@ -206,6 +206,69 @@ static void typingFlow() {
     CHECK(!session.canMarkRead() && !session.markRead());
 }
 
+// Replies, reactions, edits and your own messages echoed with their msgid.
+static void messageActionsFlow() {
+    std::string sent;
+    std::vector<std::string> seen;
+    IrcSession* self = nullptr;
+    IrcSession::Events events;
+    events.send = [&](std::string_view bytes) { sent.append(bytes); };
+    events.message = [&](const std::string& nick, const std::string& text, bool, bool mine) {
+        seen.push_back("msg " + nick + " " + text + (mine ? " mine" : "") + " id=" + self->messageId() + " re=" + self->replyTo());
+    };
+    events.edited = [&](const std::string& nick, const std::string& id, const std::string& text) {
+        seen.push_back("edit " + nick + " " + id + " " + text);
+    };
+    events.reaction = [&](const std::string& nick, const std::string& id, const std::string& emoji, bool add) {
+        seen.push_back("react " + nick + " " + id + " " + emoji + (add ? " add" : " remove"));
+    };
+    IrcSession session({"irc.example", "Tester", "#room", false, false, {}}, events);
+    self = &session;
+    session.connected();
+    session.receive(":srv CAP * LS :message-tags echo-message draft/message-editing\r\n");
+    CHECK(sent.find("echo-message") != std::string::npos);
+    session.receive(":srv CAP * ACK :draft/message-editing echo-message message-tags\r\n:srv 001 Tester :Welcome\r\n"
+                    ":Tester!u@h JOIN #room\r\n");
+    sent.clear();
+    session.say("hi", SpeechMode::say);
+    session.tick();
+    CHECK(sent.find("PRIVMSG #room :hi\r\n") != std::string::npos);
+    CHECK(seen.empty());  // the echo shows it, with its msgid
+    session.receive("@msgid=m1 :Tester!u@h PRIVMSG #room :hi\r\n");
+    session.receive("@msgid=m2;+draft/reply=m1 :Ann!a@h PRIVMSG #room :yo\r\n");
+    CHECK(seen.size() == 2 && seen[0] == "msg Tester hi mine id=m1 re=" && seen[1] == "msg Ann yo id=m2 re=m1");
+    sent.clear();
+    CHECK(session.reply("m2", "sure"));
+    CHECK(session.react("m2", "\xF0\x9F\x91\x8D", true));
+    CHECK(!session.react("m2", "a b", true) && !session.reply("bad;id", "x") && !session.react("", "x", true));
+    CHECK(session.editMessage("m1", "hello"));
+    CHECK(!session.canRemove() && !session.removeMessage("m1"));  // not signed in
+    session.tick();
+    CHECK(sent.find("@+draft/reply=m2 PRIVMSG #room :sure\r\n") != std::string::npos);
+    CHECK(sent.find("@+draft/react=\xF0\x9F\x91\x8D;+draft/reply=m2 TAGMSG #room\r\n") != std::string::npos);
+    CHECK(sent.find("EDIT #room m1 :hello\r\n") != std::string::npos);
+    seen.clear();
+    session.receive("@+draft/edit=m1;msgid=m1 :Tester!u@h PRIVMSG #room :hello\r\n");
+    session.receive("@+draft/react=x;+draft/reply=m1 :Ann!a@h TAGMSG #room\r\n");
+    session.receive("@+draft/unreact=x;+draft/reply=bad\\sid :Ann!a@h TAGMSG #room\r\n");  // not a usable id
+    CHECK(seen.size() == 2 && seen[0] == "edit Tester m1 hello" && seen[1] == "react Ann m1 x add");
+
+    // Fingerprints, and SASL EXTERNAL needs TLS and a certificate.
+    const std::string digest = parseFingerprint("00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:"
+                                                 "00112233445566778899aabbccddeeff");
+    CHECK(digest.size() == 32 && hexFingerprint(digest).rfind("00:11:22", 0) == 0);
+    CHECK(parseFingerprint("1234").empty() && parseFingerprint(std::string(64, 'g')).empty());
+    std::string reason;
+    IrcSession::Events closing;
+    closing.send = [](std::string_view) {};
+    closing.closed = [&](const std::string& why) { reason = why; };
+    IrcSession::Options external{"irc.example", "Tester", "#room", false, false, {}};
+    external.mechanism = "EXTERNAL";
+    IrcSession certificateOnly(external, closing);
+    certificateOnly.connected();
+    CHECK(reason.find("client certificate") != std::string::npos);
+}
+
 // Several rooms on one connection, as the GTK window has them: each event
 // names its room, focus picks where you speak, and a quit reaches them all.
 static void multipleRoomsFlow() {
@@ -597,6 +660,7 @@ int main(int argc, char** argv) {
     accountFlow();
     rejoinFlow();
     typingFlow();
+    messageActionsFlow();
     roomToolsFlow();
     comicDataFlow();
     backdropProfileFlow();

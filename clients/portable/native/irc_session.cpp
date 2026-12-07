@@ -50,8 +50,10 @@ std::set<std::string> IrcSession::wantedCapabilities() const {
     std::set<std::string> wanted{"multi-prefix", "server-time", "message-tags", "chghost"};
     // Room history arrives in labelled batches.
     if (options_.history) wanted.insert({"batch", "draft/chathistory", "labeled-response"});
-    // Read markers belong to an account.
-    if (!options_.account.empty()) wanted.insert("draft/read-marker");
+    // Your own messages come back with their msgid, for replies and edits.
+    wanted.insert({"echo-message", "draft/message-editing"});
+    // Read markers and removing messages belong to an account.
+    if (authWanted()) wanted.insert({"draft/read-marker", "draft/message-redaction"});
     return wanted;
 }
 
@@ -83,9 +85,41 @@ std::vector<std::string> readPemBundle(const std::string& path) {
 }
 
 IrcSession::IrcSession(Options options, Events events)
-    : options_(std::move(options)), events_(std::move(events)), nick_(options_.nick) {}
+    : options_(std::move(options)), events_(std::move(events)), nick_(options_.nick) {
+    // A pinned certificate is verified, so it overrides accepting any.
+    if (options_.pinned.size() != 32) options_.pinned.clear();
+    if (!options_.pinned.empty()) options_.insecure = false;
+    if (options_.mechanism != "EXTERNAL") options_.mechanism.clear();
+}
 
-IrcSession::~IrcSession() { cc_armor_destroy(tls_); }
+IrcSession::~IrcSession() {
+    cc_armor_destroy(tls_);
+    std::fill(options_.identityPem.begin(), options_.identityPem.end(), '\0');
+}
+
+std::string parseFingerprint(const std::string& text) {
+    std::string digits;
+    for (const char c : text) {
+        if (c == ':' || c == ' ' || c == '-' || c == '\t') continue;
+        if (!std::isxdigit(static_cast<unsigned char>(c))) return {};
+        digits += c;
+    }
+    if (digits.size() != 64) return {};
+    std::string out;
+    for (size_t i = 0; i < 64; i += 2) out += char(std::stoi(digits.substr(i, 2), nullptr, 16));
+    return out;
+}
+
+std::string hexFingerprint(const std::string& digest) {
+    static const char* hex = "0123456789ABCDEF";
+    std::string out;
+    for (const unsigned char c : digest) {
+        if (!out.empty()) out += ':';
+        out += hex[c >> 4];
+        out += hex[c & 15];
+    }
+    return out;
+}
 
 std::string IrcSession::nickOf(const std::string& prefix) {
     const auto bang = prefix.find('!');
@@ -188,8 +222,12 @@ bool IrcSession::flooded(comic_flood::Event event, const std::string& prefix, co
 
 void IrcSession::connected() {
     Batch batch(*this);
+    if (options_.mechanism == "EXTERNAL" && (!options_.tls || options_.identityPem.empty())) {
+        fail("Signing in with a client certificate needs TLS and a certificate file");
+        return;
+    }
     // A password goes only where the server has proved who it is.
-    if (!options_.account.empty() && (!options_.tls || options_.insecure)) {
+    if (!options_.account.empty() && options_.mechanism.empty() && (!options_.tls || options_.insecure)) {
         forgetPassword();
         fail(options_.tls ? "Account sign-in needs a verified certificate; it is off for this server"
                           : "Account sign-in needs TLS; turn it on for this server");
@@ -206,14 +244,24 @@ void IrcSession::connected() {
     for (const auto& root : options_.roots) roots.push_back(bytesOf(root));
     // Unchecked mode still needs one anchor to create the client; it is not used.
     static const std::string placeholder("\x30\x03\x02\x01\x00", 5);
-    if (roots.empty() && options_.insecure) roots.push_back(bytesOf(placeholder));
+    if (roots.empty() && (options_.insecure || !options_.pinned.empty())) roots.push_back(bytesOf(placeholder));
     if (roots.empty()) { fail("No trusted certificate authorities were found for TLS"); return; }
     if (const char* error = cc_armor_create(&tls_, bytesOf(options_.host), roots.data(), roots.size(),
                                             std::int64_t(std::time(nullptr)), 0)) {
         fail(std::string("TLS could not start: ") + error);
         return;
     }
-    if (options_.insecure) {
+    if (!options_.identityPem.empty()) {
+        std::uint8_t fingerprint[32];
+        const char* error = cc_armor_set_client_identity(tls_, bytesOf(options_.identityPem), fingerprint);
+        std::fill(options_.identityPem.begin(), options_.identityPem.end(), '\0');
+        options_.identityPem.clear();
+        if (error) { fail(std::string("The client certificate could not be used: ") + error); return; }
+        clientFp_ = hexFingerprint(std::string(reinterpret_cast<const char*>(fingerprint), sizeof fingerprint));
+    }
+    // A pin replaces the certificate authority check; the fingerprint is
+    // compared once the handshake is done.
+    if (options_.insecure || !options_.pinned.empty()) {
         if (const char* error = cc_armor_allow_unverified(tls_)) { fail(std::string("TLS could not start: ") + error); return; }
     }
     if (events_.status) events_.status("TLS 1.3 handshake with " + options_.host + "…");
@@ -226,6 +274,15 @@ void IrcSession::handleTls(const char* error, const void* output) {
     const auto& out = *static_cast<const cc_armor_output*>(output);
     writeWire(out.wire.data, out.wire.size);
     if (out.ready && !secure_) {
+        std::uint8_t fingerprint[32];
+        if (cc_armor_peer_fingerprint(tls_, fingerprint) == 1)
+            serverFp_ = hexFingerprint(std::string(reinterpret_cast<const char*>(fingerprint), sizeof fingerprint));
+        if (!options_.pinned.empty() &&
+            (serverFp_.empty() || std::string(reinterpret_cast<const char*>(fingerprint), sizeof fingerprint) != options_.pinned)) {
+            fail(options_.host + " presented a different certificate than the trusted one (SHA-256 " + serverFp_ +
+                 "); the connection was closed");
+            return;
+        }
         secure_ = true;
         uint16_t group = 0, suite = 0;
         const bool known = cc_armor_session_info(tls_, &group, &suite) == 1;
@@ -234,7 +291,9 @@ void IrcSession::handleTls(const char* error, const void* output) {
         protection_ = protection + (known && group == 0x11EC ? ", post-quantum" : "");
         if (events_.secured) events_.secured(protection, !options_.insecure, known && group == 0x11EC);
         if (events_.status)
-            events_.status((options_.insecure ? "Encrypted, certificate not checked: " : "Encrypted: ") + protection);
+            events_.status((options_.insecure ? "Encrypted, certificate not checked (SHA-256 " + serverFp_ + "): "
+                            : !options_.pinned.empty() ? std::string("Encrypted, trusted certificate: ")
+                            : std::string("Encrypted: ")) + protection);
         writeLine(caps_.begin(wantedCapabilities(), authMechanisms()));
         writeLine("NICK " + nick_);
         writeLine("USER " + nick_ + " 0 * :" COMIC_CHAT_PRODUCT);
@@ -296,7 +355,9 @@ void IrcSession::plain(std::string_view bytes) {
         }
         line_ = &line;
         scriptsSaw_ = held_ = false;
+        handling_ = &*message;
         handle(*message);
+        handling_ = nullptr;
         noteOperator();
         if (!closing_ && events_.line) events_.line(*message);
         if (!closing_ && !held_) scripted();
@@ -499,6 +560,13 @@ void IrcSession::handle(const ircv3::Message& m) {
         if (events_.status) events_.status(who + " sets mode " + text + " on " + param(0));
         return;
     }
+    // An operator removed a message (Onyx REDACT) in the room in focus.
+    if (cmd == "REDACT") {
+        if (signedIn_ && caps_.enabled("draft/message-redaction") && caps_.enabled("message-tags") &&
+            history_.accept_redaction(m, server_) && !historyRoom_.empty())
+            roomEvent(historyRoom_, events_.removed, p[1]);
+        return;
+    }
     // Typing notices, and the newest message time of each room for MARKREAD.
     if ((cmd == "TAGMSG" || cmd == "PRIVMSG") && !p.empty() && m.prefix.find('!') != std::string::npos) {
         const std::string room = joinedRoom(std::string(syntax_.status_target(param(0))));
@@ -508,6 +576,22 @@ void IrcSession::handle(const ircv3::Message& m) {
                 if (time != m.tags.end() && time->second && timestampSafe(*time->second) &&
                     (latestTime_.size() < 512 || latestTime_.count(fold(room))))
                     latestTime_[fold(room)] = *time->second;
+            }
+            // A reaction: +draft/react or +draft/unreact on +draft/reply.
+            if (cmd == "TAGMSG" && caps_.enabled("message-tags") && roomAllowed(room)) {
+                const std::string parent = tag("+draft/reply");
+                const auto added = m.tags.find("+draft/react"), removed = m.tags.find("+draft/unreact");
+                const auto& which = added != m.tags.end() ? added : removed;
+                if (safeId(parent) && which != m.tags.end() && which->second && !which->second->empty() &&
+                    which->second->size() <= 32 && which->second->find_first_of(" ;\\\r\n") == std::string::npos)
+                    roomEvent(room, events_.reaction, who, parent, *which->second, added != m.tags.end());
+            }
+            // An edit: the new words under the original msgid.
+            if (cmd == "PRIVMSG" && caps_.enabled("message-tags") && m.tags.count("+draft/edit") && p.size() >= 2) {
+                const std::string original = tag("+draft/edit");
+                if (safeId(original) && roomAllowed(room) && !ircv3::encrypted_room_message(m) && !scripted())
+                    roomEvent(room, events_.edited, who, original, p[1]);
+                return;
             }
             auto typing = m.tags.find("+typing");
             if (typing == m.tags.end()) typing = m.tags.find("+draft/typing");
@@ -539,7 +623,9 @@ void IrcSession::handle(const ircv3::Message& m) {
             held_ = true;
             return;
         }
-        if (scripted()) return;
+        const bool own = fold(who) == fold(nick_) && m.prefix.find('!') != std::string::npos;
+        if (own) scriptsSaw_ = true;  // your own echo is not news to scripts
+        else if (scripted()) return;
         const std::string room = joinedRoom(target);
         if (cmd == "PRIVMSG" && !action && m.prefix.find('!') != std::string::npos && fold(who) != fold(nick_)) {
             if (fold(target) == fold(nick_) && privateComicData(who, text)) return;
@@ -555,7 +641,7 @@ void IrcSession::handle(const ircv3::Message& m) {
             }
         }
         if (cmd == "PRIVMSG" && !room.empty()) {
-            roomEvent(room, events_.message, who, text, action, false);
+            roomEvent(room, events_.message, who, text, action, own);
         } else if (cmd == "PRIVMSG" && events_.privateMessage && fold(target) == fold(nick_) &&
                    m.prefix.find('!') != std::string::npos) {
             events_.privateMessage(who, text, action);
@@ -663,15 +749,84 @@ void IrcSession::say(const std::string& text, SpeechMode mode, const std::string
     Batch batch(*this);
     if (mode == SpeechMode::action) {
         queue("PRIVMSG " + room + " :\001ACTION " + text + "\001");
-        roomEvent(room, events_.message, nick_, text, true, true);
+        if (!caps_.enabled("echo-message")) roomEvent(room, events_.message, nick_, text, true, true);
         return;
     }
+    speak({}, text, annotation, announcement);
+}
+
+// A line to the room in focus, after its announcement; the server's echo
+// shows it when it has echo-message (with its msgid), otherwise it is shown now.
+void IrcSession::speak(const std::string& tags, const std::string& text, const std::string& annotation,
+                       const std::string& announcement) {
+    const std::string room = channel();
+    const bool echo = caps_.enabled("echo-message");
     if (!announcement.empty()) {
         queue("PRIVMSG " + room + " :" + announcement);
-        roomEvent(room, events_.message, nick_, announcement, false, true);
+        if (!echo) roomEvent(room, events_.message, nick_, announcement, false, true);
     }
-    queue("PRIVMSG " + room + " :" + annotation + text);
-    roomEvent(room, events_.message, nick_, annotation + text, false, true);
+    queue(tags + "PRIVMSG " + room + " :" + annotation + text);
+    if (!echo) roomEvent(room, events_.message, nick_, annotation + text, false, true);
+}
+
+std::string IrcSession::tag(const char* name) const {
+    if (!handling_) return {};
+    const auto it = handling_->tags.find(name);
+    return it != handling_->tags.end() && it->second ? *it->second : std::string();
+}
+
+std::string IrcSession::messageId() const {
+    return caps_.enabled("message-tags") ? tag("msgid") : std::string();
+}
+
+std::string IrcSession::replyTo() const {
+    if (!caps_.enabled("message-tags")) return {};
+    const std::string parent = tag("+draft/reply");
+    return safeId(parent) ? parent : std::string();
+}
+
+bool IrcSession::safeId(const std::string& id) {
+    return !id.empty() && id.size() <= 256 && std::all_of(id.begin(), id.end(), [](char c) {
+        const auto u = static_cast<unsigned char>(c);
+        return u > 0x20 && u < 0x7f && c != ';' && c != '\\';
+    });
+}
+
+bool IrcSession::canTag() const { return canSpeak() && caps_.enabled("message-tags"); }
+bool IrcSession::canEdit() const { return canTag() && caps_.enabled("draft/message-editing"); }
+bool IrcSession::canRemove() const {
+    return canTag() && signedIn_ && caps_.enabled("draft/message-redaction");
+}
+
+bool IrcSession::reply(const std::string& id, const std::string& text, const std::string& annotation,
+                       const std::string& announcement) {
+    if (!canTag() || !safeId(id) || text.empty() || text.find_first_of("\r\n") != std::string::npos) return false;
+    Batch batch(*this);
+    speak("@+draft/reply=" + id + " ", text, annotation, announcement);
+    return true;
+}
+
+bool IrcSession::editMessage(const std::string& id, const std::string& text) {
+    if (!canEdit() || !safeId(id) || text.empty() || text.find_first_of("\r\n") != std::string::npos) return false;
+    queue("EDIT " + channel() + " " + id + " :" + text);
+    if (!caps_.enabled("echo-message")) roomEvent(channel(), events_.edited, nick_, id, text);
+    return true;
+}
+
+bool IrcSession::react(const std::string& id, const std::string& emoji, bool add) {
+    if (!canTag() || !safeId(id) || emoji.empty() || emoji.size() > 32 ||
+        emoji.find_first_of(" ;\\\r\n") != std::string::npos)
+        return false;
+    queue(std::string("@") + (add ? "+draft/react=" : "+draft/unreact=") + emoji + ";+draft/reply=" + id +
+          " TAGMSG " + channel());
+    if (!caps_.enabled("echo-message")) roomEvent(channel(), events_.reaction, nick_, id, emoji, add);
+    return true;
+}
+
+bool IrcSession::removeMessage(const std::string& id) {
+    if (!canRemove() || !safeId(id)) return false;
+    queue("REDACT " + channel() + " " + id);
+    return true;
 }
 
 void IrcSession::announceCharacter() {
@@ -873,6 +1028,7 @@ void IrcSession::part(const std::string& room) {
 
 // --- account sign-in (SASL), as the Qt client does it
 std::string IrcSession::authMechanisms() const {
+    if (options_.mechanism == "EXTERNAL") return "EXTERNAL";
     return options_.account.empty() ? std::string() : std::string("SCRAM-SHA-512,SCRAM-SHA-256,PLAIN");
 }
 
@@ -883,7 +1039,7 @@ void IrcSession::forgetPassword() {
 }
 
 bool IrcSession::signIn() {
-    if (options_.account.empty()) return true;
+    if (!authWanted()) return true;
     using Auth = ircv3::Capabilities::Auth;
     switch (caps_.auth()) {
     case Auth::failed:
@@ -912,7 +1068,9 @@ bool IrcSession::signIn() {
         if (!signedIn_) {
             signedIn_ = true;
             forgetPassword();
-            if (events_.status) events_.status("Signed in as " + options_.account);
+            if (events_.status)
+                events_.status(options_.account.empty() ? std::string("Signed in with your client certificate")
+                                                        : "Signed in as " + options_.account);
         }
         return true;
     default:
@@ -921,8 +1079,14 @@ bool IrcSession::signIn() {
 }
 
 bool IrcSession::authPayload() {
-    if (!tls_ || !secure_ || options_.insecure) return false;
     const std::string& mechanism = caps_.mechanism();
+    // The TLS client certificate is the credential.
+    if (mechanism == "EXTERNAL") {
+        if (!tls_ || !secure_ || clientFp_.empty() || options_.mechanism != "EXTERNAL") return false;
+        writeLine("AUTHENTICATE +");
+        return true;
+    }
+    if (!tls_ || !secure_ || options_.insecure) return false;
     if (ircv3::Scram::supported(mechanism)) {
         const auto challenge = caps_.server_data();
         if (!challenge) return false;

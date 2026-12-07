@@ -80,6 +80,32 @@ private:
     QByteArray buffer;
 };
 
+// Connects with a pinned server certificate (and no certificate
+// authorities): whether TLS came up verified, and why it closed.
+struct PinResult { bool verified = false; std::string closed, fingerprint; };
+PinResult pinned(const std::string& pin) {
+    Server server;
+    PinResult result;
+    if (!server.listen(QHostAddress::LocalHost)) return result;
+    QTcpSocket socket;
+    IrcSession::Events events;
+    events.send = [&](std::string_view bytes) { socket.write(bytes.data(), qint64(bytes.size())); };
+    events.secured = [&](const std::string&, bool verified, bool) { result.verified = verified; };
+    events.closed = [&](const std::string& reason) { result.closed = reason; socket.disconnectFromHost(); };
+    IrcSession::Options options{"localhost", "Tester", "", true, false, {}};
+    options.pinned = pin;
+    IrcSession session(options, events);
+    QObject::connect(&socket, &QTcpSocket::connected, [&] { session.connected(); });
+    QObject::connect(&socket, &QTcpSocket::readyRead, [&] {
+        const QByteArray data = socket.readAll();
+        session.receive(std::string_view(data.constData(), size_t(data.size())));
+    });
+    socket.connectToHost(QHostAddress::LocalHost, server.serverPort());
+    waitFor([&] { return result.verified || !result.closed.empty(); });
+    result.fingerprint = session.serverFingerprint();
+    return result;
+}
+
 std::string policyReply(const std::string& policy) {
     return ":srv 818 Tester #room SECURITY :e2ee=" + policy + "\r\n:srv 818 Tester #room encryption-policy :" + policy +
            "\r\n:srv 819 Tester #room :End of properties\r\n";
@@ -232,6 +258,18 @@ int main(int argc, char** argv) {
 
     session->quit();
     CHECK(waitFor([&] { return server.sent("QUIT"); }));
+
+    // A pinned certificate: trusted without a certificate authority when the
+    // fingerprint matches, and the connection closed when it does not.
+    const QByteArray digest = QSslCertificate(QByteArray(tls_fixture::cert)).digest(QCryptographicHash::Sha256);
+    const std::string pin(digest.constData(), size_t(digest.size()));
+    const auto good = pinned(pin);
+    CHECK(good.verified && good.closed.empty());
+    CHECK(good.fingerprint == hexFingerprint(pin));
+    std::string wrong = pin;
+    wrong[0] = char(wrong[0] ^ 1);
+    const auto bad = pinned(wrong);
+    CHECK(!bad.verified && bad.closed.find("different certificate") != std::string::npos);
     if (failures) std::fprintf(stderr, "%d check(s) failed\n", failures);
     else std::puts("native TLS session: all checks passed");
     return failures ? 1 : 0;

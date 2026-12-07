@@ -10,6 +10,7 @@
 #include "../../portable_help.h"
 
 #include <gtk/gtk.h>
+#include <glib/gstdio.h>
 #include <chrono>
 #include <functional>
 #include <netinet/in.h>
@@ -19,6 +20,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <map>
 #include <set>
@@ -87,6 +89,9 @@ std::vector<SavedServer> loadServers(const char* list = "servers") {
         server.channel = text("channel");
         server.insecure = g_key_file_get_boolean(file, group.c_str(), "insecure", nullptr);
         server.account = text("account");
+        server.mechanism = text("mechanism");
+        server.certificate = text("certificate");
+        server.pin = text("pin");
         if (!server.host.empty()) out.push_back(server);
     }
     const bool saved = g_key_file_get_boolean(file, list, "saved", nullptr);
@@ -108,6 +113,9 @@ void saveServers(const std::vector<SavedServer>& servers, const char* list = "se
         g_key_file_set_string(file, group.c_str(), "channel", s.channel.c_str());
         g_key_file_set_boolean(file, group.c_str(), "insecure", s.insecure);
         g_key_file_set_string(file, group.c_str(), "account", s.account.c_str());  // never the password
+        g_key_file_set_string(file, group.c_str(), "mechanism", s.mechanism.c_str());
+        g_key_file_set_string(file, group.c_str(), "certificate", s.certificate.c_str());  // the path, never the key
+        g_key_file_set_string(file, group.c_str(), "pin", s.pin.c_str());
     }
     saveConfig(file);
     g_key_file_free(file);
@@ -381,7 +389,7 @@ public:
     }
     void reconnect() {
         if (userClosed) return;
-        if (server.account.empty()) { connectTo(server, reconnectNick, {}, true); return; }
+        if (server.account.empty() || server.mechanism == "EXTERNAL") { connectTo(server, reconnectNick, {}, true); return; }
         // The password is never kept: ask for it again.
         askText("Sign In Again", "The connection to " + server.host + " was lost. Enter the password for " +
                 server.account + " to connect again.", true, [this](std::optional<std::string> password) {
@@ -1699,6 +1707,16 @@ private:
         std::unique_ptr<ComicEngine> engine;
         GtkWidget *stack = nullptr, *picture = nullptr, *scroll = nullptr, *text = nullptr, *label = nullptr, *close = nullptr;
         bool stick = true, unread = false;
+        // Transcript lines with a msgid, for replies, reactions and edits:
+        // a mark at the start of each line lets it be written again.
+        struct Line {
+            std::string id, stamp, who, text, quote;
+            bool action = false, edited = false, removed = false;
+            std::map<std::string, std::set<std::string>> reactions;  // emoji -> folded nicks
+            GtkTextMark* mark = nullptr;
+        };
+        std::map<std::string, Line> lines;
+        std::deque<std::string> lineOrder;
     };
     std::vector<std::unique_ptr<Room>> rooms;
     size_t active = 0;
@@ -1829,6 +1847,12 @@ private:
         gtk_widget_add_css_class(typingLabel, "typing");
         gtk_widget_set_margin_start(typingLabel, 8);
         gtk_box_append(GTK_BOX(box), typingLabel);
+        composeLabel = gtk_label_new("");
+        gtk_label_set_xalign(GTK_LABEL(composeLabel), 0);
+        gtk_label_set_ellipsize(GTK_LABEL(composeLabel), PANGO_ELLIPSIZE_END);
+        gtk_widget_set_margin_start(composeLabel, 8);
+        gtk_widget_set_visible(composeLabel, FALSE);
+        gtk_box_append(GTK_BOX(box), composeLabel);
 
         GtkWidget* compose = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
         gtk_widget_set_margin_top(compose, 4);
@@ -1843,6 +1867,14 @@ private:
         g_signal_connect(input, "changed", G_CALLBACK(+[](GtkEditable*, gpointer self) {
             static_cast<ChatWindow*>(self)->updateTyping();
         }), this);
+        GtkEventController* keys = gtk_event_controller_key_new();
+        g_signal_connect(keys, "key-pressed", G_CALLBACK(+[](GtkEventControllerKey*, guint key, guint, GdkModifierType, gpointer self) -> gboolean {
+            auto* w = static_cast<ChatWindow*>(self);
+            if (key != GDK_KEY_Escape || (w->replyTo.empty() && w->editingId.empty())) return FALSE;
+            w->cancelCompose(true);
+            return TRUE;
+        }), this);
+        gtk_widget_add_controller(input, keys);
         gtk_box_append(GTK_BOX(compose), input);
         auto sendButton = [&](const char* glyph, const char* label, const char* tip, SpeechMode m) {
             GtkWidget* button = gtk_button_new();
@@ -2042,6 +2074,206 @@ private:
     }
 
 
+    // --- message actions: right-click a line of a room's transcript to
+    // reply, react, edit your own or (an operator) remove one for everyone.
+    std::string replyTo, editingId;
+    GtkWidget* composeLabel = nullptr;
+    static std::string shorten(const std::string& text, size_t most) {
+        if (g_utf8_strlen(text.c_str(), -1) <= glong(most)) return text;
+        gchar* cut = g_utf8_substring(text.c_str(), 0, glong(most));
+        std::string out = std::string(cut) + "…";
+        g_free(cut);
+        return out;
+    }
+    static std::string quoteOf(const Room::Line& line) { return line.who + ": “" + shorten(line.text, 40) + "”"; }
+    static std::string rendered(const Room::Line& line) {
+        if (line.removed) return line.stamp + "(message removed)";
+        std::string out = line.stamp;
+        if (!line.quote.empty()) out += "↪ " + line.quote + " · ";
+        out += line.action ? "* " + line.who + " " + line.text : line.who + ": " + line.text;
+        if (line.edited) out += " (edited)";
+        for (const auto& [emoji, people] : line.reactions)
+            out += "  " + emoji + (people.size() > 1 ? " " + std::to_string(people.size()) : std::string());
+        return out;
+    }
+    void appendLine(Room& room, const std::string& id, const std::string& who, const std::string& text, bool action,
+                    const std::string& parent) {
+        Room::Line line;
+        line.id = id;
+        line.who = who;
+        line.text = text;
+        line.action = action;
+        if (!parent.empty()) {
+            const auto found = room.lines.find(parent);
+            line.quote = found != room.lines.end() ? quoteOf(found->second) : std::string("an earlier message");
+        }
+        GDateTime* now = g_date_time_new_now_local();
+        gchar* stamp = g_date_time_format(now, "%H:%M ");
+        g_date_time_unref(now);
+        line.stamp = stamp;
+        g_free(stamp);
+        GtkTextBuffer* buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(room.text));
+        const std::string name = "m:" + id;
+        const bool keep = IrcSession::safeId(id) && !room.lines.count(id) && !gtk_text_buffer_get_mark(buffer, name.c_str());
+        GtkTextIter end;
+        gtk_text_buffer_get_end_iter(buffer, &end);
+        if (keep) line.mark = gtk_text_buffer_create_mark(buffer, name.c_str(), &end, TRUE);
+        gtk_text_buffer_insert(buffer, &end, (rendered(line) + "\n").c_str(), -1);
+        scrollToEnd(room.text);
+        if (!keep) return;
+        room.lines.emplace(id, std::move(line));
+        room.lineOrder.push_back(id);
+        while (room.lineOrder.size() > 2000) {
+            const auto old = room.lines.find(room.lineOrder.front());
+            if (old != room.lines.end()) {
+                if (old->second.mark) gtk_text_buffer_delete_mark(buffer, old->second.mark);
+                room.lines.erase(old);
+            }
+            room.lineOrder.pop_front();
+        }
+    }
+    void renderLine(Room& room, const Room::Line& line) {
+        if (!line.mark || gtk_text_mark_get_deleted(line.mark)) return;
+        GtkTextBuffer* buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(room.text));
+        GtkTextIter start, end;
+        gtk_text_buffer_get_iter_at_mark(buffer, &start, line.mark);
+        end = start;
+        if (!gtk_text_iter_ends_line(&end)) gtk_text_iter_forward_to_line_end(&end);
+        gtk_text_buffer_delete(buffer, &start, &end);
+        gtk_text_buffer_get_iter_at_mark(buffer, &start, line.mark);
+        gtk_text_buffer_insert(buffer, &start, rendered(line).c_str(), -1);
+    }
+    // The msgid of the line under (x, y) in a room's transcript, or empty.
+    std::string lineAt(Room& room, double x, double y) {
+        int bx = 0, by = 0;
+        gtk_text_view_window_to_buffer_coords(GTK_TEXT_VIEW(room.text), GTK_TEXT_WINDOW_WIDGET, int(x), int(y), &bx, &by);
+        GtkTextIter at;
+        if (!gtk_text_view_get_iter_at_location(GTK_TEXT_VIEW(room.text), &at, bx, by)) return {};
+        gtk_text_iter_set_line_offset(&at, 0);
+        std::string id;
+        GSList* marks = gtk_text_iter_get_marks(&at);
+        for (GSList* m = marks; m; m = m->next)
+            if (const char* name = gtk_text_mark_get_name(GTK_TEXT_MARK(m->data)); name && std::strncmp(name, "m:", 2) == 0)
+                id = name + 2;
+        g_slist_free(marks);
+        return room.lines.count(id) ? id : std::string();
+    }
+    void messageMenu(Room& room, double x, double y) {
+        const std::string id = lineAt(room, x, y);
+        if (id.empty() || &room != &current() || !session) return;
+        const Room::Line& line = room.lines.at(id);
+        if (line.removed) return;
+        GMenu* model = g_menu_new();
+        auto item = [](GMenu* into, const char* label, const std::string& request) {
+            GMenuItem* entry = g_menu_item_new(label, nullptr);
+            g_menu_item_set_action_and_target_value(entry, "win.message", g_variant_new_string(request.c_str()));
+            g_menu_append_item(into, entry);
+            g_object_unref(entry);
+        };
+        if (session->canTag()) {
+            item(model, "_Reply", "reply\n" + id);
+            GMenu* react = g_menu_new();
+            const std::string me = lowered(session->nick());
+            for (const char* emoji : {"\xF0\x9F\x91\x8D", "\xE2\x9D\xA4\xEF\xB8\x8F", "\xF0\x9F\x98\x82",
+                                      "\xF0\x9F\x98\xAE", "\xF0\x9F\x98\xA2", "\xF0\x9F\x8E\x89"}) {
+                const auto found = line.reactions.find(emoji);
+                const bool mine = found != line.reactions.end() && found->second.count(me);
+                const std::string label = mine ? std::string("Remove ") + emoji : std::string(emoji);
+                item(react, label.c_str(), std::string("react\n") + id + "\n" + emoji + (mine ? "\n0" : "\n1"));
+            }
+            g_menu_append_submenu(model, "R_eact", G_MENU_MODEL(react));
+            g_object_unref(react);
+        }
+        if (session->canEdit() && !line.action && lowered(line.who) == lowered(session->nick())) item(model, "_Edit", "edit\n" + id);
+        if (session->canRemove()) item(model, "Remove for E_veryone…", "remove\n" + id);
+        if (g_menu_model_get_n_items(G_MENU_MODEL(model)) == 0) {
+            item(model, "_Copy Text", "copy\n" + id);
+        } else {
+            GMenu* more = g_menu_new();
+            item(more, "_Copy Text", "copy\n" + id);
+            g_menu_append_section(model, nullptr, G_MENU_MODEL(more));
+            g_object_unref(more);
+        }
+        GtkWidget* popover = gtk_popover_menu_new_from_model(G_MENU_MODEL(model));
+        g_object_unref(model);
+        gtk_widget_set_parent(popover, room.text);
+        const GdkRectangle at = {int(x), int(y), 1, 1};
+        gtk_popover_set_pointing_to(GTK_POPOVER(popover), &at);
+        gtk_popover_set_has_arrow(GTK_POPOVER(popover), FALSE);
+        g_signal_connect(popover, "closed", G_CALLBACK(+[](GtkPopover* self, gpointer) {
+            g_idle_add(+[](gpointer widget) -> gboolean { gtk_widget_unparent(GTK_WIDGET(widget)); return G_SOURCE_REMOVE; }, self);
+        }), nullptr);
+        gtk_popover_popup(GTK_POPOVER(popover));
+    }
+    void showComposeContext(const std::string& text) {
+        gtk_label_set_text(GTK_LABEL(composeLabel), text.c_str());
+        gtk_widget_set_visible(composeLabel, !text.empty());
+    }
+    void cancelCompose(bool clearEdit) {
+        const bool wasEditing = !editingId.empty();
+        replyTo.clear();
+        editingId.clear();
+        if (composeLabel) showComposeContext({});
+        if (wasEditing && clearEdit && input) gtk_editable_set_text(GTK_EDITABLE(input), "");
+    }
+    // "reply\nID", "react\nID\nEMOJI\n1|0", "edit\nID", "remove\nID" or "copy\nID".
+    void messageAction(const std::string& request) {
+        std::vector<std::string> part;
+        for (size_t at = 0;;) {
+            const auto end = request.find('\n', at);
+            part.push_back(request.substr(at, end == std::string::npos ? std::string::npos : end - at));
+            if (end == std::string::npos) break;
+            at = end + 1;
+        }
+        if (part.size() < 2 || !session) return;
+        Room& room = current();
+        const auto found = room.lines.find(part[1]);
+        if (found == room.lines.end()) return;
+        const Room::Line& line = found->second;
+        const std::string& id = part[1];
+        if (part[0] == "copy") {
+            gdk_clipboard_set_text(gtk_widget_get_clipboard(window), line.text.c_str());
+        } else if (part[0] == "reply") {
+            if (!session->canTag()) { appendStatus("Replies need a server with message tags"); return; }
+            editingId.clear();
+            replyTo = id;
+            showComposeContext("Replying to " + quoteOf(line) + " · Esc cancels");
+            gtk_entry_grab_focus_without_selecting(GTK_ENTRY(input));
+        } else if (part[0] == "react" && part.size() == 4) {
+            if (!session->react(id, part[2], part[3] == "1")) appendStatus("Reactions need a server with message tags");
+        } else if (part[0] == "edit") {
+            if (!session->canEdit() || lowered(line.who) != lowered(session->nick())) {
+                appendStatus("This server does not accept message edits");
+                return;
+            }
+            replyTo.clear();
+            editingId = id;
+            gtk_editable_set_text(GTK_EDITABLE(input), line.text.c_str());
+            gtk_editable_set_position(GTK_EDITABLE(input), -1);
+            showComposeContext("Editing your message · Esc cancels");
+            gtk_entry_grab_focus_without_selecting(GTK_ENTRY(input));
+        } else if (part[0] == "remove") {
+            if (!session->canRemove()) { appendStatus("Removing messages needs an account on a server that allows it"); return; }
+            GtkAlertDialog* dialog = gtk_alert_dialog_new("Remove this message for everyone in %s?", room.name.c_str());
+            gtk_alert_dialog_set_detail(dialog, ("“" + shorten(line.text, 120) + "”\nOnly room operators can remove messages.").c_str());
+            const char* buttons[] = {"Cancel", "Remove", nullptr};
+            gtk_alert_dialog_set_buttons(dialog, buttons);
+            gtk_alert_dialog_set_cancel_button(dialog, 0);
+            gtk_alert_dialog_set_default_button(dialog, 0);
+            struct Ask { std::shared_ptr<bool> alive; ChatWindow* window; std::string room, id; };
+            gtk_alert_dialog_choose(dialog, GTK_WINDOW(window), nullptr, +[](GObject* source, GAsyncResult* result, gpointer data) {
+                std::unique_ptr<Ask> ask(static_cast<Ask*>(data));
+                if (gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(source), result, nullptr) != 1 || !*ask->alive) return;
+                ChatWindow* w = ask->window;
+                // Only in the same room, still in front.
+                if (w->session && g_ascii_strcasecmp(w->session->channel().c_str(), ask->room.c_str()) == 0 &&
+                    !w->session->removeMessage(ask->id))
+                    w->appendStatus("The message could not be removed");
+            }, new Ask{alive, this, room.name, id});
+            g_object_unref(dialog);
+        }
+    }
+
     // --- rooms
     Room& current() { return *rooms[active]; }
     const Room& current() const { return *rooms[active]; }
@@ -2073,6 +2305,15 @@ private:
         GtkWidget* textScroll = gtk_scrolled_window_new();
         gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(textScroll), room.text);
         gtk_stack_add_named(GTK_STACK(room.stack), textScroll, "text");
+        g_object_set_data(G_OBJECT(room.text), "room", &room);
+        GtkGesture* secondary = gtk_gesture_click_new();
+        gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(secondary), GDK_BUTTON_SECONDARY);
+        g_signal_connect(secondary, "pressed", G_CALLBACK(+[](GtkGestureClick* gesture, int, double x, double y, gpointer self) {
+            GtkWidget* view = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
+            auto* room = static_cast<Room*>(g_object_get_data(G_OBJECT(view), "room"));
+            if (room) static_cast<ChatWindow*>(self)->messageMenu(*room, x, y);
+        }), this);
+        gtk_widget_add_controller(room.text, GTK_EVENT_CONTROLLER(secondary));
         gtk_stack_set_visible_child_name(GTK_STACK(room.stack), textMode ? "text" : "comic");
         GtkWidget* tab = tabLabel("icons/chatdoc", "Room");
         room.label = static_cast<GtkWidget*>(g_object_get_data(G_OBJECT(tab), "label"));
@@ -2098,6 +2339,7 @@ private:
     void forgetRoomWidgets(Room& room) {
         g_signal_handlers_disconnect_by_data(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(room.scroll)), &room);
         g_object_set_data(G_OBJECT(room.close), "room", nullptr);
+        g_object_set_data(G_OBJECT(room.text), "room", nullptr);
     }
     // A new room's tab, drawn the way the room in front is.
     Room& addRoom() {
@@ -2144,6 +2386,7 @@ private:
     }
     // Brings a room to the front: what you type and the room tools go there.
     void activateRoom(size_t at, bool showTab) {
+        if (at != active) cancelCompose(true);
         showRoom(at);
         typists.clear();
         typingActive = false;
@@ -2359,6 +2602,12 @@ private:
             appendStatus("Join a room first");
             return;
         }
+        if (!editingId.empty() && text[0] != '/') {
+            if (!session->editMessage(editingId, text)) appendStatus("This server or room does not accept message edits");
+            cancelCompose(false);
+            gtk_editable_set_text(GTK_EDITABLE(input), "");
+            return;
+        }
         if (text[0] == '/') {
             command(text.substr(1));
         } else if (how == SpeechMode::action) {
@@ -2367,8 +2616,10 @@ private:
             std::string announcement;
             const std::string annotation =
                 engine->annotate(emotion, how == SpeechMode::think ? 1 : how == SpeechMode::whisper ? 2 : 0, announcement, !textMode);
-            session->say(text, how, annotation, announcement);
+            if (replyTo.empty() || !session->reply(replyTo, text, annotation, announcement))
+                session->say(text, how, annotation, announcement);
         }
+        if (text[0] != '/') cancelCompose(false);
         typingActive = false;  // the message itself ends typing
         gtk_editable_set_text(GTK_EDITABLE(input), "");
     }
@@ -2520,6 +2771,7 @@ private:
         return true;
     }
     void lost(const std::string& reason) {
+        cancelCompose(false);
         typists.clear();
         typingActive = false;
         refreshTyping();
@@ -2560,10 +2812,23 @@ private:
         e.send = [this](std::string_view bytes) { write(bytes); };
         e.status = [this](const std::string& text) { appendStatus(text); };
         e.secured = [this](const std::string& protection, bool verified, bool pq) {
-            std::string label = verified ? "TLS verified" : "TLS not verified";
+            const bool pinned = session && session->pinnedCertificate();
+            std::string label = !verified ? "TLS not verified" : pinned ? "TLS verified (trusted certificate)" : "TLS verified";
             if (pq) label += " · post-quantum";
+            std::string tip = protection;
+            if (session && !session->serverFingerprint().empty())
+                tip += std::string(verified ? "\nServer certificate SHA-256:\n" : "\nThe server certificate was NOT checked. "
+                       "Compare this SHA-256 fingerprint with one the server operator gave you:\n") + session->serverFingerprint();
+            if (session && !session->clientFingerprint().empty()) {
+                label += " · client certificate";
+                tip += "\nClient certificate SHA-256 (CertFP):\n" + session->clientFingerprint();
+            }
             gtk_label_set_text(GTK_LABEL(tlsLabel), label.c_str());
-            gtk_widget_set_tooltip_text(tlsLabel, protection.c_str());
+            gtk_widget_set_tooltip_text(tlsLabel, tip.c_str());
+            if (!verified && session)
+                appendStatus("Warning: " + server.host + " presented a certificate that was not verified (SHA-256 " +
+                             session->serverFingerprint() + "). To trust this server, enter the fingerprint under "
+                             "Advanced security › Trusted server certificate in the Connect dialog.");
         };
         e.network = [this](const std::string&) { updateTitle(); };
         e.joined = [this](const std::string& room) { roomJoined(room); };
@@ -2604,14 +2869,16 @@ private:
         };
         e.message = [this](const std::string& nick, const std::string& text, bool action, bool self) {
             Room& room = eventRoom();
+            const std::string id = session ? session->messageId() : std::string();
+            const std::string parent = session ? session->replyTo() : std::string();
             if (action) {
-                room.engine->addAction(nick, text);
-                append(room.text, "* " + nick + " " + text);
+                room.engine->addAction(nick, text, id);
+                appendLine(room, id, nick, text, true, parent);
             } else {
-                room.engine->addMessage(nick, text);
+                room.engine->addMessage(nick, text, id);
                 if (text.rfind("# Appears as ", 0) != 0) {
                     const std::string plain = room.engine->plainText(text);
-                    append(room.text, nick + ": " + plain);
+                    appendLine(room, id, nick, plain, false, parent);
                     if (!self && notifyOn("mentions") && mentionsMe(plain))
                         alertUser(nick + " in " + room.name, plain);
                 }
@@ -2624,6 +2891,40 @@ private:
             endCall();
             closeConnection();
             connectionEnded(rooms, live);
+        };
+        e.edited = [this](const std::string& nick, const std::string& id, const std::string& text) {
+            Room& room = eventRoom();
+            const auto it = room.lines.find(id);
+            if (it != room.lines.end() && g_ascii_strcasecmp(it->second.who.c_str(), nick.c_str()) == 0 && !it->second.removed) {
+                it->second.text = room.engine->plainText(text);
+                it->second.edited = true;
+                renderLine(room, it->second);
+            }
+            if (room.engine->editMessage(id, nick, text) && &room == &current()) pageDirty = true;
+        };
+        e.reaction = [this](const std::string& nick, const std::string& id, const std::string& emoji, bool add) {
+            Room& room = eventRoom();
+            const auto it = room.lines.find(id);
+            if (it == room.lines.end() || it->second.removed) return;
+            auto& people = it->second.reactions[emoji];
+            if (add) { if (people.size() < 512) people.insert(lowered(nick)); }
+            else people.erase(lowered(nick));
+            if (people.empty()) it->second.reactions.erase(emoji);
+            if (it->second.reactions.size() > 32) it->second.reactions.erase(std::prev(it->second.reactions.end()));
+            renderLine(room, it->second);
+            if (add && session && lowered(nick) != lowered(session->nick()))
+                gtk_label_set_text(GTK_LABEL(statusLabel), (nick + " reacted " + emoji + " to " + quoteOf(it->second)).c_str());
+        };
+        e.removed = [this](const std::string& id) {
+            Room& room = eventRoom();
+            if (const auto it = room.lines.find(id); it != room.lines.end()) {
+                it->second.removed = true;
+                it->second.reactions.clear();
+                renderLine(room, it->second);
+            }
+            if (g_ascii_strcasecmp(editingId.c_str(), id.c_str()) == 0 || replyTo == id) cancelCompose(true);
+            room.engine->removeMessage(id);
+            if (&room == &current()) pageDirty = true;
         };
         e.typing = [this](const std::string& nick, bool active) {
             if (session && g_ascii_strcasecmp(session->eventRoom().c_str(), current().name.c_str()) == 0)
@@ -2794,6 +3095,9 @@ void ChatWindow::addActions() {
             if (w->session) { w->session->quit(); w->lost("Disconnected"); }
         }, nullptr, nullptr, nullptr, {}},
         {"room-call", +[](GSimpleAction*, GVariant*, gpointer self) { static_cast<ChatWindow*>(self)->showCallWindow(); }, nullptr, nullptr, nullptr, {}},
+        {"message", +[](GSimpleAction*, GVariant* request, gpointer self) {
+            if (request) static_cast<ChatWindow*>(self)->messageAction(g_variant_get_string(request, nullptr));
+        }, "s", nullptr, nullptr, {}},
         {"older", +[](GSimpleAction*, GVariant*, gpointer self) {
             auto* w = static_cast<ChatWindow*>(self);
             if (!w->inRoom()) { w->appendStatus("Join a room first"); return; }
@@ -3497,9 +3801,30 @@ void ChatWindow::connectTo(const SavedServer& target, const std::string& nick, s
     options.scripts = scripts.get();
     options.watch = watchedPeople();
     options.multipleRooms = true;  // a tab for each room you join
-    options.account = target.account;
+    options.account = target.mechanism == "EXTERNAL" ? std::string() : target.account;
     options.password = std::move(password);
     std::fill(password.begin(), password.end(), '\0');
+    options.mechanism = target.mechanism;
+    options.pinned = target.tls ? parseFingerprint(target.pin) : std::string();
+    if (target.tls && !target.certificate.empty()) {
+        // Read now, each time: the key is never kept between connections.
+        gchar* pem = nullptr;
+        gsize size = 0;
+        GError* error = nullptr;
+        GStatBuf info{};
+        if (g_stat(target.certificate.c_str(), &info) != 0 || info.st_size > 256 * 1024 ||
+            !g_file_get_contents(target.certificate.c_str(), &pem, &size, &error) || size == 0) {
+            appendStatus("Could not read the client certificate file " + target.certificate +
+                         (error ? std::string(": ") + error->message : std::string()));
+            g_clear_error(&error);
+            if (pem) { std::memset(pem, 0, size); g_free(pem); }
+            std::fill(options.password.begin(), options.password.end(), '\0');
+            return;
+        }
+        options.identityPem.assign(pem, size);
+        std::memset(pem, 0, size);
+        g_free(pem);
+    }
     if (again) options.rooms = reconnectRooms;
     watchOnline.clear();
     awayNow = false;
@@ -3622,6 +3947,48 @@ void ChatWindow::showConnectDialog(std::optional<SavedServer> preset) {
     field(7, "Pass_word", password);
     gtk_box_append(GTK_BOX(box), grid);
 
+    // Advanced security: a client certificate, signing in with it, and a
+    // server certificate trusted by its fingerprint.
+    GtkWidget* advanced = gtk_expander_new_with_mnemonic("Advanced _security");
+    GtkWidget* more = gtk_grid_new();
+    gtk_grid_set_row_spacing(GTK_GRID(more), 6);
+    gtk_grid_set_column_spacing(GTK_GRID(more), 10);
+    gtk_widget_set_margin_top(more, 6);
+    auto moreField = [&](int line, const char* text, GtkWidget* widget) {
+        GtkWidget* label = gtk_label_new_with_mnemonic(text);
+        gtk_label_set_xalign(GTK_LABEL(label), 1);
+        gtk_label_set_mnemonic_widget(GTK_LABEL(label), widget);
+        gtk_widget_set_hexpand(widget, TRUE);
+        gtk_grid_attach(GTK_GRID(more), label, 0, line, 1, 1);
+        gtk_grid_attach(GTK_GRID(more), widget, 1, line, 1, 1);
+    };
+    const char* methods[] = {"Account password (SCRAM or PLAIN)", "Client certificate (SASL EXTERNAL)", nullptr};
+    GtkWidget* method = gtk_drop_down_new_from_strings(methods);
+    moreField(0, "Sign _in with", method);
+    GtkWidget* certRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget* certificate = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(certificate), "None");
+    gtk_widget_set_tooltip_text(certificate, "PEM file with your certificate and its unencrypted private key "
+                                             "(Ed25519, ECDSA P-256 or RSA). Sent only when the server asks for it.");
+    gtk_widget_set_hexpand(certificate, TRUE);
+    GtkWidget* browse = gtk_button_new_with_mnemonic("C_hoose…");
+    gtk_box_append(GTK_BOX(certRow), certificate);
+    gtk_box_append(GTK_BOX(certRow), browse);
+    moreField(1, "Client _certificate", certRow);
+    GtkWidget* pin = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(pin), "SHA-256 fingerprint (optional)");
+    gtk_widget_set_tooltip_text(pin, "For a server that uses its own certificate instead of one from a public "
+                                     "certificate authority: 64 hex digits, as the server operator gives them.");
+    moreField(2, "Trusted server c_ertificate", pin);
+    gtk_expander_set_child(GTK_EXPANDER(advanced), more);
+    gtk_box_append(GTK_BOX(box), advanced);
+    GtkWidget* problem = gtk_label_new("");
+    gtk_label_set_wrap(GTK_LABEL(problem), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(problem), 0);
+    gtk_widget_add_css_class(problem, "error");
+    gtk_widget_set_visible(problem, FALSE);
+    gtk_box_append(GTK_BOX(box), problem);
+
     GtkWidget* actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_set_halign(actions, GTK_ALIGN_END);
     GtkWidget* cancelButton = gtk_button_new_with_mnemonic("_Cancel");
@@ -3638,7 +4005,13 @@ void ChatWindow::showConnectDialog(std::optional<SavedServer> preset) {
     struct Form {
         ChatWindow* owner;
         GtkWidget *dialog, *list, *host, *port, *nick, *room, *tls, *insecure, *account, *password;
+        GtkWidget *advanced, *method, *certificate, *pin, *problem;
         std::vector<SavedServer> servers;
+        void complain(const std::string& text, GtkWidget* focus) {
+            gtk_label_set_text(GTK_LABEL(problem), text.c_str());
+            gtk_widget_set_visible(problem, TRUE);
+            if (focus) gtk_widget_grab_focus(focus);
+        }
         void fill() {
             while (GtkWidget* child = gtk_widget_get_first_child(list)) gtk_list_box_remove(GTK_LIST_BOX(list), child);
             for (const auto& s : servers) {
@@ -3657,6 +4030,11 @@ void ChatWindow::showConnectDialog(std::optional<SavedServer> preset) {
             gtk_check_button_set_active(GTK_CHECK_BUTTON(insecure), s.tls && s.insecure);
             gtk_editable_set_text(GTK_EDITABLE(room), s.channel.c_str());
             gtk_editable_set_text(GTK_EDITABLE(account), s.account.c_str());
+            gtk_drop_down_set_selected(GTK_DROP_DOWN(method), s.mechanism == "EXTERNAL" ? 1 : 0);
+            gtk_editable_set_text(GTK_EDITABLE(certificate), s.certificate.c_str());
+            gtk_editable_set_text(GTK_EDITABLE(pin), s.pin.c_str());
+            if (!s.certificate.empty() || !s.pin.empty() || !s.mechanism.empty())
+                gtk_expander_set_expanded(GTK_EXPANDER(advanced), TRUE);
         }
         SavedServer current() const {
             SavedServer s;
@@ -3666,12 +4044,30 @@ void ChatWindow::showConnectDialog(std::optional<SavedServer> preset) {
             s.insecure = s.tls && gtk_check_button_get_active(GTK_CHECK_BUTTON(insecure));
             s.channel = gtk_editable_get_text(GTK_EDITABLE(room));
             s.account = gtk_editable_get_text(GTK_EDITABLE(account));
+            s.mechanism = gtk_drop_down_get_selected(GTK_DROP_DOWN(method)) == 1 ? "EXTERNAL" : "";
+            s.certificate = gtk_editable_get_text(GTK_EDITABLE(certificate));
+            s.pin = gtk_editable_get_text(GTK_EDITABLE(pin));
             for (const auto& saved : servers)
                 if (saved.host == s.host) s.network = saved.network;
             return s;
         }
     };
-    auto* form = new Form{this, dialog, list, host, port, nick, room, tls, insecure, account, password, loadServers()};
+    auto* form = new Form{this, dialog, list, host, port, nick, room, tls, insecure, account, password,
+                          advanced, method, certificate, pin, problem, loadServers()};
+    g_signal_connect(browse, "clicked", G_CALLBACK(+[](GtkButton*, gpointer f) {
+        auto* form = static_cast<Form*>(f);
+        GtkFileDialog* chooser = gtk_file_dialog_new();
+        gtk_file_dialog_set_title(chooser, "Client Certificate");
+        gtk_file_dialog_open(chooser, GTK_WINDOW(form->dialog), nullptr, +[](GObject* source, GAsyncResult* result, gpointer entry) {
+            GFile* file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), result, nullptr);
+            if (file) {
+                if (char* path = g_file_get_path(file)) { gtk_editable_set_text(GTK_EDITABLE(entry), path); g_free(path); }
+                g_object_unref(file);
+            }
+            g_object_unref(entry);
+        }, g_object_ref(form->certificate));
+        g_object_unref(chooser);
+    }), form);
     g_object_set_data_full(G_OBJECT(dialog), "form", form, +[](gpointer f) { delete static_cast<Form*>(f); });
     form->fill();
     g_signal_connect(list, "row-selected", G_CALLBACK(+[](GtkListBox*, GtkListBoxRow* row, gpointer f) {
@@ -3685,8 +4081,24 @@ void ChatWindow::showConnectDialog(std::optional<SavedServer> preset) {
         const SavedServer chosen = form->current();
         const std::string who = gtk_editable_get_text(GTK_EDITABLE(form->nick));
         if (chosen.host.empty() || who.empty()) { gtk_widget_grab_focus(chosen.host.empty() ? form->host : form->nick); return; }
+        if (chosen.tls && !chosen.pin.empty() && parseFingerprint(chosen.pin).empty()) {
+            form->complain("The trusted server certificate must be a SHA-256 fingerprint: 64 hex digits.", form->pin);
+            return;
+        }
+        if (chosen.mechanism == "EXTERNAL" && (!chosen.tls || chosen.certificate.empty())) {
+            form->complain("Signing in with a client certificate needs TLS and a certificate file.", form->certificate);
+            return;
+        }
+        if (!chosen.account.empty() && chosen.mechanism.empty() && (!chosen.tls || (chosen.insecure && chosen.pin.empty()))) {
+            form->complain("A password goes only to a server whose certificate was verified: turn on TLS and turn off "
+                           "accepting an invalid certificate, or trust its certificate by fingerprint.", form->insecure);
+            return;
+        }
         std::string secret = gtk_editable_get_text(GTK_EDITABLE(form->password));
-        if (!chosen.account.empty() && secret.empty()) { gtk_widget_grab_focus(form->password); return; }
+        if (!chosen.account.empty() && chosen.mechanism.empty() && secret.empty()) {
+            form->complain("Enter the account's password.", form->password);
+            return;
+        }
         gtk_editable_set_text(GTK_EDITABLE(form->password), "");
         setConfigString("connect", "nick", who);
         ChatWindow* owner = form->owner;
@@ -3930,6 +4342,41 @@ void ChatWindow::selfTestShots() {
             selfCheck(!gtk_widget_get_visible(w->memberPane), "View > Member List hides the member list");
             return G_SOURCE_CONTINUE;
         }
+        case 16: {
+            // Message actions: a message with a msgid, a reply to it, its
+            // author's edit and a reaction, shown in the transcript.
+            if (!w->session) { selfCheck(false, "still connected"); return G_SOURCE_CONTINUE; }
+            w->session->receive("@msgid=s1 :Lynnea!lynnea@fixture PRIVMSG #root :Shall we sail?\r\n");
+            Room& room = w->current();
+            selfCheck(room.lines.count("s1") == 1, "a message with a msgid can be acted on");
+            w->messageAction("reply\ns1");
+            selfCheck(w->replyTo == "s1" && gtk_widget_get_visible(w->composeLabel), "Reply shows what you reply to");
+            gtk_editable_set_text(GTK_EDITABLE(w->input), "Yes, at noon");
+            w->send(SpeechMode::say);
+            selfCheck(w->replyTo.empty() && !gtk_widget_get_visible(w->composeLabel), "sending the reply ends it");
+            w->session->receive("@msgid=s2;+draft/reply=s1 :Bolo!bolo@fixture PRIVMSG #root :Count me in\r\n"
+                                "@+draft/edit=s1;msgid=s1 :Lynnea!lynnea@fixture PRIVMSG #root :Shall we sail tonight?\r\n"
+                                "@+draft/react=\xF0\x9F\x8E\x89;+draft/reply=s1 :Bolo!bolo@fixture TAGMSG #root\r\n");
+            const auto& first = room.lines["s1"];
+            selfCheck(first.edited && first.text == "Shall we sail tonight?" && first.reactions.size() == 1,
+                      "an edit and a reaction change the line");
+            selfCheck(room.lines.count("s2") && room.lines["s2"].quote.find("Lynnea") != std::string::npos,
+                      "a reply quotes the message it answers");
+            GtkTextBuffer* buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(room.text));
+            GtkTextIter start, end;
+            gtk_text_buffer_get_bounds(buffer, &start, &end);
+            char* text = gtk_text_buffer_get_text(buffer, &start, &end, FALSE);
+            const std::string all = text ? text : "";
+            g_free(text);
+            selfCheck(all.find("Lynnea: Shall we sail tonight? (edited)  \xF0\x9F\x8E\x89") != std::string::npos,
+                      "the transcript shows the edit and the reaction");
+            w->setTextMode(true);
+            return G_SOURCE_CONTINUE;
+        }
+        case 17:
+            savePng(w->window, dir + "gtk-messages.png");
+            w->setTextMode(false);
+            return G_SOURCE_CONTINUE;
         case 15:
             savePng(w->window, dir + "gtk-no-members.png");
             g_action_group_activate_action(G_ACTION_GROUP(w->window), "member-list", nullptr);

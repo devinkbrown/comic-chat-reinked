@@ -48,9 +48,10 @@ def serve(client: socket.socket) -> None:
             verb, _, rest = line.partition(" ")
             verb = verb.upper()
             if verb == "CAP" and rest.startswith("LS"):
-                send(":fixture CAP * LS :multi-prefix")
+                send(":fixture CAP * LS :multi-prefix message-tags")
             elif verb == "CAP" and rest.startswith("REQ"):
-                send(":fixture CAP * ACK :multi-prefix")
+                # Everything asked for, as the client asks only for what was offered.
+                send(":fixture CAP * ACK :" + rest[4:].lstrip(":"))
             elif verb == "NICK":
                 nick = rest.split()[0].lstrip(":")
             elif verb == "USER":
