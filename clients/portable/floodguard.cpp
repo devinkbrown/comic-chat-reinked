@@ -51,7 +51,8 @@ std::string normalized(std::string_view text) {
 
 std::string reasonFor(Event event) {
     switch (event) {
-    case Event::ctcp: return "CTCP requests";
+    case Event::ctcp:
+    case Event::ctcpReply: return "CTCP requests";
     case Event::nick: return "nick changes";
     case Event::join:
     case Event::part: return "joining and leaving";
@@ -163,8 +164,18 @@ Verdict Guard::incoming(Event event, const std::string& nick, const std::string&
     host.last = now;
     switch (event) {
     case Event::ctcp:
+    case Event::ctcpReply:
         host.ctcps.add(now);
         if (host.ctcps.count(now, settings_.ctcpSeconds) > settings_.ctcps) return ignoreFor(mask, reasonFor(event), now);
+        if (event == Event::ctcpReply) return verdict;
+        // Many hosts at once: leave the rest unanswered, ignoring nobody.
+        if (ctcpAll_.count(now, settings_.ctcpSeconds) >= settings_.ctcpTotal) {
+            verdict.drop = true;
+            verdict.mask = mask;
+            verdict.reason = "CTCP flood";
+        } else {
+            ctcpAll_.add(now);
+        }
         return verdict;
     case Event::nick:
         host.nicks.add(now);
@@ -267,6 +278,7 @@ void Guard::reset() {
     spam_.clear();
     spamMasks_.clear();
     room_.at.clear();
+    ctcpAll_.at.clear();
     floodedUntil_.reset();
 }
 
@@ -304,7 +316,8 @@ std::string describe(const Guard& guard, Clock::time_point now) {
                std::to_string(s.ctcps) + " CTCP requests in " + std::to_string(s.ctcpSeconds) + " s, " +
                std::to_string(s.nicks) + " nick changes in " + std::to_string(s.nickSeconds) + " s or " +
                std::to_string(s.cycles) + " joins and leaves in " + std::to_string(s.cycleSeconds) +
-               " s; the same line from " + std::to_string(s.spam) + " people is spam. " +
+               " s; the same line from " + std::to_string(s.spam) + " people is spam. At most " + std::to_string(s.ctcpTotal) +
+               " CTCP requests from everyone are answered in " + std::to_string(s.ctcpSeconds) + " s. " +
                (s.pace ? "Your own lines are paced so the server does not disconnect you." : "");
     }
     const auto count = guard.ignores(now).size();
@@ -369,7 +382,8 @@ constexpr Field kFields[] = {
     {"bytes", &Settings::bytes, 100, 100000}, {"byteSeconds", &Settings::byteSeconds, 1, 3600},
     {"repeats", &Settings::repeats, 2, 1000}, {"repeatSeconds", &Settings::repeatSeconds, 1, 3600},
     {"spam", &Settings::spam, 2, 1000}, {"spamSeconds", &Settings::spamSeconds, 1, 3600},
-    {"ctcps", &Settings::ctcps, 1, 1000}, {"ctcpSeconds", &Settings::ctcpSeconds, 1, 3600},
+    {"ctcps", &Settings::ctcps, 1, 1000}, {"ctcpTotal", &Settings::ctcpTotal, 1, 1000},
+    {"ctcpSeconds", &Settings::ctcpSeconds, 1, 3600},
     {"nicks", &Settings::nicks, 1, 1000}, {"nickSeconds", &Settings::nickSeconds, 1, 3600},
     {"cycles", &Settings::cycles, 1, 1000}, {"cycleSeconds", &Settings::cycleSeconds, 1, 3600},
     {"roomLines", &Settings::roomLines, 2, 10000}, {"roomSeconds", &Settings::roomSeconds, 1, 3600},

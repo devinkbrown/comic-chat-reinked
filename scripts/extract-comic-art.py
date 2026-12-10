@@ -59,11 +59,11 @@ def decode_registered_detail(data: bytes, offset: int, end: int):
     marker = data[end:end+8]
     if marker not in (b"CCHAT-HD", b"CCHAT-M1", b"CCHAT-Z3", b"CCHAT-Z1"):
         return None
-    limit = 16 * 1024 * 1024
+    limit = 64 * 1024 * 1024  # 8x (4K) remastered planes reach ~46 MB
     try:
         scale, size = struct.unpack_from("<II", data, end+8)
         width, height = struct.unpack_from("<ii", data, offset+18)
-        if scale not in (2, 4) or not (0 < width <= 8192 and 0 < height <= 8192):
+        if scale not in (2, 4, 8) or not (0 < width <= 8192 and 0 < height <= 8192):
             return None
         width *= scale
         height *= scale

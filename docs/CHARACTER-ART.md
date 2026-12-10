@@ -39,6 +39,18 @@ The packer uses lossless zlib compression when it reduces the stored file size. 
 
 Pixels are in bottom-up rows padded to four bytes. Mask bit 0 is black and bit 1 is white. Use `--raw-detail` to reproduce the uncompressed format for earlier HD-capable builds.
 
+## Character icons
+
+The icon in each AVB (member lists, character pickers and the title panel's
+cast) is a colour head cut from the character's own painting. After packing a
+character, rebuild its icon; the script needs only the standard library.
+
+```powershell
+python scripts/colour-icons.py --force path/to/character.avb
+```
+
+A whole-body character also needs a head box in the script's `HEADS` table.
+
 ## Verify
 
 ```powershell

@@ -82,8 +82,8 @@ never includes the computer's name, your user name, addresses or serial numbers.
 Every client watches for flooding and quietly ignores the flooder for three
 minutes, by host, so their other nicknames are ignored too: too many lines or
 too much text, the same line over and over (colours and poses don't hide it),
-the same line from several people at once, CTCP requests (which are then never
-answered), nick changes, and joining and leaving. While the whole room is
+the same line from several people at once, CTCP requests (capped per person
+and overall, then left unanswered), nick changes, and joining and leaving. While the whole room is
 flooded, people who joined in the last minute are held back. A line in the
 status window says who was ignored and why.
 
@@ -267,4 +267,3 @@ unofficial continuation and is not sponsored or endorsed by Microsoft. Use of
 Microsoft trademarks or logos must follow
 [Microsoft's Trademark & Brand Guidelines](https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks/usage/general).
 Any use of third-party trademarks or logos is subject to those third parties'
-policies.

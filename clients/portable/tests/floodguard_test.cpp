@@ -78,6 +78,18 @@ int main() {
     {   // CTCP, nick-change and join/leave floods.
         Guard guard;
         Verdict v;
+        {
+            // Clones on many hosts: only so many requests are let through,
+            // and replies to your own requests are not counted.
+            Guard crowd;
+            int answered = 0;
+            for (int n = 0; n < 40; ++n)
+                answered += !crowd.incoming(Event::ctcp, "k" + std::to_string(n), "k@host" + std::to_string(n), "VERSION",
+                                            t0 + milliseconds(n * 100)).drop;
+            CHECK(answered == Settings{}.ctcpTotal);
+            CHECK(!crowd.incoming(Event::ctcpReply, "r", "r@reply", "PING 1", t0 + seconds(5)).drop);
+            CHECK(!crowd.incoming(Event::ctcp, "later", "l@later", "VERSION", t0 + seconds(40)).drop);
+        }
         for (int i = 0; i < 4; ++i) v = guard.incoming(Event::ctcp, "c", "c@ctcp", "VERSION", t0 + seconds(i));
         CHECK(v.drop && v.reason == "CTCP requests");
         for (int i = 0; i < 4; ++i) v = guard.incoming(Event::nick, "n" + std::to_string(i), "n@nick", "n" + std::to_string(i + 1), t0 + seconds(i));

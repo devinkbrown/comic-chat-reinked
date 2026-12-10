@@ -224,6 +224,21 @@ inline Line nextLine(const QString& text,const Formats& formats,const QFont& fon
     if (!accepted) accepted=shape(text.mid(start,end-start),slice(formats,start,end-start),font);
     return {start,end-start,std::move(accepted)};
 }
+// The widest single word, shaped as nextLine measures it: a narrower line
+// would have to break the word apart.
+inline qreal longestWord(const QString& text,const Formats& formats,const QFont& font) {
+    const auto* s=text.utf16();
+    auto next=[](const ushort* p){return p+1;};
+    qreal widest=0;
+    for (int at=0;at<text.size();) {
+        const int start=int(classic_format::wordStart(s+at,next)-s);
+        const int end=int(classic_format::wordEnd(s+at,next)-s);
+        if (end<=start) break;
+        widest=std::max(widest,shape(text.mid(start,end-start),slice(formats,start,end-start),font)->lineAt(0).horizontalAdvance());
+        at=end;
+    }
+    return widest;
+}
 inline int following(const QString& text,int end) {
     const auto* data=text.utf16();
     return int(classic_format::wordStart(data+end,[](const ushort* p){return p+1;})-data);

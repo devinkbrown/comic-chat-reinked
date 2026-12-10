@@ -56,6 +56,8 @@ std::set<std::string> IrcSession::wantedCapabilities() const {
     if (authWanted()) wanted.insert({"draft/read-marker", "draft/message-redaction"});
     // Protected rooms attribute messages to accounts.
     if (!options_.account.empty()) wanted.insert({"account-notify", "account-tag"});
+    // Away members are marked in the member list.
+    if (events_.echo) wanted.insert("away-notify");
     return wanted;
 }
 
@@ -198,6 +200,11 @@ void IrcSession::tick() {
         history_.expire();
         if (events_.status) events_.status("The room history request timed out");
     }
+    if (events_.lag && registered_ && !closing_ && now - pinged_ >= std::chrono::seconds(30)) {
+        pinged_ = now;
+        pingToken_ = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+        writeLine("PING :cc-lag-" + std::to_string(pingToken_));
+    }
     while (!outbox_.empty() && !closing_) {
         const std::size_t bytes = outbox_.front().size() + 2;
         if (options_.flood && options_.flood->sendDelay(bytes).count() > 0) return;
@@ -326,6 +333,10 @@ void IrcSession::disconnected(const std::string& reason) {
     for (const auto& room : roster_.rooms()) roomEvent(room, events_.left, room);
     roster_.reset(nick_);
     pendingNames_.clear();
+    awayNicks_.clear();
+    pendingWho_.clear();
+    pingToken_ = 0;
+    pinged_ = {};
     profileRequests_.clear();
     backdropPairs_.clear();
     noteOperator();
@@ -401,7 +412,21 @@ void IrcSession::handle(const ircv3::Message& m) {
     }
     if (cmd == "CAP") return;
     if (cmd == "PING") { writeLine("PONG :" + param(0)); return; }
+    // The answer to the lag PING above.
+    if (cmd == "PONG" && !p.empty() && pingToken_ && param(p.size() - 1) == "cc-lag-" + std::to_string(pingToken_)) {
+        const long long now = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        const long long took = now - pingToken_;
+        pingToken_ = 0;
+        if (events_.lag) events_.lag(int(std::clamp<long long>(took, 0, 3600000)));
+        return;
+    }
+    if (events_.topicSet && cmd == "333" && p.size() >= 4 && !joinedRoom(param(1)).empty())
+        events_.topicSet(joinedRoom(param(1)), nickOf(param(2)), std::atoll(param(3).c_str()));
+    if (events_.topicSet && cmd == "TOPIC" && p.size() >= 2 && !joinedRoom(param(0)).empty())
+        events_.topicSet(joinedRoom(param(0)), nickOf(m.prefix), static_cast<long long>(std::time(nullptr)));
     if (cmd == "ERROR") { fail(param(0).empty() ? "The server ended the connection" : param(0)); return; }
+    if (events_.echo) echoLine(m, change);
     if (cmd == "001") {
         registered_ = true;
         registeredAt_ = std::chrono::steady_clock::now();
@@ -473,7 +498,8 @@ void IrcSession::handle(const ircv3::Message& m) {
                 if (options_.flood) options_.flood->reset();
                 backdropPairs_[fold(room)].reset();
                 roomEvent(room, events_.joined, room);
-                if (events_.status) events_.status("Joined " + room);
+                echo(Events::Echo::Where::room, Events::Echo::Kind::join, room, "Now talking in " + room);
+                if (events_.status && !events_.echo) events_.status("Joined " + room);
                 comicPeers_.clear();
                 selectRoom(channel());
             }
@@ -490,11 +516,15 @@ void IrcSession::handle(const ircv3::Message& m) {
             backdropPairs_.erase(fold(change.room));
             historyAsked_.erase(fold(change.room));
             roomEvent(change.room, events_.left, change.room);
-            if (events_.status) events_.status("Left " + change.room);
+            if (events_.status && !events_.echo)
+                events_.status(cmd == "KICK" ? who + " removed you from " + change.room +
+                                                   (param(2).empty() ? std::string() : " (" + param(2) + ")")
+                                             : "Left " + change.room);
             if (fold(historyRoom_) == fold(change.room)) selectRoom(channel());
         } else if (change.kind == Kind::member_left) {
             if (cmd == "PART") flooded(comic_flood::Event::part, m.prefix);
-            roomEvent(change.room, events_.userLeft, change.who, cmd == "KICK" ? param(2) : param(1));
+            if (cmd == "KICK" && events_.kicked) roomEvent(change.room, events_.kicked, who, change.who, param(2));
+            else roomEvent(change.room, events_.userLeft, change.who, cmd == "KICK" ? param(2) : param(1));
         }
         return;
     }
@@ -519,12 +549,12 @@ void IrcSession::handle(const ircv3::Message& m) {
         }
     }
     if (cmd == "INVITE" && p.size() >= 2) {
-        if (events_.status) events_.status(who + " invites you to " + param(1));
+        if (events_.status && !events_.echo) events_.status(who + " invites you to " + param(1));
         return;
     }
     if (cmd == "TOPIC" && p.size() >= 2 && !joinedRoom(param(0)).empty()) {
         if (events_.topic) roomEvent(joinedRoom(param(0)), events_.topic, who, param(1));
-        else if (events_.status) events_.status(who + " changed the topic of " + param(0) + " to: " + param(1));
+        else if (events_.status && !events_.echo) events_.status(who + " changed the topic of " + param(0) + " to: " + param(1));
         return;
     }
     if (cmd == "332" && p.size() >= 3 && !joinedRoom(param(1)).empty() && events_.topic) {
@@ -559,7 +589,9 @@ void IrcSession::handle(const ircv3::Message& m) {
     if (cmd == "MODE" && p.size() >= 2 && syntax_.is_channel(param(0))) {
         std::string text;
         for (size_t i = 1; i < p.size(); ++i) text += (i > 1 ? " " : "") + p[i];
-        if (events_.status) events_.status(who + " sets mode " + text + " on " + param(0));
+        const std::string room = joinedRoom(param(0));
+        if (!room.empty() && events_.modeChanged) roomEvent(room, events_.modeChanged, who, text);
+        else if (events_.status && !events_.echo) events_.status(who + " sets mode " + text + " on " + param(0));
         return;
     }
     // An operator removed a message (Onyx REDACT) in the room in focus.
@@ -616,8 +648,27 @@ void IrcSession::handle(const ircv3::Message& m) {
             text = text.substr(8);
             if (!text.empty() && text.back() == '\001') text.pop_back();
         } else if (!text.empty() && text.front() == '\001') {
-            // Other CTCP requests are answered only by scripts.
-            held_ = flooded(comic_flood::Event::ctcp, m.prefix, text);
+            // VERSION is always answered, as in mIRC: a script can add its own
+            // reply but cannot block this one. Others are answered by scripts.
+            held_ = flooded(cmd == "NOTICE" ? comic_flood::Event::ctcpReply : comic_flood::Event::ctcp, m.prefix, text);
+            if (!held_ && cmd == "PRIVMSG" && (text == "\001VERSION\001" || text == "\001VERSION") &&
+                m.prefix.find('!') != std::string::npos && fold(who) != fold(nick_))
+                queue("NOTICE " + who + " :\001VERSION " COMIC_CHAT_VERSION_REPLY "\001");
+            if (!held_ && cmd == "NOTICE" && events_.echo) {
+                std::string reply = text.substr(1);
+                if (!reply.empty() && reply.back() == '\001') reply.pop_back();
+                const auto space = reply.find(' ');
+                const std::string kind = reply.substr(0, space);
+                std::string value = space == std::string::npos ? std::string() : reply.substr(space + 1);
+                if (kind == "PING" && !value.empty()) {
+                    const long long sent = std::atoll(value.c_str());
+                    const long long now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::system_clock::now().time_since_epoch()).count();
+                    if (sent > 0 && now >= sent && now - sent < 3600000)
+                        value = std::to_string((now - sent) / 1000) + "." + std::to_string((now - sent) / 100 % 10) + " seconds";
+                }
+                echo(Events::Echo::Where::active, Events::Echo::Kind::ctcp, who, "[" + who + " " + kind + " reply]: " + value);
+            }
             return;
         }
         // Lines from servers and services (no user@host) are never held back.
@@ -642,6 +693,19 @@ void IrcSession::handle(const ircv3::Message& m) {
                 return;
             }
         }
+        // Your own private message or notice, echoed back: already shown.
+        if (own && room.empty() && !syntax_.is_channel(target) && fold(target) != fold(nick_)) return;
+        if (cmd == "NOTICE" && events_.echo) {
+            const std::string from = who.empty() ? options_.host : who;
+            if (!room.empty())
+                echo(Events::Echo::Where::room, Events::Echo::Kind::notice, room, text, from);
+            else
+                // Server notices stay in status; a person's follow you around.
+                echo(m.prefix.find('!') == std::string::npos ? Events::Echo::Where::status : Events::Echo::Where::active,
+                     Events::Echo::Kind::notice, from, text, from);
+            if (!room.empty() && events_.roomNotice) roomEvent(room, events_.roomNotice, from, text);
+            return;
+        }
         if (cmd == "PRIVMSG" && !room.empty()) {
             // A sealed message is never shown as text; ProtectedBridge opens it.
             if (ircv3::encrypted_room_message(m)) {
@@ -652,6 +716,8 @@ void IrcSession::handle(const ircv3::Message& m) {
         } else if (cmd == "PRIVMSG" && events_.privateMessage && fold(target) == fold(nick_) &&
                    m.prefix.find('!') != std::string::npos) {
             events_.privateMessage(who, text, action);
+        } else if (cmd == "NOTICE" && !room.empty() && events_.roomNotice) {
+            roomEvent(room, events_.roomNotice, who.empty() ? options_.host : who, text);
         } else if (events_.status) {
             const std::string from = who.empty() ? options_.host : who;
             events_.status((cmd == "NOTICE" ? "-" + from + "- " : "Private message from " + from + ": ") + text);
@@ -659,11 +725,178 @@ void IrcSession::handle(const ircv3::Message& m) {
         return;
     }
     // Other numerics: show the human-readable part.
-    if (!cmd.empty() && std::isdigit(static_cast<unsigned char>(cmd[0])) && p.size() > 1 && events_.status) {
+    if (!cmd.empty() && std::isdigit(static_cast<unsigned char>(cmd[0])) && p.size() > 1 && events_.status && !events_.echo) {
         std::string text;
         for (size_t i = 1; i < p.size(); ++i) text += (i > 1 ? " " : "") + p[i];
         events_.status(text);
     }
+}
+
+void IrcSession::echo(Events::Echo::Where where, Events::Echo::Kind kind, const std::string& target,
+                      const std::string& text, const std::string& who) {
+    if (events_.echo) events_.echo(Events::Echo{where, kind, target, who, text});
+}
+
+void IrcSession::ctcp(const std::string& nick, const std::string& command) {
+    if (!registered_ || nick.empty() || nick.find_first_of(" ,\r\n") != std::string::npos ||
+        command.empty() || command.find_first_of(" \r\n\001") != std::string::npos) return;
+    std::string body = command;
+    if (command == "PING")
+        body += " " + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                         std::chrono::system_clock::now().time_since_epoch()).count());
+    queue("PRIVMSG " + nick + " :\001" + body + "\001");
+}
+
+// Event lines as mIRC words them.
+void IrcSession::echoLine(const ircv3::Message& m, const ircv3::Session::Change& change) {
+    using Where = Events::Echo::Where;
+    using Kind = Events::Echo::Kind;
+    using Changed = ircv3::Session::Change::Kind;
+    const auto& p = m.parameters;
+    const std::string& cmd = m.command;
+    const std::string who = nickOf(m.prefix);
+    auto param = [&](size_t i) { return i < p.size() ? p[i] : std::string{}; };
+    const auto bang = m.prefix.find('!');
+    const std::string address = bang == std::string::npos ? std::string() : " (" + m.prefix.substr(bang + 1) + ")";
+    auto reason = [](const std::string& text) { return text.empty() ? std::string() : " (" + text + ")"; };
+    auto joined = [&](const std::string& name) {
+        for (const auto& room : roster_.rooms())
+            if (fold(room) == fold(name)) return room;
+        return std::string{};
+    };
+    const bool self = fold(who) == fold(nick_);
+
+    if (cmd == "JOIN") {
+        if (change.kind == Changed::member_joined)
+            echo(Where::room, Kind::join, change.room, who + address + " has joined " + change.room);
+        return;
+    }
+    if (cmd == "PART") {
+        if (change.kind == Changed::left)
+            echo(Where::status, Kind::part, change.room, "You have left " + change.room + reason(param(1)));
+        else if (change.kind == Changed::member_left)
+            echo(Where::room, Kind::part, change.room, change.who + address + " has left " + change.room + reason(param(1)));
+        return;
+    }
+    if (cmd == "KICK") {
+        if (change.kind == Changed::left)
+            echo(Where::status, Kind::kick, change.room, "You were kicked from " + change.room + " by " + who + reason(param(2)));
+        else if (change.kind == Changed::member_left)
+            echo(Where::room, Kind::kick, change.room, change.who + " was kicked by " + who + reason(param(2)));
+        return;
+    }
+    if (cmd == "QUIT") {
+        awayNicks_.erase(fold(who));
+        const std::string line = who + address + " Quit" + reason(param(0));
+        for (const auto& room : change.rooms) echo(Where::room, Kind::quit, room, line);
+        echo(Where::query, Kind::quit, who, line);
+        return;
+    }
+    if (cmd == "NICK") {
+        if (awayNicks_.erase(fold(who))) awayNicks_.insert(fold(param(0)));
+        // nick_ still holds the old name here.
+        const std::string line = self ? "Your nick is now " + param(0) : who + " is now known as " + param(0);
+        for (const auto& room : change.rooms) echo(Where::room, Kind::nick, room, line);
+        if (self) echo(Where::status, Kind::nick, {}, line);
+        else echo(Where::query, Kind::nick, who, line);
+        return;
+    }
+    if (cmd == "AWAY") {
+        const bool changed = param(0).empty() ? awayNicks_.erase(fold(who)) > 0
+                                              : awayNicks_.size() < 8192 && awayNicks_.insert(fold(who)).second;
+        if (changed && events_.memberChanged) events_.memberChanged();
+        return;
+    }
+    if (cmd == "MODE" && p.size() >= 2) {
+        std::string text;
+        for (size_t i = 1; i < p.size(); ++i) text += (i > 1 ? " " : "") + p[i];
+        const std::string room = joined(param(0));
+        if (!room.empty()) echo(Where::room, Kind::mode, room, who + " sets mode: " + text);
+        else echo(Where::status, Kind::mode, param(0), who + " sets mode: " + text);
+        return;
+    }
+    if (cmd == "TOPIC" && p.size() >= 2) {
+        const std::string room = joined(param(0));
+        if (!room.empty()) echo(Where::room, Kind::topic, room, who + " changes topic to '" + param(1) + "'");
+        return;
+    }
+    if (cmd == "INVITE" && p.size() >= 2) {
+        echo(Where::active, Kind::invite, who, who + address + " invites you to join " + param(1));
+        return;
+    }
+    if (cmd.size() != 3 || !std::isdigit(static_cast<unsigned char>(cmd[0])) || p.size() < 2) return;
+
+    // Numerics. p[0] is you.
+    const int number = std::atoi(cmd.c_str());
+    std::string rest;
+    for (size_t i = 1; i < p.size(); ++i) rest += (i > 1 ? " " : "") + p[i];
+    const std::string nick = param(1);
+    auto whois = [&](const std::string& text) { echo(Where::active, Kind::whois, nick, text); };
+    switch (number) {
+    case 332: {
+        const std::string room = joined(param(1));
+        if (!room.empty()) echo(Where::room, Kind::topic, room, "Topic is '" + param(2) + "'");
+        return;
+    }
+    case 333: {
+        const std::string room = joined(param(1));
+        const std::time_t at = std::time_t(std::atoll(param(3).c_str()));
+        char when[64] = {};
+        if (at > 0)
+            if (const std::tm* local = std::localtime(&at)) std::strftime(when, sizeof when, " on %a %b %d %H:%M", local);
+        if (!room.empty()) echo(Where::room, Kind::topic, room, "Set by " + nickOf(param(2)) + when);
+        return;
+    }
+    case 352:
+        // The WHO sent on joining, for who is away.
+        if (pendingWho_.count(fold(param(1)))) {
+            if (p.size() > 6 && !p[6].empty() && p[6][0] == 'G' && awayNicks_.size() < 8192) awayNicks_.insert(fold(p[5]));
+            else if (p.size() > 6) awayNicks_.erase(fold(p[5]));
+            return;
+        }
+        break;
+    case 315:
+        if (pendingWho_.erase(fold(param(1)))) {
+            if (events_.memberChanged) events_.memberChanged();
+            return;
+        }
+        break;
+    case 366: {
+        const std::string room = joined(param(1));
+        if (!room.empty() && caps_.enabled("away-notify") && pendingWho_.insert(fold(room)).second) queue("WHO " + room);
+        return;
+    }
+    case 353: case 324: case 329: case 321: case 322: case 323: case 730: case 731:
+        return;  // shown by the member list and dialogs
+    case 301: whois(nick + " is away: " + param(2)); return;
+    case 305: case 306: echo(Where::active, Kind::info, {}, param(1)); return;
+    case 311: case 314: whois(nick + " is " + param(2) + "@" + param(3) + " * " + param(5)); return;
+    case 312: whois(nick + " using " + param(2) + " " + param(3)); return;
+    case 317: {
+        const long long idle = std::atoll(param(2).c_str());
+        whois(nick + " has been idle " + (idle >= 60 ? std::to_string(idle / 60) + "mins " : std::string()) +
+              std::to_string(idle % 60) + "secs");
+        return;
+    }
+    case 318: whois(nick + " End of /WHOIS list."); return;
+    case 319: whois(nick + " on " + param(2)); return;
+    case 307: case 310: case 313: case 320: case 330: case 335: case 338: case 378: case 379: case 671: {
+        std::string tail;
+        for (size_t i = 2; i < p.size(); ++i) tail += " " + (number == 330 && i == 2 ? param(3) + " " + param(2) : p[i]);
+        if (number == 330) tail = " " + param(3) + " " + param(2);
+        whois(nick + tail);
+        return;
+    }
+    case 341: echo(Where::active, Kind::invite, nick, "Inviting " + param(1) + " to " + param(2)); return;
+    case 372: case 375: case 376: case 422: echo(Where::status, Kind::motd, {}, param(p.size() - 1)); return;
+    default: break;
+    }
+    if (number >= 400 && number < 600) {
+        // Refusals show where you are.
+        echo(registered_ ? Where::active : Where::status, Kind::error, nick, rest);
+        return;
+    }
+    echo(Where::status, Kind::info, {}, rest);
 }
 
 void IrcSession::listRooms() {

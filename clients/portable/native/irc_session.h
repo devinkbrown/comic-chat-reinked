@@ -148,6 +148,35 @@ public:
                            const std::vector<std::string>& arguments)> roomModes;
         // The server marked you away (305/306).
         std::function<void(bool away)> away;
+        // What else happens in the room (eventRoom()). Optional: unset, a
+        // kick comes through userLeft and the rest go to the status tab.
+        // kicked replaces userLeft for that member.
+        std::function<void(const std::string& by, const std::string& nick, const std::string& reason)> kicked;
+        std::function<void(const std::string& by, const std::string& change)> modeChanged;
+        std::function<void(const std::string& from, const std::string& text)> roomNotice;
+        // mIRC-style event lines, each with the window it belongs in. Set,
+        // joins, parts, quits, nick and mode changes, kicks, topics, notices,
+        // invites, CTCP replies and server numerics arrive here and are no
+        // longer also sent to status. Messages and private messages are not
+        // repeated here.
+        struct Echo {
+            // active: the window in front. query: only if one is open with target.
+            enum class Where { status, active, room, query };
+            enum class Kind { info, join, part, quit, nick, mode, kick, topic, notice, invite, whois, ctcp, error, motd };
+            Where where = Where::status;
+            Kind kind = Kind::info;
+            std::string target;  // the room or nick
+            std::string who;     // a notice's sender
+            std::string text;
+        };
+        std::function<void(const Echo&)> echo;
+        // A member's status or away state changed (needs echo).
+        std::function<void()> memberChanged;
+        // Who set the room's topic and when (seconds since 1970): after
+        // joining and on each change.
+        std::function<void(const std::string& room, const std::string& setter, long long when)> topicSet;
+        // The round trip to the server, measured every 30 seconds.
+        std::function<void(int milliseconds)> lag;
         // MONITOR: a watched person came online or left.
         std::function<void(const std::string& nick, bool online)> watched;
         // The account needs its two-factor code: ask for it, then call
@@ -231,6 +260,12 @@ public:
     bool ban(const std::string& nick, const std::string& reason = {});
     // A private message (Events::message does not echo it).
     void sendPrivate(const std::string& nick, const std::string& text);
+    // The member's status symbol in a joined room, or 0.
+    char symbol(const std::string& room, const std::string& nick) const { return roster_.symbol(room, nick); }
+    // Whether the server has said this person is away (away-notify and WHO).
+    bool isAway(const std::string& nick) const { return awayNicks_.count(fold(nick)) > 0; }
+    // A CTCP request ("PING", "VERSION", "TIME"); the reply comes to echo.
+    void ctcp(const std::string& nick, const std::string& command);
     // Away with a message, or back when it is empty.
     void setAway(const std::string& message);
     // Adds people to, or removes them from, MONITOR.
@@ -386,6 +421,13 @@ private:
         eventRoom_ = std::move(outer);
     }
     bool monitorSupported_ = false, watchSent_ = false;
+    std::set<std::string> awayNicks_, pendingWho_;
+    std::chrono::steady_clock::time_point pinged_{};  // the last lag PING
+    long long pingToken_ = 0;                          // 0: none waiting  // folded
+    void echo(Events::Echo::Where where, Events::Echo::Kind kind, const std::string& target,
+              const std::string& text, const std::string& who = {});
+    // The server lines that only make an event line (membership, numerics).
+    void echoLine(const ircv3::Message& m, const ircv3::Session::Change& change);
     void noteOperator();
     // A private comic data message ("# GetCharInfo" and the like): answered
     // and kept out of the status tab. True when it was one.

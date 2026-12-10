@@ -128,7 +128,10 @@ if not qt_app.disabled()
       install: true,
       install_dir: get_option('datadir') / 'comic-chat',
     )
-    art_lib = static_library('comic_chat_art', 'classic_art.cpp', link_with: woodring, dependencies: qt6_widgets)
+    # art_import.cpp reads users' own .avb and .bgb files at run time.
+    zlib = dependency('zlib')
+    art_lib = static_library('comic_chat_art', 'classic_art.cpp', 'art_import.cpp', link_with: woodring,
+      dependencies: [qt6_widgets, zlib])
     qt_print = dependency('qt6', modules: ['PrintSupport'], required: false)
     qt_media = dependency('qt6', modules: ['Multimedia'], version: '>=6.4', required: false)
     media_args = qt_media.found() ? ['-DCOMIC_CHAT_MULTIMEDIA'] : []
@@ -144,7 +147,7 @@ if not qt_app.disabled()
       app_resources = import('windows').compile_resources('comic-chat-portable.rc',
         depend_files: files('../windows/assets/remastered/comic-chat-app.ico'))
     endif
-    executable(
+    portable_app = executable(
       'comic-chat-portable',
       ['main.cpp', 'qt_dialogs.cpp', 'protected_room.cpp', 'fast_connect.cpp', 'armor_session.cpp', 'onyx_group.cpp', 'onyx_backup.cpp', 'onyx_directory.cpp', 'onyx_vault.cpp', 'onyx_members.cpp'],
       app_resources,
@@ -164,6 +167,11 @@ if not qt_app.disabled()
     art_test = executable('classic_art_test', 'tests/classic_art_test.cpp', link_with: [art_lib, pose_engine],
       dependencies: qt6_widgets, link_depends: art_bundle)
     test('classic_art', art_test, env: ['QT_QPA_PLATFORM=offscreen'])
+    # The run-time .avb/.bgb decoder against the bundle, and installing art.
+    art_import_test = executable('art_import_test', 'tests/art_import_test.cpp', link_with: [art_lib, pose_engine],
+      dependencies: qt6_widgets, link_depends: art_bundle,
+      cpp_args: ['-DCOMIC_CHAT_SOURCE="' + meson.project_source_root() / '..' / '..' + '"'])
+    test('art_import', art_import_test, env: ['QT_QPA_PLATFORM=offscreen'], timeout: 120)
     qt_irc_test = executable(
       'qt_irc_test',
       ['tests/qt_irc_test.cpp', 'qt_dialogs.cpp', 'protected_room.cpp', 'fast_connect.cpp', 'armor_session.cpp', 'onyx_group.cpp', 'onyx_backup.cpp', 'onyx_directory.cpp', 'onyx_vault.cpp', 'onyx_members.cpp'],
@@ -174,6 +182,71 @@ if not qt_app.disabled()
       install: false,
     )
     test('qt_irc', qt_irc_test, env: ['QT_QPA_PLATFORM=offscreen'])
+    # The native interfaces share one IRC session and the comic engine, which
+    # renders off screen with the same art and rules as the Qt client.
+    native_host = host_machine.system()
+    gtk4 = dependency('gtk4', version: '>=4.10', required: false)
+    if native_host == 'darwin' or (native_host in ['linux', 'freebsd'] and gtk4.found())
+      session_deps = [ircv3_dep, sysinfo_dep, armor_dep]
+      if native_host == 'freebsd'
+        session_deps += meson.get_compiler('cpp').find_library('c')
+      endif
+      native_session = declare_dependency(dependencies: session_deps,
+        link_with: static_library('comic_native_session', 'native/irc_session.cpp', dependencies: session_deps))
+      engine_deps = [qt6_widgets, ircv3_dep]
+      native_engine = declare_dependency(dependencies: engine_deps,
+        link_with: [static_library('comic_native_engine', 'native/comic_engine.cpp', dependencies: engine_deps,
+                                   link_with: [art_lib, pose_engine]), art_lib, pose_engine, woodring])
+      # Room calls run the Qt client's call engine; without Qt Multimedia the
+      # apps are built without them.
+      call_deps = [native_engine, qt6_widgets, qt_media, ircv3_dep, armor_dep]
+      native_call = declare_dependency(dependencies: call_deps,
+        link_with: static_library('comic_native_call', 'native/room_call.cpp', dependencies: call_deps,
+          cpp_args: qt_media.found() ? media_args + ['-DCOMIC_CHAT_NATIVE_CALLS'] : []))
+    endif
+
+    if native_host in ['linux', 'freebsd'] and gtk4.found()
+      # Protected Onyx rooms: the Qt client's protected room and device review,
+      # off screen, behind the GTK app's own windows.
+      executable('comic-chat-gtk',
+        ['native/gtk/main.cpp', 'native/protected_bridge.cpp', 'protected_room.cpp', 'armor_session.cpp', 'onyx_group.cpp', 'onyx_backup.cpp', 'onyx_directory.cpp', 'onyx_vault.cpp', 'onyx_members.cpp'],
+        dependencies: [native_call, native_engine, native_session, gtk4],
+        link_depends: art_bundle,
+        install: true,
+      )
+      install_data('native/gtk/comic-chat-gtk.desktop', install_dir: get_option('datadir') / 'applications')
+      install_data('../windows/assets/remastered/comic-chat-app.png', rename: 'comic-chat-gtk.png',
+                   install_dir: get_option('datadir') / 'pixmaps')
+    endif
+
+    if native_host == 'darwin'
+      # "Comic Chat.app" (AppKit and Network.framework) and "Comic Chat Qt.app".
+      add_languages('objcpp', native: false)
+      mac_app = executable('comic-chat-mac', 'native/macos/main.mm',
+        # The macOS SDK headers use enum arithmetic that C++26 rejects.
+        objcpp_args: ['-std=c++23', '-fobjc-arc'],
+        dependencies: [native_call, native_engine, native_session,
+                       dependency('appleframeworks', modules: ['Cocoa', 'Network', 'Security', 'UniformTypeIdentifiers'])],
+      )
+      app_icns = custom_target('app_icns',
+        input: ['macos/make-icns.sh', '../windows/assets/remastered/comic-chat-app.png'],
+        output: 'comic-chat.icns',
+        command: ['sh', '@INPUT0@', '@INPUT1@', '@OUTPUT@'],
+      )
+      foreach app : [['Comic Chat', 'io.github.comic-chat.mac', mac_app],
+                     ['Comic Chat Qt', 'io.github.comic-chat.portable', portable_app]]
+        custom_target(app[0].underscorify() + '_bundle',
+          input: ['macos/make-app.py', 'macos/Info.plist.in', app[2], app_icns, art_bundle],
+          output: app[0] + '.app',
+          command: [python, '@INPUT0@', '@OUTPUT@', app[0], app[1], meson.project_version(),
+                    '@INPUT1@', '@INPUT2@', '@INPUT3@', '@INPUT4@'],
+          build_by_default: true,
+          install: true,
+          install_dir: '.',
+        )
+      endforeach
+    endif
+
     if host_machine.system() in ['linux', 'freebsd']
       install_data('../windows/assets/remastered/comic-chat-app.png', rename: 'comic-chat-portable.png',
                    install_dir: get_option('datadir') / 'pixmaps')

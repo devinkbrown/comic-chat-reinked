@@ -7,11 +7,13 @@
 #include <QHash>
 #include <QImage>
 #include <QIcon>
+#include <QSet>
 #include <QStringList>
 #include <QVector>
 #include <map>
 
 class QPainter;
+class QJsonObject;
 struct ArtPose {
     float emotion{}, intensity{};
     int wireEmotion{};
@@ -46,13 +48,43 @@ public:
     void drawIcon(QPainter& painter,const QString& avatar,QRectF bounds);
     // The original registered AVB icon, as the 1996 client drew it.
     void drawOriginalIcon(QPainter& painter,const QString& avatar,QRectF bounds);
+    // Characters (.avb) and backdrops (.bgb) the user installed: the
+    // per-user folder ("art" in the application's data location) is read
+    // after the bundled art, and a bundled name wins over a file there.
+    static QString customArtFolder();
+    // Checks an .avb or .bgb, copies it into customArtFolder() (replacing an
+    // earlier copy, never a bundled name) and loads it here at once. Returns
+    // its name in avatars or backdrops, or an empty string and *error.
+    QString installArt(const QString& path, QString* error = nullptr);
+    // Loads files added to (or replaced in) customArtFolder() since this art
+    // was read, such as another window's installArt. True when any were.
+    bool refreshCustomArt();
     ArtActor directed(const QString& avatar, const classic_wire::Display& display, bool matchingAvatar, ArtActor previous) const;
     void drawActor(QPainter& painter, const ArtActor& actor, classic_panel::Rect target, bool facingLeft = false);
     void drawBackdrop(QPainter& painter, const QString& name, QRect target, classic_panel::Camera camera);
 private:
     std::map<QString,ArtPack> packs_;
-    QCache<QString,QImage> images_{64 * 1024};
+    // Lower-case bundled names and wire names, which custom art cannot take.
+    QSet<QString> bundled_;
+    // Custom art loaded: file -> its size and time, and name -> file.
+    QHash<QString,QString> customStamps_, customFiles_;
+    // Packs replaced by a newer install stay alive: actors point into them.
+    std::vector<std::map<QString,ArtPack>::node_type> retired_;
+    void loadBundled();
+    bool buildPack(const QString& key, const QJsonObject& entry, ArtPack& pack) const;
+    void addPack(const QString& key, const QString& kind, ArtPack pack);
+    QString loadCustomFile(const QString& file, QString* error);
+    // Decoded planes, in KiB: an 8x (4K) plane alone is up to ~50 MB.
+    QCache<QString,QImage> images_{768 * 1024};
     std::map<QString,QImage> portraits_;
+    // Drawings and white outlines scaled for the screen (enlarged poses).
+    QCache<QString,QImage> sprites_{192 * 1024};
+    QImage coverage(const QString& plane, int upscale, QSize size);
+    const QImage* outline(const QString& plane, int upscale, QSize size);
+    const QImage* painting(const QString& name, QSize size, const QString& edge = {}, int upscale = 1);
+    // Draws a pose with smooth edges; false when it is shown at original size
+    // or has no remastered painting, which keep the 1996 raster operations.
+    bool drawSmoothActor(QPainter& painter, const ArtActor& actor, QRect head, QRect body);
     const QImage* image(const QString& name);
     // The remastered neutral face, cut out on transparency, or null when the
     // character has only original art.

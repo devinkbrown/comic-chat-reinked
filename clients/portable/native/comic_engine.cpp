@@ -116,7 +116,7 @@ Image ComicEngine::renderPage() {
     return toImage(image, d->scale);
 }
 
-void ComicEngine::setDark(bool dark) {
+void ComicEngine::setDark(bool dark, std::uint32_t page) {
     QPalette palette = QApplication::style()->standardPalette();
     if (dark) {
         palette.setColor(QPalette::Window, QColor(32, 32, 32));
@@ -124,12 +124,17 @@ void ComicEngine::setDark(bool dark) {
         palette.setColor(QPalette::Text, QColor(235, 235, 235));
         palette.setColor(QPalette::WindowText, QColor(235, 235, 235));
     }
+    if (page) {
+        palette.setColor(QPalette::Window, QColor::fromRgb(page));
+        palette.setColor(QPalette::Base, QColor::fromRgb(page));
+    }
     QApplication::setPalette(palette);
     d->canvas->setPalette(palette);
     d->canvas->update();
 }
 
 void ComicEngine::setBubbleStyle(int style) { d->canvas->setBubbleStyle(style); }
+void ComicEngine::setNames(int place, bool colour, bool time) { d->canvas->setNames(place, colour, time); }
 void ComicEngine::setComicFont(const std::string& family, double points) {
     if (family.empty() || !(points >= 6 && points <= 72)) return;
     QFont font(q(family));
@@ -150,6 +155,15 @@ std::vector<std::string> ComicEngine::backdrops() const {
     for (const auto& name : d->canvas->artwork().backdrops) out.push_back(s(name));
     return out;
 }
+
+bool ComicEngine::installArt(const std::string& path, std::string& error) {
+    QString why;
+    const bool ok = !d->canvas->installArt(q(path), &why).isEmpty();
+    error = ok ? std::string() : s(why);
+    return ok;
+}
+bool ComicEngine::refreshArt() { return d->canvas->refreshArt(); }
+std::string ComicEngine::customArtFolder() { return s(ClassicArt::customArtFolder()); }
 
 void ComicEngine::beginChannel(const std::string& localNick) {
     d->canvas->beginChannel(q(localNick));

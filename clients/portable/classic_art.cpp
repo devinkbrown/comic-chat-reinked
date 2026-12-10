@@ -1,13 +1,18 @@
 #include "classic_art.h"
+#include "art_import.h"
 #include "../windows/pose_selector.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPainter>
+#include <QRegularExpression>
 #include <QResource>
+#include <QSaveFile>
+#include <QStandardPaths>
 #include <numbers>
 
 namespace {
@@ -46,6 +51,11 @@ QIcon ClassicArt::uiIcon(const QString& name) {
 }
 
 ClassicArt::ClassicArt() {
+    loadBundled();
+    refreshCustomArt();
+}
+
+void ClassicArt::loadBundled() {
     if (!mountArt()) return;
     QFile titleFile(":/classic/titles.json");
     if (titleFile.open(QIODevice::ReadOnly)) {
@@ -64,42 +74,185 @@ ClassicArt::ClassicArt() {
     for (auto it = catalog.begin(); it != catalog.end(); ++it) {
         const auto entry = it.value().toObject();
         ArtPack pack;
-        pack.icon=entry.value("icon").toString();
-        pack.wireName=entry.value("wireName").toString(it.key());
-        pack.flags = entry.value("flags").toInt();
-        for (const auto value : entry.value("records").toArray()) {
-            const auto row = value.toObject();
-            const auto anchors = row.value("anchors").toArray();
-            const auto size = row.value("size").toArray();
-            const auto table = row.value("table").toString();
-            ArtPose pose;
-            pose.wireEmotion = row.value("emotion").toInt();
-            pose.emotion = fileEmotion(pose.wireEmotion);
-            pose.intensity = row.value("intensity").toInt() / 255.f;
-            pose.cx = anchors.at(0).toInt(); pose.cy = anchors.at(1).toInt();
-            pose.dx = anchors.at(2).toInt(); pose.dy = anchors.at(3).toInt();
-            pose.faceX = table.startsWith("faces") ? anchors.at(4).toInt() : pose.cx;
-            pose.faceY = table.startsWith("faces") ? anchors.at(5).toInt() : pose.cy;
-            pose.size = {size.at(0).toInt(), size.at(1).toInt()};
-            pose.drawing = row.value("drawing").toString(); pose.mask = row.value("mask").toString();
-            pose.aura = row.value("aura").toString(); pose.drawingHD = row.value("drawingHD").toString();
-            pose.maskHD = row.value("maskHD").toString(); pose.auraHD = row.value("auraHD").toString();
-            auto& records = table.startsWith("faces") ? pack.faces : pack.bodies;
-            // An AVB ditto record reuses the preceding pose's drawing planes.
-            if (pose.drawing.isEmpty() && !records.isEmpty()) {
-                const auto& prior = records.back();
-                pose.drawing = prior.drawing; pose.mask = prior.mask; pose.aura = prior.aura;
-                pose.drawingHD = prior.drawingHD; pose.maskHD = prior.maskHD; pose.auraHD = prior.auraHD;
-                pose.size = prior.size;
-            }
-            if (pose.size.width <= 0 || pose.size.height <= 0) return;
-            records.push_back(std::move(pose));
-        }
-        if (entry.value("kind").toString() == "backdrop") backdrops << it.key();
-        else if (pack.wireName!=it.key()) alternateAvatars << it.key();
-        else avatars << it.key();
-        packs_.emplace(it.key(),std::move(pack));
+        if (!buildPack(it.key(), entry, pack)) return;
+        bundled_ << it.key().toLower() << pack.wireName.toLower();
+        addPack(it.key(), entry.value("kind").toString(), std::move(pack));
     }
+}
+
+bool ClassicArt::buildPack(const QString& key, const QJsonObject& entry, ArtPack& pack) const {
+    pack.icon=entry.value("icon").toString();
+    pack.wireName=entry.value("wireName").toString(key);
+    pack.flags = entry.value("flags").toInt();
+    for (const auto value : entry.value("records").toArray()) {
+        const auto row = value.toObject();
+        const auto anchors = row.value("anchors").toArray();
+        const auto size = row.value("size").toArray();
+        const auto table = row.value("table").toString();
+        ArtPose pose;
+        pose.wireEmotion = row.value("emotion").toInt();
+        pose.emotion = fileEmotion(pose.wireEmotion);
+        pose.intensity = row.value("intensity").toInt() / 255.f;
+        pose.cx = anchors.at(0).toInt(); pose.cy = anchors.at(1).toInt();
+        pose.dx = anchors.at(2).toInt(); pose.dy = anchors.at(3).toInt();
+        pose.faceX = table.startsWith("faces") ? anchors.at(4).toInt() : pose.cx;
+        pose.faceY = table.startsWith("faces") ? anchors.at(5).toInt() : pose.cy;
+        pose.size = {size.at(0).toInt(), size.at(1).toInt()};
+        pose.drawing = row.value("drawing").toString(); pose.mask = row.value("mask").toString();
+        pose.aura = row.value("aura").toString(); pose.drawingHD = row.value("drawingHD").toString();
+        pose.maskHD = row.value("maskHD").toString(); pose.auraHD = row.value("auraHD").toString();
+        auto& records = table.startsWith("faces") ? pack.faces : pack.bodies;
+        // An AVB ditto record reuses the preceding pose's drawing planes.
+        if (pose.drawing.isEmpty() && !records.isEmpty()) {
+            const auto& prior = records.back();
+            pose.drawing = prior.drawing; pose.mask = prior.mask; pose.aura = prior.aura;
+            pose.drawingHD = prior.drawingHD; pose.maskHD = prior.maskHD; pose.auraHD = prior.auraHD;
+            pose.size = prior.size;
+        }
+        if (pose.size.width <= 0 || pose.size.height <= 0) return false;
+        records.push_back(std::move(pose));
+    }
+    return true;
+}
+
+void ClassicArt::addPack(const QString& key, const QString& kind, ArtPack pack) {
+    if (kind == "backdrop") backdrops << key;
+    else if (pack.wireName!=key) alternateAvatars << key;
+    else avatars << key;
+    packs_.emplace(key,std::move(pack));
+}
+
+QString ClassicArt::customArtFolder() {
+    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/art");
+}
+
+namespace {
+// Custom art keeps its file's base name, which is also announced on IRC
+// ("# Appears as name"): one short word.
+bool customName(const QString& name) {
+    static const QRegularExpression word(QStringLiteral("^[a-z0-9_][a-z0-9_.-]{0,63}$"));
+    return word.match(name).hasMatch();
+}
+// Decoded planes of custom art, by SHA-256, for every ClassicArt.
+QHash<QString,QByteArray>& customBlobs() {
+    static QHash<QString,QByteArray> blobs;
+    return blobs;
+}
+// Decoded catalog entries of custom files, by file and stamp, so each page's
+// art does not decode the same file again.
+QHash<QString,std::pair<QString,QJsonObject>>& customEntries() {
+    static QHash<QString,std::pair<QString,QJsonObject>> entries;
+    return entries;
+}
+QString stampOf(const QFileInfo& info) {
+    return QString::number(info.size()) + u'@' + QString::number(info.lastModified().toMSecsSinceEpoch());
+}
+}
+
+QString ClassicArt::loadCustomFile(const QString& file, QString* error) {
+    auto failed = [&](const QString& why) { if (error) *error = why; return QString(); };
+    const QFileInfo info(file);
+    const QString path = info.absoluteFilePath(), name = info.completeBaseName().toLower();
+    const QString suffix = info.suffix().toLower();
+    if (suffix != "avb" && suffix != "bgb") return failed(QStringLiteral("Comic Chat art files end in .avb or .bgb."));
+    if (!customName(name))
+        return failed(QStringLiteral("Name the file with letters, digits, '_', '-' or '.' (up to 64), such as mychar.avb."));
+    if (bundled_.contains(name))
+        return failed(QStringLiteral("\u201c%1\u201d is the name of built-in art. Rename the file and try again.").arg(name));
+    const QString owner = customFiles_.value(name);
+    if (!owner.isEmpty() && owner != path && QFileInfo::exists(owner))
+        return failed(QStringLiteral("Art named \u201c%1\u201d is already installed from %2.").arg(name, QFileInfo(owner).fileName()));
+    const QString stamp = stampOf(info);
+    if (customStamps_.value(path) == stamp && packs_.contains(name)) return name;
+    if (info.size() > art_import::maxFileBytes) return failed(QStringLiteral("The file is too large."));
+    QJsonObject entry;
+    auto& cache = customEntries();
+    if (auto hit = cache.constFind(path); hit != cache.cend() && hit->first == stamp) {
+        entry = hit->second;
+    } else {
+        QFile in(path);
+        if (!in.open(QIODevice::ReadOnly)) return failed(in.errorString());
+        QString why;
+        auto decoded = art_import::decode(in.read(art_import::maxFileBytes + 1), name, &why);
+        if (!decoded) return failed(QStringLiteral("This is not a Comic Chat art file it can read (%1).").arg(why));
+        for (auto it = decoded->blobs.cbegin(); it != decoded->blobs.cend(); ++it) customBlobs().insert(it.key(), it.value());
+        entry = decoded->entry;
+        cache.insert(path, {stamp, entry});
+    }
+    ArtPack pack;
+    if (!buildPack(name, entry, pack) || pack.bodies.isEmpty())
+        return failed(QStringLiteral("The file has no poses that can be drawn."));
+    if (auto old = packs_.find(name); old != packs_.end()) {
+        avatars.removeAll(name);
+        alternateAvatars.removeAll(name);
+        backdrops.removeAll(name);
+        portraits_.erase(name);
+        retired_.push_back(packs_.extract(old));
+    }
+    addPack(name, entry.value("kind").toString(), std::move(pack));
+    customStamps_.insert(path, stamp);
+    customFiles_.insert(name, path);
+    return name;
+}
+
+bool ClassicArt::refreshCustomArt() {
+    const QDir folder(customArtFolder());
+    if (!folder.exists()) return false;
+    const qsizetype before = avatars.size() + backdrops.size();
+    bool changed = false;
+    for (const auto& info : folder.entryInfoList({"*.avb", "*.bgb", "*.AVB", "*.BGB"}, QDir::Files, QDir::Name)) {
+        const QString path = info.absoluteFilePath();
+        if (customStamps_.value(path) == stampOf(info)) continue;
+        QString why;
+        if (loadCustomFile(path, &why).isEmpty()) {
+            customStamps_.insert(path, stampOf(info));  // reported once, not on every refresh
+            qWarning("Comic Chat art %s was not loaded: %s", qUtf8Printable(info.fileName()), qUtf8Printable(why));
+        } else {
+            changed = true;
+        }
+    }
+    return changed || avatars.size() + backdrops.size() != before;
+}
+
+QString ClassicArt::installArt(const QString& path, QString* error) {
+    auto failed = [&](const QString& why) { if (error) *error = why; return QString(); };
+    const QFileInfo source(path);
+    const QString suffix = source.suffix().toLower(), name = source.completeBaseName().toLower();
+    if (suffix != "avb" && suffix != "bgb")
+        return failed(QStringLiteral("Choose a Comic Chat character (.avb) or background (.bgb) file."));
+    if (!customName(name))
+        return failed(QStringLiteral("Name the file with letters, digits, '_', '-' or '.' (up to 64), such as mychar.avb."));
+    if (bundled_.contains(name))
+        return failed(QStringLiteral("\u201c%1\u201d is the name of built-in art. Rename the file and try again.").arg(name));
+    if (!source.isFile()) return failed(QStringLiteral("The file could not be found."));
+    if (source.size() > art_import::maxFileBytes) return failed(QStringLiteral("The file is too large."));
+    QFile in(path);
+    if (!in.open(QIODevice::ReadOnly)) return failed(in.errorString());
+    const QByteArray data = in.read(art_import::maxFileBytes + 1);
+    // Check it before it goes into the folder.
+    QString why;
+    const auto decoded = art_import::decode(data, name, &why);
+    if (!decoded) return failed(QStringLiteral("This is not a Comic Chat art file it can read (%1).").arg(why));
+    ArtPack pack;
+    if (!buildPack(name, decoded->entry, pack) || pack.bodies.isEmpty())
+        return failed(QStringLiteral("The file has no poses that can be drawn."));
+    const QString folder = customArtFolder();
+    if (!QDir().mkpath(folder)) return failed(QStringLiteral("Could not create %1.").arg(QDir::toNativeSeparators(folder)));
+    const QString target = folder + u'/' + name + u'.' + suffix;
+    if (QFileInfo(target).canonicalFilePath() != source.canonicalFilePath()) {
+        QSaveFile out(target);
+        if (!out.open(QIODevice::WriteOnly) || out.write(data) != data.size() || !out.commit())
+            return failed(QStringLiteral("Could not copy the file into %1: %2").arg(QDir::toNativeSeparators(folder), out.errorString()));
+    }
+    // A character and a backdrop cannot share a name.
+    const QString other = folder + u'/' + name + (suffix == "avb" ? ".bgb" : ".avb");
+    if (QFileInfo::exists(other)) QFile::remove(other);
+    for (auto it = decoded->blobs.cbegin(); it != decoded->blobs.cend(); ++it) customBlobs().insert(it.key(), it.value());
+    // Loaded again even when an earlier copy had the same size and time.
+    const QFileInfo installed(target);
+    customEntries().insert(installed.absoluteFilePath(), {stampOf(installed), decoded->entry});
+    customStamps_.remove(installed.absoluteFilePath());
+    return loadCustomFile(target, error);
 }
 
 ArtActor ClassicArt::select(const QString& avatar, const std::vector<ClassicExpression>& emotions, ArtActor previous) const {
@@ -163,7 +316,10 @@ classic_panel::Body ArtActor::dimensions() const {
 const QImage* ClassicArt::image(const QString& name) {
     if (name.isEmpty()) return nullptr;
     if (auto cached = images_.object(name)) return cached;
-    auto bitmap = QImage(":/classic/" + name, "BMP").convertToFormat(QImage::Format_RGB32);
+    // Installed art first; its planes are named by content like the bundle's.
+    const auto custom = customBlobs().constFind(name);
+    auto bitmap = (custom != customBlobs().cend() ? QImage::fromData(*custom, "BMP") : QImage(":/classic/" + name, "BMP"))
+                      .convertToFormat(QImage::Format_RGB32);
     if (bitmap.isNull()) return nullptr;
     const int cost = static_cast<int>(bitmap.sizeInBytes()/1024) + 1;
     if (!images_.insert(name,new QImage(std::move(bitmap)),cost)) return nullptr;
@@ -212,6 +368,111 @@ const QImage* ClassicArt::portrait(const QString& avatar, const ArtPack& pack) {
     return &out;
 }
 
+QImage ClassicArt::coverage(const QString& plane, int upscale, QSize size) {
+    const QImage* source = image(plane);
+    if (!source) return {};
+    // Black marks coverage. Round off the stair steps of the 1996 planes, which
+    // the detail planes keep as 4 pixel blocks: enlarge, soften, then firm the
+    // edge up again before scaling to size.
+    QImage cover = source->convertToFormat(QImage::Format_Grayscale8);
+    cover.invertPixels();
+    const QSize big = cover.size() * upscale;
+    const int blocks = upscale > 1 ? 5 : 4;
+    cover = cover.scaled(big, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                .scaled(big / blocks, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                .scaled(big, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                .convertToFormat(QImage::Format_Grayscale8);
+    for (int y = 0; y < cover.height(); ++y) {
+        uchar* line = cover.scanLine(y);
+        for (int x = 0; x < cover.width(); ++x) line[x] = uchar(qBound(0, (line[x] - 128) * 3 + 128, 255));
+    }
+    return cover.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_Grayscale8);
+}
+
+const QImage* ClassicArt::outline(const QString& plane, int upscale, QSize size) {
+    const QString key = plane + u'@' + QString::number(size.width()) + u'x' + QString::number(size.height());
+    if (auto cached = sprites_.object(key)) return cached;
+    const QImage cover = coverage(plane, upscale, size);
+    if (cover.isNull()) return nullptr;
+    QImage white(size, QImage::Format_ARGB32_Premultiplied);
+    for (int y = 0; y < size.height(); ++y) {
+        const uchar* in = cover.constScanLine(y);
+        auto* out = reinterpret_cast<QRgb*>(white.scanLine(y));
+        for (int x = 0; x < size.width(); ++x) out[x] = qRgba(in[x], in[x], in[x], in[x]);
+    }
+    const int cost = int(white.sizeInBytes() / 1024) + 1;
+    if (!sprites_.insert(key, new QImage(std::move(white)), cost)) return nullptr;
+    return sprites_.object(key);
+}
+
+const QImage* ClassicArt::painting(const QString& name, QSize size, const QString& edge, int upscale) {
+    const QString key = name + u'|' + edge + u'@' + QString::number(size.width()) + u'x' + QString::number(size.height());
+    if (auto cached = sprites_.object(key)) return cached;
+    const QImage* source = image(name);
+    if (!source) return nullptr;
+    QImage scaled = source->scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                        .convertToFormat(QImage::Format_RGB32);
+    // Fade the ink to white outside the rounded silhouette, so blocky edges
+    // painted up to the old 4 pixel mask come out smooth.
+    const QImage cover = edge.isEmpty() ? QImage() : coverage(edge, upscale, size);
+    if (!cover.isNull()) {
+        for (int y = 0; y < size.height(); ++y) {
+            const uchar* in = cover.constScanLine(y);
+            auto* line = reinterpret_cast<QRgb*>(scaled.scanLine(y));
+            for (int x = 0; x < size.width(); ++x) {
+                const int k = in[x];
+                if (k == 255) continue;
+                auto ink = [k](int c) { return 255 - (255 - c) * k / 255; };
+                line[x] = qRgb(ink(qRed(line[x])), ink(qGreen(line[x])), ink(qBlue(line[x])));
+            }
+        }
+    }
+    const int cost = int(scaled.sizeInBytes() / 1024) + 1;
+    if (!sprites_.insert(key, new QImage(std::move(scaled)), cost)) return nullptr;
+    return sprites_.object(key);
+}
+
+bool ClassicArt::drawSmoothActor(QPainter& painter, const ArtActor& actor, QRect headRect, QRect bodyRect) {
+    const auto& torso = actor.pack->bodies[actor.body];
+    const ArtPose* head = actor.face < 0 ? nullptr : &actor.pack->faces[actor.face];
+    auto pixels = [&](QRect dest) { return painter.deviceTransform().mapRect(QRectF(dest)).size().toSize(); };
+    auto enlarged = [&](const ArtPose& pose, QRect dest) {
+        const QSize size = pixels(dest);
+        return !pose.drawingHD.isEmpty() && (size.width() > pose.size.width || size.height() > pose.size.height) &&
+               size.width() <= 4096 && size.height() <= 4096;
+    };
+    if (!enlarged(torso, bodyRect) || (head && !enlarged(*head, headRect))) return false;
+    painter.save();
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    auto cover = [&](QRect dest, const QString& base, const QString& detail) {
+        if (base.isEmpty() && detail.isEmpty()) return;
+        const bool fine = !detail.isEmpty();
+        if (const auto* white = outline(fine ? detail : base, fine ? 1 : 4, pixels(dest))) {
+            painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+            painter.drawImage(QRectF(dest), *white);
+        }
+    };
+    cover(bodyRect, torso.aura, torso.auraHD);
+    if (head) cover(headRect, head->aura, head->auraHD);
+    auto draw = [&](const ArtPose& pose, QRect dest, bool mask) {
+        if (mask) cover(dest, pose.mask, pose.maskHD);
+        const bool fine = !pose.maskHD.isEmpty();
+        if (const auto* art = painting(pose.drawingHD, pixels(dest), fine ? pose.maskHD : pose.mask, fine ? 1 : 4)) {
+            painter.setCompositionMode(QPainter::CompositionMode_Multiply);
+            painter.drawImage(QRectF(dest), *art);
+        }
+    };
+    if (!head) draw(torso, bodyRect, false);
+    else {
+        const int flags = actor.pack->flags;
+        if (flags & 4) draw(torso, bodyRect, flags & 2);
+        draw(*head, headRect, flags & 1);
+        if (!(flags & 4)) draw(torso, bodyRect, flags & 2);
+    }
+    painter.restore();
+    return true;
+}
+
 void ClassicArt::drawIcon(QPainter& painter,const QString& avatar,QRectF bounds) {
     const auto* pack=avatarPack(avatar);
     if (!pack) return;
@@ -235,7 +496,10 @@ void ClassicArt::drawOriginalIcon(QPainter& painter,const QString& avatar,QRectF
     if (!pack) return;
     if (const auto* icon=image(pack->icon)) {
         const auto size=icon->size().scaled(bounds.size().toSize(),Qt::KeepAspectRatio);
+        painter.save();
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
         painter.drawImage(QRectF(bounds.center()-QPointF(size.width()/2.,size.height()/2.),size),*icon);
+        painter.restore();
     }
 }
 
@@ -260,6 +524,7 @@ void ClassicArt::drawActor(QPainter& painter, const ArtActor& actor, classic_pan
         painter.translate(2*full.x()+full.width()+(deviceScale>0 ? 1/deviceScale : 0),0);
         painter.scale(-1,1);
     }
+    if (drawSmoothActor(painter,actor,headRect,bodyRect)) { painter.restore(); return; }
     painter.setRenderHint(QPainter::Antialiasing,false);
     painter.setRenderHint(QPainter::SmoothPixmapTransform,false);
     auto plane = [&](const ArtPose& pose, QRect dest, const QString& base, const QString& detail, QPainter::CompositionMode op) {

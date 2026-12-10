@@ -1,4 +1,5 @@
 #pragma once
+#include "native/text_themes.h"
 #include "classic_art.h"
 #include "classic_text.h"
 #include "comic_data.h"
@@ -17,6 +18,8 @@
 #include <QTextBoundaryFinder>
 #include <QTimer>
 #include <QDateTime>
+#include <QLinearGradient>
+#include <cmath>
 #include <QFontMetrics>
 #include <QPainter>
 #include <QPainterPath>
@@ -234,6 +237,10 @@ public:
     qsizetype messageCount() const { return messages.size(); }
     const QString& poseAt(qsizetype index) const { return messages.at(index).mood; }
     const ClassicArt& artwork() const { return art; }
+    // A character or backdrop file added to the user's art folder and to
+    // this page (ClassicArt::installArt); other pages pick it up with refreshArt.
+    QString installArt(const QString& path, QString* error) { return art.installArt(path, error); }
+    bool refreshArt() { return art.refreshCustomArt(); }
     // Called when someone arrives, leaves or is renamed.
     std::function<void()> castChanged;
     // The people in the room, in the order they arrived.
@@ -265,8 +272,19 @@ public:
         art.drawActor(painter,actor,{x,y,x+w,y+h});
     }
     // Speech balloons: 0 classic, 1 rounded, 2 square, 3 soft.
+    // Characters' names: where they go (0 above the head, 1 at the feet, 2 on
+    // a strip along the bottom, 3 not at all), in nick colours, with the time.
+    void setNames(int place,bool colour,bool time) {
+        namePlace=std::clamp(place,0,3); nameColour=colour; nameTime=time; update();
+    }
     int bubbleStyle() const { return bubbles; }
-    void setBubbleStyle(int style) { bubbles=std::clamp(style,0,3); update(); }
+    // The shapes differ in size, so the panels are laid out again.
+    void setBubbleStyle(int style) {
+        const int chosen=std::clamp(style,0,3);
+        if (chosen==bubbles) return;
+        bubbles=chosen;
+        reflow();
+    }
     // Panels per row: 0 picks as many as fit (the original rule, with the
     // smallest panel set by panelSize), or a fixed count from 1 to 8.
     int panelColumns() const { return fixedColumns; }
@@ -299,6 +317,18 @@ public:
     const QString& currentBackdrop() const { return backdrop; }
     int panelCount() const { return panels.size(); }
     QRect titleRect() const {return {18,18,cellSize,cellSize};}
+    // Pixels covered by more than one balloon, over every panel as drawn in
+    // the chosen style: 0 when no balloon touches another.
+    long long balloonOverlap() const {
+        long long total=0;
+        for (const auto& panel : panels) {
+            if (panel.captions.size()<2) continue;
+            const QSize extent(panel.height,panel.height);
+            const auto bodies=placedBodies(panel,extent,panel.speakers,panel.order).first;
+            total+=covered(panel.captions,bodies,extent);
+        }
+        return total;
+    }
     const QString& documentTitle() const {return title;}
     void setComicFont(const QFont& chosen) {
         setFont(chosen);
@@ -380,6 +410,13 @@ public:
     QRect panelRect(int i) const {const auto& p=panels.at(i);return {p.x,p.y,p.height,p.height};}
     int panelActorCount(int i) const {return int(panels.at(i).actors.size());}
     int panelBalloonCount(int i) const {return int(panels.at(i).captions.size());}
+    // The text of each row of a panel's balloons, as it was broken.
+    QStringList panelBalloonRows(int i) const {
+        QStringList rows;
+        for (const auto& caption:panels.at(i).captions)
+            for (const auto& row:caption.lines) rows<<row.layout->text().trimmed();
+        return rows;
+    }
     const QString& segmentText(int i) const {return segments.at(i).text;}
     const comic_text::Formats& segmentFormats(int i) const {return segments.at(i).formats;}
     int segmentCount() const {return int(segments.size());}
@@ -392,8 +429,8 @@ public:
                 for (int i=0;i<cap.lines.size();++i) {
                     const auto& layout=*cap.lines[i].layout;
                     const auto row=layout.lineAt(0);
-                    const qreal x=qreal(cap.origin.x+cap.widths[i+1].left)/twips;
-                    const qreal y=baseline+(i+1)*fontMetrics().height()-row.ascent();
+                    const qreal x=qreal(cap.origin.x+cap.widths[i].left)/twips;
+                    const qreal y=baseline+i*fontMetrics().height()-row.ascent();
                     if (!QRectF(x,y,row.naturalTextWidth(),row.height()).contains(local)) continue;
                     const int cursor=row.xToCursor(local.x()-x,QTextLine::CursorOnCharacter);
                     for (const auto& run:layout.formats()) {
@@ -474,7 +511,9 @@ protected:
             const QRect bounds(panel.x,panel.y,panel.height,panel.height);
             const QRect visible = bounds.intersected(event->rect());
             if (visible.isEmpty()) continue;
-            const qreal dpr = devicePixelRatioF();
+            // The target's own scale: a hidden canvas rendered into a high
+            // density image (the native apps) reports 1 for itself.
+            const qreal dpr = std::max(devicePixelRatioF(), std::abs(painter.deviceTransform().m11()));
             QImage image((visible.size() * dpr).expandedTo(QSize(1,1)),QImage::Format_RGB32);
             image.setDevicePixelRatio(dpr);
             image.fill(Qt::white);
@@ -488,7 +527,6 @@ protected:
 
 private:
     struct Caption {
-        QString heading;
         QVector<comic_text::Line> lines;
         std::vector<woodring::Line> widths;
         QPainterPath outline, dashed;
@@ -507,21 +545,16 @@ private:
         std::vector<classic_panel::Speaker> speakers;
         std::vector<int> order;
     };
+    int namePlace{0};
+    bool nameColour{true},nameTime{false};
     static constexpr int twips = 15; // 1440 TWIPS / 96 Qt logical pixels per inch.
 
     Caption measure(const ComicMessage& message, int col) const {
         Caption caption;
-        QFont headingFont = font();
-        headingFont.setBold(true);
-        const QFontMetrics headings(headingFont);
-        QString heading = message.who;
-        if (message.timestamp.isValid()) heading += "  " + message.timestamp.toLocalTime().toString("HH:mm");
-        caption.heading = headings.elidedText(heading, Qt::ElideRight, col);
         auto appendWidth = [&](int width) {
             const int clipped = std::min(width, col) * twips;
             caption.widths.push_back({(col * twips - clipped) / 2, clipped});
         };
-        appendWidth(headings.horizontalAdvance(caption.heading));
         int start=0;
         do {
             const auto row=comic_text::nextLine(message.text,message.formats,font(),start,col);
@@ -554,38 +587,158 @@ private:
         if (art.avatars.contains(choice)) return choice;
         return cast.value(key);
     }
+    // The largest comic lettering that fits the box, wrapping between words.
+    QFont fitted(const QString& text,const QRectF& box,qreal largest,qreal smallest) const {
+        QFont lettering=font();
+        lettering.setBold(true);
+        for (qreal size=largest;;size-=1) {
+            lettering.setPixelSize(std::max(1,qRound(size)));
+            const QRect used=QFontMetrics(lettering).boundingRect(box.toRect(),Qt::AlignCenter|Qt::TextWordWrap,text);
+            if (size<=smallest || (used.width()<=box.width() && used.height()<=box.height())) return lettering;
+        }
+    }
+    // Centred lettering with an ink outline, as on a comic book cover.
+    static void drawLettering(QPainter& p,const QFont& lettering,const QRectF& box,const QString& text,
+                              const QColor& fill,const QColor& ink,qreal outline) {
+        const QFontMetricsF metrics(lettering);
+        QStringList lines;
+        QString line;
+        for (const auto& word:text.split(u' ',Qt::SkipEmptyParts)) {
+            const QString joined=line.isEmpty() ? word : line+u' '+word;
+            if (!line.isEmpty() && metrics.horizontalAdvance(joined)>box.width()) { lines<<line; line=word; }
+            else line=joined;
+        }
+        if (!line.isEmpty()) lines<<line;
+        QPainterPath letters;
+        qreal y=box.center().y()-metrics.lineSpacing()*lines.size()/2+metrics.ascent();
+        for (const auto& each:lines) {
+            const QString shown=metrics.elidedText(each,Qt::ElideRight,box.width());
+            letters.addText(QPointF(box.center().x()-metrics.horizontalAdvance(shown)/2,y),lettering,shown);
+            y+=metrics.lineSpacing();
+        }
+        p.strokePath(letters,QPen(ink,outline,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+        p.fillPath(letters,fill);
+    }
+    static QPainterPath starShape(QPointF centre,qreal radius,qreal inner,int points) {
+        QPolygonF corners;
+        for (int i=0;i<points*2;++i) {
+            const qreal angle=i*3.14159265358979323846/points-3.14159265358979323846/2;
+            const qreal reach=i%2 ? radius*inner : radius;
+            corners<<centre+QPointF(std::cos(angle)*reach,std::sin(angle)*reach);
+        }
+        QPainterPath path;
+        path.addPolygon(corners);
+        path.closeSubpath();
+        return path;
+    }
+    // The cover: the room's own backdrop, the title across the top and the
+    // cast as framed portraits, named in the colours used above their heads.
     void drawTitle(QPainter& p) {
         p.save();
-        p.setClipRect(0,0,cellSize,cellSize);
-        p.fillRect(0,0,cellSize,cellSize,Qt::white);
-        p.setPen(Qt::black);
-        const int side=cellSize*twips;
-        QFont titleFont=font(), shout=font();
-        const int balloon=font().pixelSize()>0 ? -font().pixelSize()*twips : -qRound(font().pointSizeF()*20);
-        titleFont.setPixelSize(std::max(1,qRound(-classic_panel::titleFontHeight(side,-576,balloon,true)/qreal(twips))));
-        shout.setPixelSize(std::max(1,qRound(-classic_panel::titleFontHeight(side,-252,balloon,false)/qreal(twips))));
-        p.setFont(titleFont);
-        const int flags=Qt::AlignTop|Qt::AlignHCenter|Qt::TextWordWrap;
-        const QRect titleBox(0,100/twips,cellSize,cellSize/2);
-        const auto measured=QFontMetrics(titleFont).boundingRect(titleBox,flags,title);
-        p.drawText(titleBox,flags,title);
-        p.setFont(shout);
-        const QFontMetrics metrics(shout);
-        const int y=measured.y()+measured.height();
-        p.drawText(QRect(0,y,cellSize,metrics.height()),Qt::AlignHCenter|Qt::AlignTop,art.starring);
-        const auto rows=classic_panel::castRows(side,(y+metrics.height())*twips,metrics.height()*twips);
-        const auto stars=castNames(std::max(0,rows.capacity));
-        int longest=0;
-        for (const auto& nick:stars) longest=std::max(longest,metrics.horizontalAdvance(nick)*twips);
-        const int left=classic_panel::castLeft(side,longest);
-        int top=rows.firstTop;
-        for (const auto& nick:stars) {
-            art.drawIcon(p,starAvatar(nick.toCaseFolded()),QRectF(left/qreal(twips),(top+(rows.height-500)/2)/qreal(twips),500./twips,500./twips));
-            const int textLeft=(left+600)/twips;
-            const QRect textBox(textLeft,top/twips,cellSize-textLeft,rows.height/twips);
-            p.drawText(textBox,Qt::AlignLeft|Qt::AlignVCenter,metrics.elidedText(nick,Qt::ElideRight,textBox.width()));
-            top+=rows.height;
+        const QRect frame(0,0,cellSize,cellSize);
+        p.setClipRect(frame);
+        p.fillRect(frame,QColor(0xf4,0xee,0xdd));
+        art.drawBackdrop(p,backdrop,frame,{0,1,false});
+        p.fillRect(frame,QColor(255,255,255,70));
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setRenderHint(QPainter::TextAntialiasing);
+        const qreal u=cellSize/100.;
+        const QColor ink(0x14,0x12,0x10);
+
+        const QRectF masthead(0,0,cellSize,29*u);
+        QLinearGradient red(masthead.topLeft(),masthead.bottomLeft());
+        red.setColorAt(0,QColor(0xd9,0x2b,0x34));
+        red.setColorAt(1,QColor(0x93,0x12,0x22));
+        p.fillRect(masthead,red);
+        p.fillRect(QRectF(0,masthead.bottom(),cellSize,1.2*u),ink);
+        const QRectF titleBox=masthead.adjusted(4*u,2*u,-4*u,-4*u);
+        drawLettering(p,fitted(title,titleBox,12*u,6*u),titleBox,title,Qt::white,ink,1.8*u);
+
+        const QRectF ribbon(24*u,25*u,52*u,10*u);
+        p.setPen(QPen(ink,0.8*u));
+        p.setBrush(QColor(0xff,0xcc,0x33));
+        p.drawRoundedRect(ribbon,5*u,5*u);
+        const QString shout=art.starring.toUpper();
+        const QRectF shoutBox=ribbon.adjusted(7*u,1*u,-7*u,-1*u);
+        drawLettering(p,fitted(shout,shoutBox,6.5*u,4*u),shoutBox,shout,ink,ink,0);
+        p.setPen(QPen(ink,0.5*u));
+        p.setBrush(Qt::white);
+        for (const qreal x:{ribbon.left()+4.5*u,ribbon.right()-4.5*u})
+            p.drawPath(starShape({x,ribbon.center().y()},2.6*u,0.45,5));
+
+        const QStringList everyone=castNames(int(roster.size()));
+        const int shown=std::min<int>(9,int(everyone.size()));
+        if (shown>0) {
+            const int columns=shown==3 || shown>4 ? 3 : std::min(shown,2);
+            const int rows=(shown+columns-1)/columns;
+            const QRectF area(2*u,37*u,cellSize-4*u,61*u);
+            const qreal width=area.width()/columns,height=area.height()/rows;
+            const qreal pill=std::min(8.5*u,height*0.3);
+            const qreal face=std::max(4*u,std::min({width-5*u,height-pill*0.65-1.5*u,34*u}));
+            QFont naming=font();
+            naming.setBold(true);
+            naming.setPixelSize(std::max(1,qRound(pill*0.66)));
+            const QFontMetricsF metrics(naming);
+            for (int i=0;i<shown;++i) {
+                const QString& nick=everyone.at(i);
+                const int row=i/columns;
+                const int inRow=std::min(columns,shown-row*columns);
+                const qreal left=area.left()+(area.width()-inRow*width)/2+(i%columns)*width;
+                const qreal top=area.top()+row*height+(height-face-pill*0.65)/2;
+                const QRectF portrait(left+(width-face)/2,top,face,face);
+                const QColor colour=nameColour
+                    ? QColor::fromRgb(comic_native::nickColour(comic_native::kTextThemes[0],nick.toStdString()))
+                    : QColor(ink);
+                p.setPen(Qt::NoPen);
+                p.setBrush(QColor(0,0,0,70));
+                p.drawEllipse(portrait.translated(0.8*u,1.2*u));
+                p.setBrush(Qt::white);
+                p.drawEllipse(portrait);
+                p.save();
+                QPainterPath window;
+                window.addEllipse(portrait);
+                p.setClipPath(window,Qt::IntersectClip);
+                art.drawIcon(p,starAvatar(nick.toCaseFolded()),portrait.adjusted(face*.06,face*.06,-face*.06,-face*.06));
+                p.restore();
+                p.setRenderHint(QPainter::Antialiasing);
+                p.setBrush(Qt::NoBrush);
+                p.setPen(QPen(colour,std::max<qreal>(1,face*.075)));
+                p.drawEllipse(portrait);
+                p.setPen(QPen(ink,std::max<qreal>(1,0.55*u)));
+                p.drawEllipse(portrait.adjusted(-face*.04,-face*.04,face*.04,face*.04));
+                const QString name=metrics.elidedText(nick,Qt::ElideRight,width-3*u);
+                const qreal wide=std::min(width-1*u,metrics.horizontalAdvance(name)+3.5*u);
+                const QRectF plate(portrait.center().x()-wide/2,portrait.bottom()-pill*0.35,wide,pill);
+                p.setPen(QPen(ink,std::max<qreal>(1,0.5*u)));
+                p.setBrush(Qt::white);
+                p.drawRoundedRect(plate,pill/2,pill/2);
+                p.setFont(naming);
+                p.setPen(colour);
+                p.drawText(plate,Qt::AlignCenter,name);
+                // You are the lead.
+                if (nick.toCaseFolded()==self) {
+                    p.setPen(QPen(ink,0.5*u));
+                    p.setBrush(QColor(0xff,0xcc,0x33));
+                    p.drawPath(starShape(portrait.topRight()+QPointF(-face*.12,face*.14),face*.17,0.48,5));
+                }
+            }
+            if (everyone.size()>shown) {
+                const QRectF chip(cellSize-18*u,ribbon.top()+u,15*u,8*u);
+                p.setPen(QPen(ink,0.5*u));
+                p.setBrush(ink);
+                p.drawRoundedRect(chip,4*u,4*u);
+                QFont more=font();
+                more.setBold(true);
+                more.setPixelSize(std::max(1,qRound(5*u)));
+                p.setFont(more);
+                p.setPen(Qt::white);
+                p.drawText(chip,Qt::AlignCenter,QStringLiteral("+%1").arg(everyone.size()-shown));
+            }
         }
+        p.setRenderHint(QPainter::Antialiasing,false);
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(Qt::black,2));
+        p.drawRect(frame.adjusted(1,1,-1,-1));
         p.restore();
     }
     QHash<QString,classic_wire::Display> pendingDisplay;
@@ -675,6 +828,33 @@ private:
         for (auto& message : messages) assign(message);
         reflow();
     }
+    // Pixels where one balloon, tail included, lies on another.
+    long long covered(const QVector<Caption>& captions,const std::vector<classic_panel::Body>& bodies,QSize extent) const {
+        QVector<QPainterPath> shapes;
+        for (const auto& caption : captions) {
+            const bool shaped=(bubbles==1 || bubbles==2) && caption.mode!=classic_wire::Mode::action;
+            shapes.push_back(shaped ? shapedOutline(caption,bodies[caption.actor].top,bubbles==1) : caption.outline);
+        }
+        auto filled=[](const QPainterPath& shape,const QRect& area) {
+            QImage image(area.size(),QImage::Format_Grayscale8);
+            image.fill(0);
+            QPainter p(&image);
+            p.translate(-area.topLeft());
+            p.fillPath(shape,Qt::white);
+            return image;
+        };
+        long long total=0;
+        for (int i=1;i<shapes.size();++i)
+            for (int j=0;j<i;++j) {
+                const QRect area=(shapes[i].boundingRect()&shapes[j].boundingRect()).toAlignedRect()&QRect(QPoint(),extent);
+                if (area.isEmpty()) continue;
+                const QImage one=filled(shapes[i],area),two=filled(shapes[j],area);
+                for (int y=0;y<area.height();++y)
+                    for (int x=0;x<area.width();++x)
+                        total+=one.constScanLine(y)[x]>127 && two.constScanLine(y)[x]>127;
+            }
+        return total;
+    }
     // Qt supplies measured Unicode runs. Placement, route clearance, contour
     // registration and docking use the original upward-positive TWIPS.
     bool fit(Panel& panel, int w, bool force) {
@@ -737,11 +917,20 @@ private:
                         widest=std::max(widest,fontMetrics().horizontalAdvance(word)*twips);
                     return widest;
                 },random);
+            // Room for the longest word, up to the whole panel's width.
+            const int needed=std::min(qCeil(comic_text::longestWord(message.text,message.formats,font())),
+                                      (free.right-free.left-200)/twips);
+            if (const int least=needed*twips+200; estimate.right-estimate.left<least) {
+                estimate.left=std::clamp(estimate.left-(least-(estimate.right-estimate.left))/2,free.left,free.right-least);
+                estimate.right=estimate.left+least;
+            }
             if (force) estimate={free.left,free.right};
             const auto space=classic_panel::interveningBox(free,estimate,int(captions.size()),
                 [&](int i) { return captions[i].mode==classic_wire::Mode::action ? classic_panel::Span{-100000000,100000000} : classic_panel::routeAllowance(captions[i].arrow,captions[i].route,arrow); },
                 [&](int i) { return captions[i].cloud; });
             if (space.right-space.left <= 200) return false;
+            // Squeezed by its neighbours: this one starts a new panel instead.
+            if (!force && (space.right-space.left-200)/twips<needed) return false;
             auto caption=measure(message,std::max(1,(space.right-space.left-200)/twips));
             const auto cloud=woodring::bounds(caption.widths,lineHeight,0,50,message.mode);
             caption.mode=message.mode;
@@ -780,6 +969,8 @@ private:
                 caption.outline.cubicTo(toQt(points[j]),toQt(points[j+1]),toQt(points[j+2]));
             caption.outline.closeSubpath();
         }
+        // No balloon may lie on another: this line takes a new panel instead.
+        if (!force && captions.size()>1 && covered(captions,bodies,{w,panel.height})>0) return false;
         panel.speakers=std::move(speakers);
         panel.order=order;
         panel.captions=std::move(captions);
@@ -804,7 +995,7 @@ private:
         // space for the trailing ellipsis on the last permitted text line.
         ComicMessage part=input;
         const int col=std::max(1,width-22);
-        const int maxLines=std::max(1,classic_panel::continuationLines(width*twips/2-60,fontMetrics().height()*twips)-1);
+        const int maxLines=std::max(1,classic_panel::continuationLines(width*twips/2-60,fontMetrics().height()*twips));
         while (!part.reaction && !part.text.isEmpty()) {
             int start=0,cut=0;
             for (int i=0;i<maxLines && start<part.text.size();++i) {
@@ -950,6 +1141,75 @@ private:
         tail.closeSubpath();
         return shape.united(tail);
     }
+    // Who each character is. Above the head is between it and the balloon; the
+    // colours are the ones the text windows give each nick.
+    void drawNames(QPainter& painter,const Panel& panel,const std::vector<classic_panel::Body>& bodies,QSize extent) const {
+        if (panel.order.empty() || namePlace==3) return;
+        const bool strip=namePlace==2;
+        QFont nameFont=font();
+        nameFont.setBold(true);
+        if (nameFont.pointSizeF()>0) nameFont.setPointSizeF(nameFont.pointSizeF()*0.85);
+        const QFontMetrics metrics(nameFont);
+        constexpr int margin=5,gap=6;
+        const int widest=std::max(1,(extent.width()-2*margin)/int(panel.order.size())-gap);
+        struct Name { QString text; QColor colour; int centre{},left{},width{},head{}; };
+        std::vector<Name> labels;
+        for (int n : panel.order) {
+            const auto& who=segments[panel.actors[n]].who;
+            QString text=who;
+            const auto& stamp=segments[panel.actors[n]].timestamp;
+            if (nameTime && stamp.isValid()) {
+                const QString timed=who+"  "+stamp.toLocalTime().toString("HH:mm");
+                if (metrics.horizontalAdvance(timed)<=widest) text=timed;
+            }
+            text=metrics.elidedText(text,Qt::ElideRight,widest);
+            // The strip is dark, so it takes the dark theme's colours.
+            const QColor colour=nameColour
+                ? QColor::fromRgb(comic_native::nickColour(comic_native::kTextThemes[strip?1:0],who.toStdString()))
+                : QColor(strip?Qt::white:Qt::black);
+            labels.push_back({text,colour,bodies[n].x+bodies[n].width/2,0,
+                              metrics.horizontalAdvance(text),-bodies[n].top});
+        }
+        // Over their characters, then pushed apart and kept inside the frame.
+        std::sort(labels.begin(),labels.end(),[](const Name& a,const Name& b){return a.centre<b.centre;});
+        int edge=margin;
+        for (auto& label:labels) {
+            label.left=std::max(edge,label.centre-label.width/2);
+            edge=label.left+label.width+gap;
+        }
+        edge=extent.width()-margin;
+        for (auto it=labels.rbegin();it!=labels.rend();++it) {
+            it->left=std::min(it->left,edge-it->width);
+            edge=it->left-gap;
+        }
+        const int foot=extent.height()-metrics.descent()-margin;
+        if (strip) painter.fillRect(QRect(0,extent.height()-metrics.height()-2*margin,extent.width(),metrics.height()+2*margin),
+                                    QColor(15,17,22,215));
+        for (const auto& label:labels) {
+            if (strip) {
+                painter.setFont(nameFont);
+                painter.setPen(label.colour);
+                painter.drawText(QPointF(label.left,foot),label.text);
+                continue;
+            }
+            int baseline=namePlace==1 ? foot : label.head+2;
+            // Never across the words of a balloon that hangs low.
+            if (namePlace==0) for (const auto& caption:panel.captions) {
+                const int left=caption.cloud.left/twips,right=caption.cloud.right/twips;
+                if (label.left<right && label.left+label.width>left)
+                    baseline=std::max(baseline,-caption.cloud.bottom/twips+metrics.ascent()+1);
+            }
+            baseline=std::clamp(baseline,metrics.ascent()+margin,extent.height()-metrics.descent()-margin);
+            QPainterPath letters;
+            letters.addText(QPointF(label.left,baseline),nameFont,label.text);
+            painter.setPen(QPen(Qt::white,4,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawPath(letters);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(label.colour);
+            painter.drawPath(letters);
+        }
+    }
     void drawPanel(QPainter& painter, const Panel& panel, QSize extent) {
         const QRect frame(QPoint(0,0),extent);
         const auto [bodies, camera] = placedBodies(panel,extent,panel.speakers,panel.order);
@@ -987,19 +1247,16 @@ private:
             painter.setBrush(fill);
             for (auto ellipse:caption.bubbles) painter.drawEllipse(ellipse);
             painter.setPen(Qt::black);
-            QFont heading = font();
-            heading.setBold(true);
-            painter.setFont(heading);
-            qreal baseline=-qreal(caption.origin.y)/twips+fontMetrics().ascent();
-            painter.drawText(QPointF(x + qreal(caption.widths.front().left)/twips,baseline), caption.heading);
             painter.setFont(font());
+            qreal baseline=-qreal(caption.origin.y)/twips+fontMetrics().ascent();
             for (int j = 0; j < caption.lines.size(); ++j) {
-                baseline += fontMetrics().height();
                 const auto& row=caption.lines[j];
-                row.layout->draw(&painter,QPointF(x+qreal(caption.widths[j+1].left)/twips,
+                row.layout->draw(&painter,QPointF(x+qreal(caption.widths[j].left)/twips,
                                                   baseline-row.layout->lineAt(0).ascent()));
+                baseline += fontMetrics().height();
             }
         }
+        drawNames(painter,panel,bodies,extent);
         painter.setPen(QPen(Qt::black,2));
         painter.setBrush(Qt::NoBrush);
         painter.drawRect(frame.adjusted(1,1,-1,-1));

@@ -111,8 +111,9 @@ def main():
             entry["wireName"] = path.stem
             catalog[local_id] = entry
             if icon := meta.get("icon"):
-                plane = read_planes(data, {"image_offsets": [icon["offset"]], "image_formats": [icon["format"]],
-                                           "palette_types": [icon["palette"]]}, meta.get("global_palette_rgb"))["drawing"]
+                planes = read_planes(data, {"image_offsets": [icon["offset"]], "image_formats": [icon["format"]],
+                                            "palette_types": [icon["palette"]]}, meta.get("global_palette_rgb"))
+                plane = planes.get("drawingHD", planes["drawing"])
                 entry["icon"] = hashlib.sha256(plane).hexdigest() + ".bmp"
                 add(entry["icon"], plane)
             for record in report["pose_records"]:

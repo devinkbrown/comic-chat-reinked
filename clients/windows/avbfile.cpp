@@ -688,7 +688,8 @@ private:
 	inline static CRegisteredDrawing* s_newest = nullptr;
 	inline static CRegisteredDrawing* s_oldest = nullptr;
 	inline static size_t s_resident = 0;
-	static constexpr size_t cacheLimit = 64 * 1024 * 1024;
+	// 8x remastered planes reach ~46 MB decoded; keep a room's cast resident.
+	static constexpr size_t cacheLimit = 384 * 1024 * 1024;
 
 	void Unlink() {
 		if (m_newer) m_newer->m_older = m_older;
@@ -741,8 +742,9 @@ private:
 
 
 	void LoadDetail(CAvatarStream* stream, DWORD scale, DWORD bytes, DWORD stored, bool mask, bool compressed) {
-		const DWORD limit = 16 * 1024 * 1024;
-		if ((scale != 2 && scale != 4) || bytes == 0 || bytes > limit || stored == 0 || stored > limit ||
+		// Remastered art stores detail at 2x, 4x or (4K) 8x the base drawing.
+		const DWORD limit = static_cast<DWORD>(classic_asset::maxPixelBytes);
+		if ((scale != 2 && scale != 4 && scale != 8) || bytes == 0 || bytes > limit || stored == 0 || stored > limit ||
 				GetWidth() <= 0 || GetHeight() <= 0 || GetWidth() > 8192 || GetHeight() > 8192)
 			return;
 		const int w = GetWidth() * scale;

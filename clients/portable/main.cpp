@@ -27,6 +27,7 @@
 #include <QSettings>
 #include <QStyleHints>
 #include <QStyleFactory>
+#include <QProxyStyle>
 #include <QTabBar>
 #include <QTextBrowser>
 #include <QToolTip>
@@ -41,7 +42,7 @@
 #include <functional>
 #include <QMessageBox>
 #include <optional>
-#include "private_inbox.h"
+#include <QStyledItemDelegate>
 #include <QPushButton>
 #include <QToolBar>
 #include <QToolButton>
@@ -57,6 +58,10 @@
 #include <QStyle>
 #include <QAction>
 #include <QFileDialog>
+#include <QFileInfo>
+#include <QMimeData>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QFontDialog>
 #include <QPdfWriter>
 #include <QSaveFile>
@@ -211,6 +216,53 @@ protected:
     }
 };
 
+// The member list's names: the status mark in its own colour, names in their
+// conversation colour in plain-text mode, and anyone away greyed.
+class MemberDelegate final : public QStyledItemDelegate {
+public:
+    static constexpr int NickRole = Qt::UserRole, AwayRole = Qt::UserRole + 1, StatusRole = Qt::UserRole + 2;
+    const comic_native::TextTheme* theme = nullptr;  // set in plain-text mode
+    using QStyledItemDelegate::QStyledItemDelegate;
+    void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override {
+        QStyleOptionViewItem item = option;
+        initStyleOption(&item, index);
+        const QString shown = item.text, nick = index.data(NickRole).toString();
+        const bool list = item.decorationPosition == QStyleOptionViewItem::Left;
+        const bool away = index.data(AwayRole).toBool();
+        item.text.clear();
+        const QWidget* widget = item.widget;
+        QStyle* style = widget ? widget->style() : QApplication::style();
+        style->drawControl(QStyle::CE_ItemViewItem, &item, painter, widget);
+        // A portrait wears its status as a badge; a plain member has none.
+        if (const QString status = index.data(StatusRole).toString(); !list && !status.isEmpty() && status != "glyphs/member-say")
+            ClassicArt::uiIcon(status).paint(painter, QRect(item.rect.center().x() + 10, item.rect.top() + 26, 18, 18));
+        const QString mark = shown.left(shown.size() - nick.size());
+        // The selection is a pale wash, so a chosen name keeps its own colour.
+        QColor colour = item.palette.color(QPalette::Text);
+        if (theme) colour = QColor::fromRgb(QRgb(theme->classic ? theme->text : comic_native::nickColour(*theme, nick.toStdString())));
+        if (away) colour = theme ? QColor::fromRgb(QRgb(theme->muted)) : item.palette.color(QPalette::Disabled, QPalette::Text);
+        painter->save();
+        painter->setFont(item.font);
+        QRect bounds = list ? item.rect.adjusted(item.icon.isNull() ? 12 : item.decorationSize.width() + 10, 0, -2, 0) : QRect(item.rect.left() + 2, item.rect.bottom() - 20, item.rect.width() - 4, 18);
+        QFont bold = item.font;
+        bold.setBold(true);
+        const int markWidth = mark.isEmpty() ? 0 : QFontMetrics(bold).horizontalAdvance(mark);
+        const QString name = item.fontMetrics.elidedText(nick, Qt::ElideRight, bounds.width() - markWidth);
+        if (!list) bounds.translate((bounds.width() - markWidth - item.fontMetrics.horizontalAdvance(name)) / 2, 0);
+        if (!mark.isEmpty()) {
+            const QChar symbol = mark.front();
+            painter->setPen(symbol == '+' ? QColor(0x007aff) : symbol == '%' ? QColor(0x2aa5b8)
+                            : symbol == '@' ? QColor(0x28a745) : symbol == '&' ? QColor(0xff9500) : QColor(0xff3b30));
+            painter->setFont(bold);
+            painter->drawText(bounds, Qt::AlignLeft | Qt::AlignVCenter, mark);
+            painter->setFont(item.font);
+        }
+        painter->setPen(colour);
+        painter->drawText(bounds.adjusted(markWidth, 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, name);
+        painter->restore();
+    }
+};
+
 // Help > About: the app and its version above, and below a rule the butterfly
 // beside the release's dedication to the former MSN staff.
 static QDialog* aboutDialog(QWidget* parent) {
@@ -300,6 +352,7 @@ public:
         : redactionCache(std::move(moderationDirectory)), backupLocation(std::move(backupLocation)) {
         setWindowTitle("Comic Chat — portable preview");
         QApplication::setWindowIcon(ClassicArt::uiIcon("comic-chat-app"));
+        setAcceptDrops(true);  // .avb and .bgb files install as art
         // Qt widget and screen geometry both use device-independent pixels.
         QScreen *screen = QGuiApplication::screenAt(QCursor::pos());
         if (!screen) screen = QGuiApplication::primaryScreen();
@@ -308,7 +361,7 @@ public:
         setGeometry(QStyle::alignedRect(Qt::LeftToRight, Qt::AlignCenter, preferredSize(available.size()), available));
         // The original's layout: room tabs over the comic or text view and the
         // say box; the members, your character and the emotion wheel beside it.
-        auto *splitter = new QSplitter;
+        auto *splitter = mainSplitter = new QSplitter;
         splitter->setChildrenCollapsible(false);
 
         auto *center = new QWidget;
@@ -319,14 +372,43 @@ public:
         roomTabs->setObjectName("roomTabs");
         roomTabs->setDocumentMode(true);
         roomTabs->setExpanding(false);
-        roomTabs->setDrawBase(true);
-        roomTabs->addTab(ClassicArt::uiIcon("icons/chatdoc"), tr("Status"));
+        // macOS shortens tab names by default; show them whole and scroll instead.
+        roomTabs->setElideMode(Qt::ElideNone);
+        roomTabs->setUsesScrollButtons(true);
+        roomTabs->setDrawBase(false);
+        roomTabs->addTab(ClassicArt::uiIcon("glyphs/textmode"), tr("Status"));
         // Each room's tab closes it (leaves the room); the status tab stays.
         roomTabs->setTabsClosable(true);
         roomTabs->setTabButton(0, QTabBar::RightSide, nullptr);
         roomTabs->setTabButton(0, QTabBar::LeftSide, nullptr);
-        connect(roomTabs, &QTabBar::tabCloseRequested, this, [this](int tab) { leaveRoom(tab - 1); });
+        connect(roomTabs, &QTabBar::tabCloseRequested, this, [this](int tab) {
+            if (tab - 1 < pages.size()) leaveRoom(tab - 1);
+            else closeQuery(tab - 1 - int(pages.size()));
+        });
         layout->addWidget(roomTabs);
+        // The room's topic, above its comic strip or transcript, and who set it.
+        topicStrip = new QFrame;
+        topicStrip->setObjectName("topicStrip");
+        auto* topicLayout = new QVBoxLayout(topicStrip);
+        topicLayout->setContentsMargins(10, 5, 10, 5);
+        topicLayout->setSpacing(1);
+        for (auto** label : {&topicText, &topicBy}) {
+            *label = new QLabel;
+            (*label)->setTextFormat(Qt::PlainText);
+            (*label)->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            (*label)->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+            topicLayout->addWidget(*label);
+        }
+        topicText->setObjectName("topicText");
+        topicBy->setObjectName("topicSetBy");
+        QFont strong = topicText->font();
+        strong.setWeight(QFont::DemiBold);
+        topicText->setFont(strong);
+        QFont small = topicBy->font();
+        small.setPointSizeF(small.pointSizeF() * 0.85);
+        topicBy->setFont(small);
+        topicStrip->hide();
+        layout->addWidget(topicStrip);
 
         // Each room has its own comic strip and plain-text transcript, fed
         // by the same messages (makeRoomView). These show until a room opens.
@@ -336,55 +418,78 @@ public:
         textView = lobby.text;
         transcriptScroll = lobby.scroll;
         // Each server's status window: what the server and the client report.
-        statusLog = new QTextBrowser;
-        statusLog->setObjectName("statusLog");
-        statusLog->setOpenExternalLinks(true);
-        statusLog->setFrameShape(QFrame::NoFrame);
-        views->addWidget(statusLog);
-        views->setCurrentWidget(statusLog);
-        connect(roomTabs, &QTabBar::currentChanged, this, [this](int) { showCurrentTab(); });
+        statusText = new TextTranscript;
+        statusText->setObjectName("statusLog");
+        wireText(statusText);
+        views->addWidget(statusText);
+        views->setCurrentWidget(statusText);
+        connect(roomTabs, &QTabBar::currentChanged, this, [this](int tab) { chooseTab(tab); });
         layout->addWidget(views, 1);
 
-        auto *compose = new QWidget;
+        auto *compose = composeBar = new QWidget;
+        compose->setObjectName("composeBar");
+        compose->setAttribute(Qt::WA_StyledBackground);
         auto *composeLayout = new QHBoxLayout(compose);
-        composeLayout->setContentsMargins(4, 4, 4, 4);
-        composeLayout->setSpacing(2);
+        // The same layout as the other interfaces: nickname, input, formatting,
+        // then (in a comic room) a rule, think, whisper and action, and Send.
+        composeLayout->setContentsMargins(8, 7, 8, 7);
+        composeLayout->setSpacing(0);
         input = new QTextEdit; input->setObjectName("ircComposer");
         connect(input, &QTextEdit::textChanged, this, [this] {
             if (protectedDraft && input->document()->isEmpty() && roomPolicy.allows_message(currentChannel.toStdString())) {
                 protectedDraft = false;
                 input->document()->clearUndoRedoStacks();
-            } else if (!input->document()->isEmpty() && registered && joined && roomPolicy.active()
+            } else if (!input->document()->isEmpty() && registered && joined && front == Front::room && roomPolicy.active()
                        && !roomPolicy.allows_message(currentChannel.toStdString())) {
                 protectedDraft = true;
             }
             updateTyping();
         });
-        input->setPlaceholderText(tr("Type here and press Enter to say it"));
-        input->setFixedHeight(48);
+        input->setPlaceholderText(tr("Type a command, such as /join #room"));
+        input->setFixedHeight(30);
+        input->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        input->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        input->document()->setDocumentMargin(2);
         input->installEventFilter(this);
         sendButton = new QPushButton("Send");
         sendButton->setIcon(ClassicArt::uiIcon("glyphs/say"));
+        sendButton->setObjectName("composeSend");
         sendButton->setToolTip(tr("Say (Enter)"));
         sendButton->setDefault(true);
+        // Your nickname beside the one input.
+        nickLabel = new QLabel;
+        nickLabel->setObjectName("composeNick");
+        nickLabel->setContentsMargins(4, 0, 10, 0);
+        composeLayout->addWidget(nickLabel);
         composeLayout->addWidget(input, 1);
         // Format buttons are added with the Format menu's actions.
-        composeTools = new QHBoxLayout;
+        formatBar = new QWidget;
+        composeTools = new QHBoxLayout(formatBar);
+        composeTools->setContentsMargins(0, 0, 0, 0);
         composeTools->setSpacing(0);
-        composeLayout->addLayout(composeTools);
+        composeLayout->addSpacing(8);
+        composeLayout->addWidget(formatBar);
+        auto* rule = new QFrame;
+        rule->setObjectName("composeRule");
+        rule->setFixedSize(1, 20);
+        composeLayout->addSpacing(5);
+        composeLayout->addWidget(rule);
+        composeLayout->addSpacing(5);
+        balloons.append(rule);
         auto composeButton = [&](const char* glyph, const QString& tip, auto handler) {
             auto* button = new QToolButton;
             button->setIcon(ClassicArt::uiIcon(glyph));
             button->setToolTip(tip);
             button->setAutoRaise(true);
-            button->setIconSize(QSize(20, 20));
+            button->setIconSize(QSize(18, 18));
+            button->setFixedSize(28, 28);
             connect(button, &QToolButton::clicked, this, handler);
             composeLayout->addWidget(button);
+            balloons.append(button);
             return button;
         };
-        composeLayout->addWidget(sendButton);
         composeButton("glyphs/think", tr("Think"), [this] { sendAs(classic_wire::Mode::think); });
-        composeButton("icons/whisper", tr("Whisper to the selected member"), [this] { whisperSelected(); });
+        composeButton("icons/whisper", tr("Whisper: opens a query with the selected member"), [this] { whisperSelected(); });
         composeButton("glyphs/action", tr("Action: say what you do"), [this] {
             if (!input->toPlainText().trimmed().startsWith("/me ", Qt::CaseInsensitive)) {
                 QTextCursor start(input->document());
@@ -392,16 +497,27 @@ public:
             }
             sendMessage(transcriptScroll);
         });
+        sendButton->setFixedSize(76, 28);
+        composeLayout->addSpacing(6);
+        composeLayout->addWidget(sendButton);
         composeContext = new QLabel;
         composeContext->setObjectName("composeContext");
         composeContext->setContentsMargins(14, 4, 14, 0);
-        composeContext->setStyleSheet("color: #5f6f52; font-style: italic;");
+        QFont aside = composeContext->font();
+        aside.setItalic(true);
+        composeContext->setFont(aside);
         composeContext->hide();
         layout->addWidget(composeContext);
         layout->addWidget(compose);
         connect(sendButton, &QPushButton::clicked, this, [this] { sendMessage(transcriptScroll); });
         splitter->addWidget(center);
-        splitter->addWidget(makeMemberPane());
+        // A splitter resets its own width limits, so the column holds it.
+        memberPane = new QWidget;
+        memberPane->setObjectName("memberColumn");
+        auto* column = new QVBoxLayout(memberPane);
+        column->setContentsMargins(0, 0, 0, 0);
+        column->addWidget(makeMemberPane());
+        splitter->addWidget(memberPane);
         splitter->setStretchFactor(0, 1);
         splitter->setStretchFactor(1, 0);
         splitter->setSizes({880, 260});
@@ -412,12 +528,18 @@ public:
         statusBar()->addPermanentWidget(typingLabel);
         membersLabel = new QLabel;
         membersLabel->setObjectName("memberCount");
+        lagLabel = new QLabel;
+        lagLabel->setObjectName("serverLag");
+        statusBar()->addPermanentWidget(lagLabel);
         statusBar()->addPermanentWidget(membersLabel);
+        connect(&lagTimer, &QTimer::timeout, this, [this] { sendLagPing(); });
         connect(statusBar(), &QStatusBar::messageChanged, this, [this](const QString& text) {
             if (!text.isEmpty()) appendStatus(text);
         });
         applyScheme(QSettings().value("theme", 0).toInt());
         matchSettings(*canvas);
+        textModeOn = QSettings().value("textMode", false).toBool();
+        applyMode();
         updateTabs();
         connect(&typingTimer, &QTimer::timeout, this, [this] { refreshTyping(); });
         attachmentTimer.setSingleShot(true);
@@ -514,6 +636,8 @@ private:
         pane->setChildrenCollapsible(false);
         memberList = new QListWidget;
         memberList->setObjectName("memberList");
+        // A long nick is cut, as in the other desktops, not scrolled sideways.
+        memberList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         memberList->setIconSize(QSize(40, 40));
         memberList->setViewMode(QListView::IconMode);
         memberList->setResizeMode(QListView::Adjust);
@@ -521,18 +645,18 @@ private:
         memberList->setGridSize(QSize(92, 70));
         memberList->setWordWrap(true);
         memberList->setTextElideMode(Qt::ElideRight);
-        connect(memberList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem*) { whisperSelected(); });
+        memberList->setItemDelegate(memberDelegate = new MemberDelegate(memberList));
+        connect(memberList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* item) {
+            const QString nick = item->data(MemberDelegate::NickRole).toString();
+            if (nick.compare(nickName, Qt::CaseInsensitive) != 0) openQuery(nick, true);
+        });
         memberList->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(memberList, &QWidget::customContextMenuRequested, this, [this](const QPoint& at) {
             auto* item = memberList->itemAt(at);
             if (!item) return;
             memberList->setCurrentItem(item);
             QMenu menu(this);
-            connect(menu.addAction(tr("&Whisper")), &QAction::triggered, this, [this] { whisperSelected(); });
-            connect(menu.addAction(tr("Get &Profile")), &QAction::triggered, this, [this] { requestProfileSelected(); });
-            menu.addSeparator();
-            addMemberActions(menu, item->text());
-            addScriptMenu(menu, "nicklist", {item->text().toStdString()});
+            fillPersonMenu(menu, item->data(MemberDelegate::NickRole).toString());
             menu.exec(memberList->viewport()->mapToGlobal(at));
         });
         pane->addWidget(memberList);
@@ -549,89 +673,531 @@ private:
         pane->setStretchFactor(1, 2);
         pane->setStretchFactor(2, 0);
         pane->setSizes({300, 220, 170});
-        pane->setMinimumWidth(200);
         return pane;
     }
+    // Highest status first, then by name; the mark before the name.
     void refreshMembers() {
         if (!memberList) return;
-        const QString selected = memberList->currentItem() ? memberList->currentItem()->text() : QString{};
+        const QString selected = memberList->currentItem()
+            ? memberList->currentItem()->data(MemberDelegate::NickRole).toString() : QString{};
         memberList->clear();
-        const auto members = joined ? canvas->members() : QStringList{};
+        const std::string room = currentChannel.toStdString();
+        QStringList members;
+        if (joined)
+            for (const auto& nick : session.members(room)) members << QString::fromStdString(nick);
+        auto rank = [&](const QString& nick) {
+            static const QString order = QStringLiteral("*!.~&@%+");
+            const char symbol = session.symbol(room, nick.toStdString());
+            const auto at = symbol ? order.indexOf(QLatin1Char(symbol)) : -1;
+            return at < 0 ? 99 : int(at);
+        };
+        std::stable_sort(members.begin(), members.end(), [&](const QString& a, const QString& b) {
+            const int x = rank(a), y = rank(b);
+            return x != y ? x < y : a.compare(b, Qt::CaseInsensitive) < 0;
+        });
         const qreal ratio = devicePixelRatioF();
         for (const auto& nick : members) {
-            QPixmap icon(QSize(40, 40) * ratio);
-            icon.setDevicePixelRatio(ratio);
-            icon.fill(Qt::transparent);
-            QPainter painter(&icon);
-            canvas->drawMemberIcon(painter, nick, QRectF(0, 0, 40, 40));
-            painter.end();
-            auto* item = new QListWidgetItem(QIcon(icon), nick, memberList);
-            item->setToolTip(nick); if (memberList->viewMode() == QListView::IconMode) item->setSizeHint(QSize(88, 66));
+            const char symbol = session.symbol(room, nick.toStdString());
+            auto* item = new QListWidgetItem((symbol ? QString(QLatin1Char(symbol)) : QString{}) + nick, memberList);
+            item->setData(MemberDelegate::NickRole, nick);
+            const bool away = awayNicks.contains(nick.toCaseFolded());
+            item->setData(MemberDelegate::AwayRole, away);
+            item->setToolTip(away ? tr("%1 (away)").arg(nick) : nick);
+            const QString key = nick.toCaseFolded();
+            const bool ignored = menuIgnores.contains(key) ||
+                                 flood.ignored(nick.toStdString(), userHosts.value(key).toStdString());
+            const QString status = comic_native::memberStatusGlyph(symbol, away, ignored);
+            item->setData(MemberDelegate::StatusRole, status);
+            if (textModeOn) item->setIcon(ClassicArt::uiIcon(status));
+            else {  // portraits belong to comic view
+                QPixmap icon(QSize(40, 40) * ratio);
+                icon.setDevicePixelRatio(ratio);
+                icon.fill(Qt::transparent);
+                QPainter painter(&icon);
+                canvas->drawMemberIcon(painter, nick, QRectF(0, 0, 40, 40));
+                painter.end();
+                item->setIcon(QIcon(icon));
+                item->setSizeHint(QSize(88, 66));
+            }
             if (nick == selected) memberList->setCurrentItem(item);
         }
         if (membersLabel) membersLabel->setText(members.isEmpty() ? QString{} : tr("%n member(s)", nullptr, int(members.size())));
         if (preview) preview->update();
     }
+    // Whisper: the query with the selected member, taking what you had typed.
     void whisperSelected() {
-        auto* item = memberList ? memberList->currentItem() : nullptr;
-        if (auto* recipient = privateInbox->findChild<QLineEdit*>("ircPrivateRecipient"); recipient && item)
-            recipient->setText(item->text());
-        privateInbox->show();
-        privateInbox->raise();
-        if (auto* draft = privateInbox->findChild<QLineEdit*>("ircPrivateDraft")) {
-            if (!input->toPlainText().trimmed().isEmpty() && draft->text().isEmpty()) {
-                draft->setText(input->toPlainText().trimmed());
-                input->clear();
-            }
-            draft->setFocus();
+        const QString nick = personTarget(tr("Query"), tr("Nickname to talk to:"));
+        if (nick.isEmpty()) return;
+        const QString typed = front == Front::room ? input->toPlainText().trimmed() : QString{};
+        if (!openQuery(nick, true)) return;
+        if (!typed.isEmpty() && input->document()->isEmpty() && !typed.startsWith('/')) {
+            input->setPlainText(typed);
+            input->moveCursor(QTextCursor::End);
+            drafts.remove("#" + currentChannel.toCaseFolded());
         }
     }
     // The status window collects what the status bar reports.
     void appendStatus(const QString& text) {
-        if (!statusLog || text == lastStatus) return;
+        if (!statusText || text == lastStatus) return;
         lastStatus = text;
-        statusLog->append(QStringLiteral("<span style='color:#888888'>%1</span>&nbsp; %2")
-            .arg(QLocale().toString(QTime::currentTime(), QLocale::ShortFormat), text.toHtmlEscaped()));
+        statusText->event(TextTranscript::Kind::info, text);
+    }
+    // Shown on the status bar only: it is already in a window.
+    void quietStatus(const QString& text, int timeout = 0) {
+        lastStatus = text;
+        statusBar()->showMessage(text, timeout);
     }
     QString networkLabel() const {
         if (!networkName.isEmpty()) return networkName;
         return serverName.isEmpty() ? tr("Status") : serverName;
     }
-    // Room tabs: the server's status window, then one tab for each room
-    // joined. The title reads "Network - room", as the original's does.
+    // Tabs: the server's status window, a tab for each room joined, then one
+    // for each private query. The title reads "Network - room".
     void updateTabs() {
         if (!roomTabs) return;
         {
             const QSignalBlocker quiet(roomTabs);
-            roomTabs->setTabText(0, networkLabel());
-            for (int i = 0; i < pages.size(); ++i) {
-                const int tab = i + 1;
-                if (tab >= roomTabs->count()) roomTabs->addTab(ClassicArt::uiIcon("glyphs/rooms"), pages[i].name);
-                roomTabs->setTabText(tab, pages[i].name);
-                roomTabs->setTabToolTip(tab, pages[i].topic);
-                // A room with news you have not seen stands out.
-                roomTabs->setTabTextColor(tab, pages[i].unread ? palette().color(QPalette::Link) : QColor());
-            }
-            while (roomTabs->count() > pages.size() + 1) roomTabs->removeTab(roomTabs->count() - 1);
-            if (activePage >= 0 && roomTabs->currentIndex() > 0) roomTabs->setCurrentIndex(activePage + 1);
+            const int total = 1 + int(pages.size() + queries.size());
+            while (roomTabs->count() < total) roomTabs->addTab(QString{});
+            while (roomTabs->count() > total) roomTabs->removeTab(roomTabs->count() - 1);
+            auto set = [&](int tab, const QString& name, const char* glyph, bool unread, const QString& tip) {
+                roomTabs->setTabText(tab, name);
+                roomTabs->setTabIcon(tab, ClassicArt::uiIcon(unread ? "glyphs/member-alert" : glyph));
+                roomTabs->setTabToolTip(tab, tip);
+                // A window with news you have not seen stands out.
+                roomTabs->setTabTextColor(tab, unread ? palette().color(QPalette::Link) : QColor());
+                // The status tab stays; the others close, with a quiet cross.
+                roomTabs->setTabButton(tab, QTabBar::LeftSide, nullptr);
+                if (tab == 0) {
+                    roomTabs->setTabButton(0, QTabBar::RightSide, nullptr);
+                    return;
+                }
+                auto* close = roomTabs->tabButton(tab, QTabBar::RightSide);
+                if (close && close->objectName() == "tabClose") return;
+                auto* cross = new QToolButton;
+                cross->setObjectName("tabClose");
+                cross->setText(QString::fromUtf8("\u00d7"));
+                cross->setAutoRaise(true);
+                cross->setToolTip(tr("Close"));
+                connect(cross, &QToolButton::clicked, this, [this, cross] {
+                    for (int at = 1; at < roomTabs->count(); ++at)
+                        if (roomTabs->tabButton(at, QTabBar::RightSide) == cross) { emit roomTabs->tabCloseRequested(at); return; }
+                });
+                roomTabs->setTabButton(tab, QTabBar::RightSide, cross);
+            };
+            set(0, networkLabel(), "glyphs/textmode", false, {});
+            for (int i = 0; i < pages.size(); ++i) set(1 + i, pages[i].name, "glyphs/member-say", pages[i].unread, pages[i].topic);
+            for (int i = 0; i < queries.size(); ++i)
+                set(1 + int(pages.size()) + i, queries[i].nick, "glyphs/whisper", queries[i].unread, {});
+            int current = 0;
+            if (front == Front::room && activePage >= 0) current = activePage + 1;
+            else if (front == Front::query)
+                if (const int at = queryOf(frontPeer); at >= 0) current = 1 + int(pages.size()) + at;
+            roomTabs->setCurrentIndex(current);
         }
-        const bool room = joined && !currentChannel.isEmpty();
         const QString network = networkLabel();
-        setWindowTitle(room ? network + " - " + currentChannel
-                            : serverName.isEmpty() ? QStringLiteral("Comic Chat") : network + " - " + tr("Status"));
+        setWindowTitle(front == Front::query ? network + " - " + frontPeer
+                       : front == Front::room && joined && !currentChannel.isEmpty() ? network + " - " + currentChannel
+                       : serverName.isEmpty() ? QStringLiteral("Comic Chat") : network + " - " + tr("Status"));
         refreshMembers();
         showCurrentTab();
     }
+    void showTopicStrip() {
+        if (!topicStrip) return;
+        const bool room = front == Front::room && activePage >= 0 && activePage < pages.size();
+        QString topic = room ? pages[activePage].topic : QString{};
+        comic_text::parse(topic);  // leaves the words without their formatting codes
+        const QString by = room && !topic.isEmpty() ? pages[activePage].topicBy : QString{};
+        topicText->setText(topic);
+        topicText->setToolTip(topic.toHtmlEscaped());
+        topicBy->setText(by);
+        topicBy->setVisible(!by.isEmpty());
+        topicStrip->setVisible(!topic.isEmpty());
+    }
+    // A tab was chosen.
+    void chooseTab(int tab) {
+        if (tab >= 1 && tab <= pages.size()) {
+            front = Front::room;
+            if (tab - 1 != activePage) { activateRoom(tab - 1); return; }
+        } else if (const int at = tab - 1 - int(pages.size()); tab > 0 && at >= 0 && at < queries.size()) {
+            front = Front::query;
+            frontPeer = queries[at].nick;
+        } else {
+            front = Front::status;
+        }
+        updateTabs();
+    }
+    // The window in front: its view, topic, member list, composer and draft.
     void showCurrentTab() {
-        if (!views || !roomTabs) return;
-        const int tab = roomTabs->currentIndex();
-        if (tab <= 0 || tab > pages.size()) { views->setCurrentWidget(statusLog); return; }
-        if (tab - 1 != activePage) { activateRoom(tab - 1); return; }
-        views->setCurrentWidget(textModeOn ? static_cast<QWidget*>(textView) : transcriptScroll);
+        if (!views || !statusText) return;
+        if (front == Front::room && (activePage < 0 || activePage >= pages.size())) front = Front::status;
+        if (front == Front::query && queryOf(frontPeer) < 0) front = Front::status;
+        switchDraft();
+        showTopicStrip();
+        if (front == Front::status) views->setCurrentWidget(statusText);
+        else if (front == Front::query) {
+            auto& query = queries[queryOf(frontPeer)];
+            views->setCurrentWidget(query.text);
+            if (query.unread) {
+                query.unread = false;
+                markQueryRead(query);
+                updateTabs();
+                return;
+            }
+        } else {
+            views->setCurrentWidget(textModeOn ? static_cast<QWidget*>(textView) : transcriptScroll);
+            if (pages[activePage].unread) {
+                pages[activePage].unread = false;
+                updateTabs();
+                return;
+            }
+        }
+        applyChrome();
+        updateComposerReadiness();
+    }
+    TextTranscript* frontLog() {
+        if (front == Front::query)
+            if (const int at = queryOf(frontPeer); at >= 0) return queries[at].text;
+        return front == Front::room && joined ? textView : statusText;
+    }
+    // Each window keeps what you were typing, so it cannot go to another one.
+    void switchDraft() {
+        const QString key = front == Front::query ? "@" + frontPeer.toCaseFolded()
+                          : front == Front::room ? "#" + currentChannel.toCaseFolded() : QString{};
+        if (key == draftKey || !input) return;
+        clearProtectedDraft();
+        cancelCompose(true);
+        const QSignalBlocker quiet(input);
+        if (!input->document()->isEmpty()) drafts.insert(draftKey, input->toHtml());
+        else drafts.remove(draftKey);
+        draftKey = key;
+        const QString html = drafts.take(key);
+        if (html.isEmpty()) input->clear();
+        else input->setHtml(html);
+        input->moveCursor(QTextCursor::End);
+        typingActive = false;
+    }
+    // What the window and the mode show around the conversation.
+    void applyChrome() {
+        const bool room = front == Front::room;
+        if (memberPane) memberPane->setVisible(memberShown && room);
+        for (auto* balloon : balloons) balloon->setVisible(!textModeOn && room);
+        if (nickLabel) {
+            nickLabel->setText(nickName);
+            nickLabel->setVisible(!nickName.isEmpty() && !serverName.isEmpty());
+        }
+        const QString to = front == Front::query ? frontPeer : room ? currentChannel : QString{};
+        const QString hint = to.isEmpty() ? tr("Type a command, such as /join #room") : tr("Message %1").arg(to);
+        if (input && input->placeholderText() != hint) input->setPlaceholderText(hint);
+        if (typingLabel) typingLabel->setVisible(room);
+    }
+    // Comic Strip or Plain Text: a regular chat client has no character,
+    // emotion wheel or balloons, and a narrow member list.
+    void applyMode() {
+        if (!memberList) return;
+        preview->setVisible(!textModeOn);
+        wheel->setVisible(!textModeOn);
+        memberList->setViewMode(textModeOn ? QListView::ListMode : QListView::IconMode);
+        memberList->setIconSize(textModeOn ? QSize(16, 16) : QSize(40, 40));
+        memberList->setGridSize(textModeOn ? QSize() : QSize(92, 70));
+        memberPane->setMinimumWidth(textModeOn ? 180 : 200);
+        memberPane->setMaximumWidth(textModeOn ? 180 : QWIDGETSIZE_MAX);
+        const int people = textModeOn ? 180 : 260;
+        mainSplitter->setSizes({std::max(300, width() - people), people});
+        if (comicViewAction) comicViewAction->setChecked(!textModeOn);
+        if (textViewAction) textViewAction->setChecked(textModeOn);
+        if (poseAction) poseAction->setVisible(!textModeOn);
+        if (pdfAction) pdfAction->setText(textModeOn ? tr("Save transcript as PDF") : tr("Save comic as PDF"));
+        if (printAction) printAction->setText(textModeOn ? tr("Print transcript") : tr("Print comic"));
+        applyTextTheme();
+        refreshMembers();
+        applyChrome();
+    }
+    const comic_native::TextTheme& currentTextTheme() const {
+        bool dark = QGuiApplication::palette().color(QPalette::Window).lightness() < 128;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+        const auto scheme = QGuiApplication::styleHints()->colorScheme();
+        if (scheme != Qt::ColorScheme::Unknown) dark = scheme == Qt::ColorScheme::Dark;
+#endif
+        return comic_native::textTheme(QSettings().value("textTheme", "auto").toString().toStdString(), dark);
+    }
+    // One set of colours for the whole window, from the theme: toolbar, tabs,
+    // topic, panels, input and status bar, in either view.
+    void applyTextTheme() {
+        const auto& t = currentTextTheme();
+        if (statusText) statusText->setTheme(t);
+        if (lobby.text) lobby.text->setTheme(t);
+        for (auto& page : pages)
+            if (page.text != lobby.text) page.text->setTheme(t);
+        for (auto& query : queries) query.text->setTheme(t);
+        if (!memberList) return;
+        memberDelegate->theme = textModeOn ? &t : nullptr;
+        auto colour = [](unsigned c) { return QColor::fromRgb(QRgb(c)); };
+        QPalette colours = QGuiApplication::palette();
+        for (const auto role : {QPalette::Window, QPalette::Button, QPalette::AlternateBase, QPalette::ToolTipBase})
+            colours.setColor(role, colour(t.panel));
+        for (const auto role : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText, QPalette::ToolTipText})
+            colours.setColor(role, colour(t.text));
+        colours.setColor(QPalette::Base, colour(t.background));
+        colours.setColor(QPalette::Mid, colour(t.line));
+        colours.setColor(QPalette::Dark, colour(t.line));
+        colours.setColor(QPalette::Light, colour(t.panel));
+        colours.setColor(QPalette::Highlight, colour(t.accent));
+        colours.setColor(QPalette::HighlightedText, colour(t.dark ? t.background : 0xffffff));
+        colours.setColor(QPalette::PlaceholderText, colour(t.muted));
+        colours.setColor(QPalette::Link, colour(t.link));
+        auto hex = [&](unsigned c) { return colour(c).name(); };
+        const QString hover = QStringLiteral("rgba(%1,%2,%3,40)").arg(colour(t.accent).red())
+                                  .arg(colour(t.accent).green()).arg(colour(t.accent).blue());
+        QString sheet = QStringLiteral(
+            "QToolBar{background:@panel;border:none;border-bottom:1px solid @line;padding:3px 6px;spacing:2px;}"
+            "QToolBar::separator{background:@line;width:1px;margin:6px 5px;}"
+            "QToolBar QToolButton{border:none;border-radius:6px;padding:3px;}"
+            "QToolBar QToolButton:hover,QToolBar QToolButton:checked{background:@hover;}"
+            "QTabBar{background:@panel;border:none;}"
+            "QTabBar::tab{background:@panel;color:@muted;border:none;border-bottom:2px solid transparent;padding:6px 12px;}"
+            "QTabBar::tab:selected{color:@text;border-bottom:2px solid @accent;}"
+            "QTabBar::tab:hover{background:@hover;}"
+            "QToolButton#tabClose{border:none;border-radius:4px;color:@muted;padding:0 3px;}"
+            "QToolButton#tabClose:hover{background:@hover;color:@text;}"
+            "QFrame#topicStrip{background:@panel;border-bottom:1px solid @line;}"
+            "QLabel#topicText{color:@text;} QLabel#topicSetBy{color:@muted;}"
+            "QListWidget#memberList{background:@panel;color:@text;border:none;}"
+            "QListWidget#memberList::item:selected{background:@hover;color:@text;}"
+            "QWidget#composeBar{background:@panel;border-top:1px solid @line;}"
+            "QLabel#composeNick,QLabel#composeContext{color:@muted;}"
+            "QTextEdit#ircComposer{background:@back;color:@text;border:1px solid @line;border-radius:8px;padding:2px 6px;}"
+            "QFrame#composeRule{background:@line;border:none;}"
+            "QPushButton#composeSend{padding:0;}"
+            "QTextEdit#ircComposer:focus{border-color:@accent;}"
+            "QStatusBar{background:@panel;color:@muted;border-top:1px solid @line;}"
+            "QStatusBar QLabel{color:@muted;padding:0 6px;} QStatusBar::item{border:none;}"
+            "QSplitter::handle{background:@line;} QSplitter::handle:horizontal{width:1px;}"
+            "QSplitter::handle:vertical{height:1px;}"
+            // Thin scroll bars without arrow buttons.
+            "QScrollBar:vertical{background:transparent;width:10px;margin:0;}"
+            "QScrollBar:horizontal{background:transparent;height:10px;margin:0;}"
+            "QScrollBar::handle{background:@line;border-radius:3px;margin:2px;}"
+            "QScrollBar::handle:vertical{min-height:32px;} QScrollBar::handle:horizontal{min-width:32px;}"
+            "QScrollBar::handle:hover{background:@muted;}"
+            "QScrollBar::add-line,QScrollBar::sub-line{width:0;height:0;}"
+            "QScrollBar::add-page,QScrollBar::sub-page{background:transparent;}"
+            // Menus and dialogs are the same surface as the window.
+            "QMenu{background:@panel;color:@text;border:1px solid @line;border-radius:8px;padding:5px;}"
+            "QMenu::item{padding:5px 22px 5px 12px;border-radius:5px;}"
+            "QMenu::item:selected{background:@hover;} QMenu::item:disabled{color:@muted;}"
+            "QToolTip{background:@panel;color:@text;border:1px solid @line;padding:4px 7px;}"
+            "QDialog{background:@panel;color:@text;}"
+            "QDialog QLineEdit,QDialog QSpinBox,QDialog QComboBox,QDialog QPlainTextEdit,QDialog QTextEdit,"
+            "QDialog QListWidget,QDialog QTreeWidget,QDialog QTableWidget{background:@back;color:@text;"
+            "border:1px solid @line;border-radius:6px;padding:3px 6px;}"
+            "QDialog QLineEdit:focus,QDialog QSpinBox:focus,QDialog QPlainTextEdit:focus{border-color:@accent;}"
+            "QPushButton{background:@back;color:@text;border:1px solid @line;border-radius:6px;padding:5px 14px;}"
+            "QPushButton:hover{background:@hover;} QPushButton:disabled{color:@muted;}"
+            "QPushButton:default{background:@accent;color:@onAccent;border-color:@accent;}");
+        const std::pair<const char*, QString> names[] = {
+            {"@panel", hex(t.panel)}, {"@line", hex(t.line)}, {"@muted", hex(t.muted)}, {"@text", hex(t.text)},
+            {"@accent", hex(t.accent)}, {"@back", hex(t.background)}, {"@hover", hover},
+            {"@onAccent", hex(t.dark ? t.background : 0xffffff)}};
+        for (const auto& [name, value] : names) sheet.replace(QLatin1String(name), value);
+        // A style sheet stops palettes reaching child widgets unless asked.
+        QCoreApplication::setAttribute(Qt::AA_UseStyleSheetPropagationInWidgetStyles);
+        setStyleSheet(sheet);
+        setPalette(colours);
+        QPalette ink = input->palette();
+        ink.setColor(QPalette::PlaceholderText, colour(t.muted));
+        input->setPalette(ink);
+        memberList->viewport()->update();
+    }
+    bool event(QEvent* e) override {
+        if (e->type() == QEvent::ApplicationPaletteChange && statusText &&
+            QSettings().value("textTheme", "auto").toString() == "auto")
+            applyTextTheme();
+        return QMainWindow::event(e);
+    }
+    // View > Install Character or Background…, or a file dropped on the
+    // window: an .avb or .bgb copied into the art folder for every room.
+    static bool artFile(const QUrl& url) {
+        const QString suffix = QFileInfo(url.toLocalFile()).suffix().toLower();
+        return url.isLocalFile() && (suffix == "avb" || suffix == "bgb");
+    }
+    void dragEnterEvent(QDragEnterEvent* e) override {
+        const auto urls = e->mimeData()->urls();
+        if (!urls.isEmpty() && std::all_of(urls.begin(), urls.end(), artFile)) e->acceptProposedAction();
+        else QMainWindow::dragEnterEvent(e);
+    }
+    void dropEvent(QDropEvent* e) override {
+        const auto urls = e->mimeData()->urls();
+        if (urls.isEmpty() || !std::all_of(urls.begin(), urls.end(), artFile)) return QMainWindow::dropEvent(e);
+        e->acceptProposedAction();
+        for (const auto& url : urls) installArt(url.toLocalFile());
+    }
+    void installArt(const QString& file) {
+        QString error;
+        const QString name = canvas->installArt(file, &error);
+        if (name.isEmpty()) {
+            QMessageBox::warning(this, tr("Install Character or Background"),
+                                 tr("%1 could not be installed.\n\n%2").arg(QFileInfo(file).fileName(), error));
+            return;
+        }
+        forEachCanvas([](ComicCanvas& comic) { comic.refreshArt(); });
+        // The backdrop list; the character lists are read when they open.
+        const QString current = backdropBox->currentText();
+        const QSignalBlocker quiet(backdropBox);
+        backdropBox->clear();
+        backdropBox->addItems(canvas->backdrops());
+        backdropBox->setCurrentText(current);
+        const bool backdrop = canvas->backdrops().contains(name);
+        statusBar()->showMessage(backdrop ? tr("Installed the background %1; choose it under View > Backdrop.").arg(name)
+                                          : tr("Installed the character %1; choose it when you send a pose.").arg(name));
+    }
+    // --- private queries: a tab for each person
+    struct Query {
+        QString nick;
+        TextTranscript* text = nullptr;
+        bool unread = false;
+        QDateTime latest;  // their latest message, for the read marker
+    };
+    static constexpr int maxQueries = 64;
+    int queryOf(const QString& nick) const {
+        for (int i = 0; i < queries.size(); ++i)
+            if (queries[i].nick.compare(nick, Qt::CaseInsensitive) == 0 ||
+                session.same(queries[i].nick.toStdString(), nick.toStdString())) return i;
+        return -1;
+    }
+    // The query with a person, made if need be. It takes the front only when
+    // you asked for it; false when it could not be opened.
+    bool openQuery(const QString& nick, bool show) {
+        const auto name = nick.toStdString();
+        if (!isPrivateTarget(name)) { statusBar()->showMessage(tr("Enter one IRC nickname.")); return false; }
+        int at = queryOf(nick);
+        if (at < 0) {
+            if (queries.size() >= maxQueries) { statusBar()->showMessage(tr("Close a query before opening another")); return false; }
+            Query query;
+            query.nick = nick;
+            query.text = new TextTranscript;
+            query.text->setObjectName("query:" + nick.toCaseFolded());
+            query.text->setSelf(nickName);
+            wireText(query.text);
+            query.text->setTheme(currentTextTheme());
+            views->addWidget(query.text);
+            queries.append(query);
+            at = int(queries.size()) - 1;
+        }
+        if (show) {
+            front = Front::query;
+            frontPeer = queries[at].nick;
+        }
+        updateTabs();
+        if (show) input->setFocus();
+        return true;
+    }
+    void closeQuery(int at) {
+        if (at < 0 || at >= queries.size()) return;
+        const Query gone = queries.takeAt(at);
+        drafts.remove("@" + gone.nick.toCaseFolded());
+        if (front == Front::query && gone.nick == frontPeer) {
+            front = activePage >= 0 ? Front::room : Front::status;
+            const QSignalBlocker quiet(input);
+            input->clear();
+            draftKey.clear();
+        }
+        views->removeWidget(gone.text);
+        gone.text->deleteLater();
+        updateTabs();
+    }
+    void markQueryRead(const Query& query) {
+        if (query.latest.isValid() && registered && accountCapability("draft/read-marker"))
+            sendRaw("MARKREAD " + query.nick + " timestamp=" + query.latest.toUTC().toString(Qt::ISODateWithMs));
+    }
+    // A message in a private conversation, either way round.
+    void queryMessage(const QString& peer, const QString& sender, std::string_view wire, const QDateTime& when,
+                      const QString& id, bool incoming) {
+        // A Comic Chat user's pose annotation is not part of the words.
+        if (wire.starts_with("(#")) {
+            const auto end = wire.find(") ");
+            if (end != wire.npos && classic_wire::display(wire.substr(1, end - 1))) wire.remove_prefix(end + 2);
+        }
+        bool action = false;
+        if (wire.starts_with("\001ACTION ")) {
+            wire.remove_prefix(8);
+            if (wire.ends_with('\001')) wire.remove_suffix(1);
+            action = true;
+        }
+        QString words = QString::fromUtf8(wire.data(), qsizetype(wire.size()));
+        if (words.isEmpty() || words == "<Chr>") return;
+        if (action) words = sender + " " + words;
+        if (queryOf(peer) < 0 && !openQuery(peer, false)) {
+            statusText->event(TextTranscript::Kind::info, sender + ": " + words);
+            return;
+        }
+        auto& query = queries[queryOf(peer)];
+        if (!id.isEmpty() && query.text->entryFor(id)) return;
+        TextTranscript::Entry entry{TextTranscript::Kind::message, sender, {}, {}, when.isValid() ? when : QDateTime::currentDateTime(), id};
+        entry.formats = comic_text::parse(words);
+        entry.text = words;
+        if (action) entry.mode = classic_wire::Mode::action;
+        query.text->addEntry(std::move(entry));
+        if (!incoming) return;
+        if (when.isValid() && (!query.latest.isValid() || when > query.latest)) query.latest = when;
+        if (front == Front::query && queryOf(frontPeer) == queryOf(peer)) {
+            markQueryRead(query);
+        } else if (!query.unread) {
+            query.unread = true;
+            updateTabs();
+        }
+    }
+    // --- people
+    // The person a toolbar or menu action means: the query's, the one chosen
+    // in the member list, or one you name.
+    QString personTarget(const QString& title, const QString& prompt) {
+        if (const QString nick = selectedMember(); !nick.isEmpty()) return nick;
+        bool ok = false;
+        const QString nick = QInputDialog::getText(this, title, prompt, QLineEdit::Normal, {}, &ok).trimmed();
+        return ok ? nick.section(' ', 0, 0) : QString{};
+    }
+    // The right-click menu on a name, in the member list or a text window.
+    void fillPersonMenu(QMenu& menu, const QString& nick) {
+        menu.addSection(nick);
+        const bool self = nick.compare(nickName, Qt::CaseInsensitive) == 0;
+        auto* query = menu.addAction(tr("&Query"));
+        query->setEnabled(!self);
+        connect(query, &QAction::triggered, this, [this, nick] { openQuery(nick, true); });
+        addMemberActions(menu, nick, true);
+        addScriptMenu(menu, "nicklist", {nick.toStdString()});
+    }
+    // Names in a text window have a menu, and a double click opens a query.
+    void wireText(TextTranscript* text) {
+        text->notify = [this](const QString& line) { statusBar()->showMessage(line); };
+        text->forwardKey = [this](QKeyEvent* key) {
+            if (!input || !input->isEnabled()) return;
+            input->setFocus();
+            input->textCursor().insertText(key->text());
+        };
+        text->isPerson = [this](const QString& word) {
+            const auto nick = word.toStdString();
+            if (front == Front::query) return queryOf(word) >= 0 || session.same(nick, nickName.toStdString());
+            return front == Front::room && session.member(currentChannel.toStdString(), nick);
+        };
+        text->personMenu = [this](QMenu& menu, const QString& nick) {
+            if (isPrivateTarget(nick.toStdString())) fillPersonMenu(menu, nick);
+        };
+        text->openPerson = [this](const QString& nick) {
+            if (nick.compare(nickName, Qt::CaseInsensitive) != 0 && isPrivateTarget(nick.toStdString())) openQuery(nick, true);
+        };
+    }
+    // The status mark someone has in the room a canvas shows.
+    QString rankIn(const ComicCanvas* comic, const QString& nick) const {
+        for (const auto& page : pages)
+            if (page.canvas == comic) {
+                const char symbol = session.symbol(page.name.toStdString(), nick.toStdString());
+                return symbol ? QString(QLatin1Char(symbol)) : QString{};
+            }
+        return {};
     }
     // A room's comic strip and plain-text transcript.
     struct RoomView {
-        QString name, topic, announced;
+        QString name, topic, announced, topicBy;
         QScrollArea* scroll = nullptr;
         ComicCanvas* canvas = nullptr;
         TextTranscript* text = nullptr;
@@ -653,18 +1219,14 @@ private:
         view.text->seed(*view.canvas);
         auto* comic = view.canvas;
         auto* text = view.text;
-        comic->appended = [text](const ComicMessage& m) { text->append(m); };
+        comic->appended = [this, text, comic](const ComicMessage& m) { text->append(m, rankIn(comic, m.who)); };
         comic->prepended = [text](const QVector<ComicMessage>& page) { text->prepend(page); };
         comic->redacted = [text](const QString& id) { text->redact(id); };
         comic->edited = [text](const ComicMessage& m) { text->edit(m); };
         comic->castChanged = [this, comic] { if (comic == canvas) refreshMembers(); };
         text->messageMenu = [this](QMenu& menu, const TextTranscript::Entry& e) { messageMenu(menu, e); };
-        text->notify = [this](const QString& line) { statusBar()->showMessage(line); };
-        text->forwardKey = [this](QKeyEvent* key) {
-            if (!input || !input->isEnabled()) return;
-            input->setFocus();
-            input->textCursor().insertText(key->text());
-        };
+        wireText(text);
+        text->setTheme(currentTextTheme());
         views->addWidget(view.scroll);
         views->addWidget(view.text);
         if (canvas) {
@@ -673,10 +1235,16 @@ private:
         }
         return view;
     }
+    static void matchNames(ComicCanvas& comic) {
+        QSettings settings;
+        comic.setNames(settings.value("namePlace", 0).toInt(), settings.value("nameColour", true).toBool(),
+                       settings.value("nameTime", false).toBool());
+    }
     // A room's canvas follows the View settings and your own backdrop.
     void matchSettings(ComicCanvas& comic) {
         QSettings settings;
         comic.setBubbleStyle(settings.value("bubbles", 0).toInt());
+        matchNames(comic);
         comic.setPanelSize(settings.value("panelSize", 1).toInt());
         comic.setPanelColumns(settings.value("panelColumns", 0).toInt());
         if (backdropBox) comic.setBackdrop(backdropBox->currentText());
@@ -702,7 +1270,7 @@ private:
     }
     // A room joined in the background has news.
     void markUnread(int index) {
-        if (index < 0 || index >= pages.size() || index == activePage || pages[index].unread) return;
+        if (index < 0 || index >= pages.size() || (front == Front::room && index == activePage) || pages[index].unread) return;
         pages[index].unread = true;
         updateTabs();
     }
@@ -712,6 +1280,7 @@ private:
         RoomView view = lobbyFree ? lobby : makeRoomView();
         view.name = room;
         view.topic.clear();
+        view.topicBy.clear();
         view.announced.clear();
         view.latest = {};
         view.unread = view.historyAsked = false;
@@ -723,9 +1292,12 @@ private:
     }
     // Brings a joined room to the front: what you type, the room tools, the
     // room's policy, history and calls then mean that room.
-    void activateRoom(int index) {
+    // show: bring it to the front; otherwise only make it the room the room
+    // tools act on, leaving the window you are reading.
+    void activateRoom(int index, bool show = true) {
         if (index < 0 || index >= pages.size()) return;
-        if (index == activePage) { showCurrentTab(); return; }
+        if (show) front = Front::room;
+        if (index == activePage) { updateTabs(); return; }
         if (activePage >= 0 && activePage < pages.size()) {
             auto& old = pages[activePage];
             old.topic = roomTopic;
@@ -736,7 +1308,7 @@ private:
         }
         activePage = index;
         auto& page = pages[index];
-        page.unread = false;
+        if (front == Front::room) page.unread = false;
         canvas = page.canvas;
         textView = page.text;
         transcriptScroll = page.scroll;
@@ -769,10 +1341,6 @@ private:
         }
         updateHistoryAction();
         if (roomPropertiesDialog) roomPropertiesDialog->close();
-        {
-            const QSignalBlocker quiet(roomTabs);
-            roomTabs->setCurrentIndex(index + 1);
-        }
         updateTabs();
         updateComposerReadiness();
     }
@@ -795,7 +1363,9 @@ private:
     // the status tab) comes to the front.
     void closeRoom(int index) {
         if (index < 0 || index >= pages.size()) return;
-        const bool front = index == activePage;
+        const bool active = index == activePage;
+        const bool watched = active && front == Front::room;
+        drafts.remove("#" + pages[index].name.toCaseFolded());
         RoomView gone = pages.takeAt(index);
         if (activePage > index) --activePage;
         if (gone.canvas != lobby.canvas) {
@@ -804,9 +1374,14 @@ private:
             gone.scroll->deleteLater();
             gone.text->deleteLater();
         }
-        if (!front) { updateTabs(); return; }
+        if (!active) { updateTabs(); return; }
         activePage = -1;
-        if (!pages.isEmpty()) { activateRoom(std::min(index, int(pages.size()) - 1)); return; }
+        if (watched) {
+            const QSignalBlocker quiet(input);
+            input->clear();
+            draftKey.clear();
+        }
+        if (!pages.isEmpty()) { activateRoom(std::min(index, int(pages.size()) - 1), watched); return; }
         // No room left: the lobby's page shows, with the last room's comic.
         retireCall();
         pacedLines.clear(); paceTimer.stop();
@@ -824,12 +1399,8 @@ private:
         roomTopic.clear();
         announcedSelf.clear();
         latestRoomTime = pendingReadTime = QDateTime{};
-        setComposerEnabled(false);
         updateHistoryAction();
-        {
-            const QSignalBlocker quiet(roomTabs);
-            roomTabs->setCurrentIndex(0);
-        }
+        if (front == Front::room) front = Front::status;
         updateTabs();
     }
     // A disconnect closes every room's tab.
@@ -842,6 +1413,12 @@ private:
                 page.text->deleteLater();
             }
         pages.clear();
+        for (const auto& query : queries) {
+            views->removeWidget(query.text);
+            query.text->deleteLater();
+        }
+        queries.clear();
+        front = Front::status;
         activePage = -1;
         canvas = lobby.canvas;
         textView = lobby.text;
@@ -955,10 +1532,6 @@ private:
         bar->setMovable(false);
         bar->setToolButtonStyle(Qt::ToolButtonIconOnly);
         bar->setIconSize(QSize(24, 24));
-#ifdef Q_OS_MACOS
-        // On the Mac the toolbar shares the title bar, as native apps do.
-        setUnifiedTitleAndToolBarOnMac(true);
-#endif
         deviceReview=new DeviceReviewDialog(this);
         protectedRoom=new ProtectedRoom(this,{
             [this]{return canReviewDevices();},[this]{return groupCapable();},
@@ -1004,11 +1577,24 @@ private:
             }
         }, backupLocation.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+"/room-key-backups" : backupLocation);
         deviceReview->directoryReviewed=[this](const auto& a,const auto& peers,bool complete){protectedRoom->reviewedDirectory(a,peers,complete);};
-        auto *connectAction = bar->addAction(ClassicArt::uiIcon("icons/tosrv"), "Connect");
+        // The same buttons, in the same order, as the other interfaces.
+        auto make = [this](const char* glyph, const QString& text, const QString& tip) {
+            auto* action = new QAction(ClassicArt::uiIcon(glyph), text, this);
+            action->setToolTip(tip);
+            return action;
+        };
+        auto tool = [bar, make](const char* glyph, const QString& text, const QString& tip) {
+            auto* action = make(glyph, text, tip);
+            bar->addAction(action);
+            return action;
+        };
+        auto *connectAction = tool("icons/notif", "Connect", tr("Connect"));
         connect(connectAction, &QAction::triggered, this, [this] {
             showConnectDialog();
         });
-        auto *joinAction = bar->addAction(ClassicArt::uiIcon("glyphs/enter"), "Join channel");
+        auto* disconnectAction = tool("glyphs/unplug", tr("&Disconnect"), tr("Disconnect"));
+        connect(disconnectAction, &QAction::triggered, this, [this] { disconnectNow(); });
+        auto *joinAction = tool("glyphs/enter", "Join channel", tr("Enter Room"));
         connect(joinAction, &QAction::triggered, this, [this] {
             if (attachmentMode == AttachmentMode::resume) return;
             if (!registered) { statusBar()->showMessage("Connect and register before joining a channel"); return; }
@@ -1018,16 +1604,19 @@ private:
             if (!channel.startsWith('#') && !channel.startsWith('&')) channel.prepend('#');
             joinRoom(channel);
         });
-        auto* leaveAction = bar->addAction(ClassicArt::uiIcon("glyphs/exit"), tr("Leave channel"));
+        auto* leaveAction = tool("glyphs/exit", tr("Leave channel"), tr("Leave Room"));
         connect(leaveAction, &QAction::triggered, this, [this] {
+            if (front == Front::query) { closeQuery(queryOf(frontPeer)); return; }
             if (!registered || !joined || currentChannel.isEmpty()) { statusBar()->showMessage(tr("You are not in a channel")); return; }
             leaveRoom(activePage);
         });
+        auto* createAction = tool("glyphs/newroom", tr("&Create Room..."), tr("Create Room"));
+        connect(createAction, &QAction::triggered, this, [this] { showCreateRoom(); });
         bar->addSeparator();
         // View: the original Comic Strip / Plain Text pair.
         auto* views=new QActionGroup(this);
-        comicViewAction=bar->addAction(ClassicArt::uiIcon("glyphs/comic"), tr("Comic strip"));
-        textViewAction=bar->addAction(ClassicArt::uiIcon("glyphs/textmode"), tr("Plain text"));
+        comicViewAction=tool("glyphs/comic", tr("Comic strip"), tr("Comic Strip"));
+        textViewAction=tool("glyphs/textmode", tr("Plain text"), tr("Plain Text"));
         for (auto* a : {comicViewAction,textViewAction}) { a->setCheckable(true); views->addAction(a); }
         comicViewAction->setShortcut(QKeySequence(tr("Ctrl+Shift+C")));
         textViewAction->setShortcut(QKeySequence(tr("Ctrl+Shift+T")));
@@ -1035,20 +1624,56 @@ private:
         connect(comicViewAction,&QAction::triggered,this,[this]{ showTextView(false); });
         connect(textViewAction,&QAction::triggered,this,[this]{ showTextView(true); });
         bar->addSeparator();
-        auto *poseAction=bar->addAction(ClassicArt::uiIcon("glyphs/action"), "Send pose");
+        auto* listAction = tool("glyphs/rooms", tr("Room &List..."), tr("Room List"));
+        listAction->setShortcut(QKeySequence(tr("Ctrl+L")));
+        connect(listAction, &QAction::triggered, this, [this] { showRoomList(); });
+        bar->addSeparator();
+        favoritesMenu = new QMenu(tr("F&avorites"), this);
+        favoritesMenu->setIcon(ClassicArt::uiIcon("glyphs/favorites"));
+        favoritesMenu->menuAction()->setToolTip(tr("Favorites"));
+        connect(favoritesMenu, &QMenu::aboutToShow, this, [this] { fillFavorites(); });
+        bar->addAction(favoritesMenu->menuAction());
+        if (auto* button = qobject_cast<QToolButton*>(bar->widgetForAction(favoritesMenu->menuAction())))
+            button->setPopupMode(QToolButton::InstantPopup);
+        bar->addSeparator();
+        awayAction = tool("glyphs/coffee", tr("&Away"), tr("Away from Keyboard"));
+        awayAction->setCheckable(true);
+        connect(awayAction, &QAction::triggered, this, [this] { toggleAway(); });
+        auto* whoisAction = tool("glyphs/profile", tr("Whois"), tr("Whois"));
+        connect(whoisAction, &QAction::triggered, this, [this] {
+            if (!registered) { statusBar()->showMessage(tr("Connect to a server first")); return; }
+            memberAction("whois", personTarget(tr("Whois"), tr("Nickname to ask about:")));
+        });
+        auto* ignoreAction = tool("glyphs/ignored", tr("Ignore"), tr("Ignore"));
+        connect(ignoreAction, &QAction::triggered, this, [this] {
+            if (!registered) { statusBar()->showMessage(tr("Connect to a server first")); return; }
+            memberAction("ignore", personTarget(tr("Ignore"), tr("Nickname to ignore, or to stop ignoring:")));
+        });
+        auto* queryAction = tool("glyphs/private", tr("&Query"), tr("Query"));
+        connect(queryAction, &QAction::triggered, this, [this] {
+            if (!registered) { statusBar()->showMessage(tr("Connect to a server first")); return; }
+            whisperSelected();
+        });
+#ifdef COMIC_CHAT_MULTIMEDIA
+        bar->addSeparator();
+        callAction = tool("glyphs/call", tr("Room call"), tr("Room Call"));
+        connect(callAction, &QAction::triggered, this, [this] {
+            if (mediaCall) { mediaCall->raise(); mediaCall->activateWindow(); return; }
+            if (!canCall(currentChannel)) {
+                statusBar()->showMessage(tr("Native calls require a joined Onyx room with verified TLS and a room policy permitting unencrypted media."));
+                return;
+            }
+            const auto room = currentChannel;
+            mediaCall = new OnyxCallDialog(room, nickName, QString::fromStdString(registrationServer),
+                serverName, socket->peerAddress(), [this](QString line){return sendRaw(line);},
+                [this,room]{return canCall(room);}, this);
+            mediaCall->setAttribute(Qt::WA_DeleteOnClose);
+            mediaCall->show();
+        });
+#endif
+        // Everything else lives in the menus.
+        poseAction=make("glyphs/action", "Send pose", "Send pose");
         connect(poseAction,&QAction::triggered,this,&ChatWindow::sendPose);
-        auto* messagesAction = bar->addAction(ClassicArt::uiIcon("icons/whisper"), tr("Private messages"));
-        messagesAction->setObjectName("ircPrivateAction");
-        privateInbox = new PrivateInbox(this);
-        privateInbox->sendMessage = [this](const QString& nick, const QString& words) { return sendPrivate(nick, words); };
-        privateInbox->read = [this](const QString& peer, const QDateTime& when) {
-            if (registered && accountCapability("draft/read-marker") && isPrivateTarget(peer.toStdString()))
-                sendRaw("MARKREAD " + peer + " timestamp=" + when.toUTC().toString(Qt::ISODateWithMs));
-        };
-        privateInbox->unreadChanged = [this, messagesAction](int count) {
-            messagesAction->setText(count ? tr("Private messages (%1)").arg(count) : tr("Private messages"));
-        };
-        connect(messagesAction, &QAction::triggered, this, [this] { privateInbox->show(); privateInbox->raise(); });
         auto* styleMenu=new QMenu(tr("F&ormat"),this);
         auto addStyle=[&](const QString& name,const QString& glyph,QKeySequence shortcut,auto change,auto enabled) {
             auto* action=styleMenu->addAction(ClassicArt::uiIcon(glyph),name);
@@ -1070,6 +1695,7 @@ private:
             button->setDefaultAction(action);
             button->setAutoRaise(true);
             button->setIconSize(QSize(18,18));
+            button->setFixedSize(28,28);
             button->setToolButtonStyle(Qt::ToolButtonIconOnly);
             composeTools->addWidget(button);
         };
@@ -1085,6 +1711,7 @@ private:
         colorButton->setToolTip(tr("Text color"));
         colorButton->setAutoRaise(true);
         colorButton->setIconSize(QSize(18,18));
+        colorButton->setFixedSize(28,28);
         colorButton->setPopupMode(QToolButton::InstantPopup);
         colorButton->setMenu(colors);
         composeTools->addWidget(colorButton);
@@ -1101,25 +1728,23 @@ private:
             input->setCurrentCharFormat(QTextCharFormat{});
             input->setFocus();
         });
-        bar->addSeparator();
-        auto* backdrop = backdropBox = new QComboBox(bar);
+        // The backdrop in use; View > Backdrop chooses it.
+        auto* backdrop = backdropBox = new QComboBox(this);
+        backdrop->hide();
         backdrop->setObjectName("backdropChooser");
-        backdrop->setAccessibleName("Panel backdrop");
-        backdrop->setToolTip("Panel backdrop");
         backdrop->addItems(canvas->backdrops());
         backdrop->setCurrentText("room");
         connect(backdrop, &QComboBox::currentTextChanged, this, [this](const QString& name) {
             forEachCanvas([&](ComicCanvas& comic) { comic.setBackdrop(name); });
         });
-        bar->addWidget(backdrop);
-        markReadAction = bar->addAction(ClassicArt::uiIcon("glyphs/check"), tr("Mark channel read"));
+        markReadAction = make("glyphs/check", tr("Mark channel read"), tr("Mark channel read"));
         markReadAction->setEnabled(false);
         connect(markReadAction, &QAction::triggered, this, [this] {
             if (canMarkRead() && sendRaw("MARKREAD " + currentChannel + " timestamp=" +
                                          latestRoomTime.toUTC().toString(Qt::ISODateWithMs)))
                 pendingReadTime = latestRoomTime;
         });
-        historyAction = bar->addAction(ClassicArt::uiIcon("glyphs/file-open"), "Load older messages");
+        historyAction = make("glyphs/file-open", "Load older messages", "Load older messages");
         historyAction->setEnabled(false);
         connect(historyAction, &QAction::triggered, this, [this] { requestHistory(); });
         historyTimer.setSingleShot(true);
@@ -1130,29 +1755,12 @@ private:
             updateHistoryAction();
             statusBar()->showMessage("Channel history request timed out");
         });
-        bar->addSeparator();
-#ifdef COMIC_CHAT_MULTIMEDIA
-        callAction = bar->addAction(ClassicArt::uiIcon("glyphs/sound"), tr("Room call"));
-        connect(callAction, &QAction::triggered, this, [this] {
-            if (mediaCall) { mediaCall->raise(); mediaCall->activateWindow(); return; }
-            if (!canCall(currentChannel)) {
-                statusBar()->showMessage(tr("Native calls require a joined Onyx room with verified TLS and a room policy permitting unencrypted media."));
-                return;
-            }
-            const auto room = currentChannel;
-            mediaCall = new OnyxCallDialog(room, nickName, QString::fromStdString(registrationServer),
-                serverName, socket->peerAddress(), [this](QString line){return sendRaw(line);},
-                [this,room]{return canCall(room);}, this);
-            mediaCall->setAttribute(Qt::WA_DeleteOnClose);
-            mediaCall->show();
-        });
-#endif
-        auto* protectedAction=bar->addAction(ClassicArt::uiIcon("glyphs/rooms"), tr("Protected Onyx room"));
+        auto* protectedAction=make("glyphs/rooms", tr("Protected Onyx room"), tr("Protected Onyx room"));
         connect(protectedAction,&QAction::triggered,this,[this]{
             if(canReviewDevices()){protectedRoom->show();protectedRoom->raise();}
             else statusBar()->showMessage(tr("Connect to Onyx over verified TLS and sign in first."));
         });
-        auto* reviewDevices=bar->addAction(ClassicArt::uiIcon("glyphs/profile"), tr("Verify Onyx devices"));
+        auto* reviewDevices=make("glyphs/profile", tr("Verify Onyx devices"), tr("Verify Onyx devices"));
         connect(reviewDevices,&QAction::triggered,this,[this] {
             if (!canReviewDevices()) {
                 statusBar()->showMessage(tr("Connect to Onyx over TLS and sign in to verify devices.")); return;
@@ -1161,14 +1769,13 @@ private:
                 return canReviewDevices() && (!protectedRoom || !protectedRoom->listing()) && sendRawBytes(command);
             });
         });
-        bar->addSeparator();
-        auto* fonts=bar->addAction(ClassicArt::uiIcon("glyphs/font"), tr("Comic font"));
+        auto* fonts=make("glyphs/font", tr("Comic font"), tr("Comic font"));
         connect(fonts,&QAction::triggered,this,[this] {
             bool ok=false;
             const auto chosen=QFontDialog::getFont(&ok,canvas->font(),this,tr("Comic font"));
             if (ok) forEachCanvas([&](ComicCanvas& comic) { comic.setComicFont(chosen); });
         });
-        pdfAction=bar->addAction(ClassicArt::uiIcon("glyphs/save"), tr("Save comic as PDF"));
+        pdfAction=make("glyphs/save", tr("Save comic as PDF"), {});
         connect(pdfAction,&QAction::triggered,this,[this] {
             if (textMode()) {
                 const QString name=QFileDialog::getSaveFileName(this,tr("Save transcript as PDF"),{},tr("PDF documents (*.pdf)"));
@@ -1179,7 +1786,7 @@ private:
                     QPdfWriter writer(&file);
                     writer.setTitle(tr("%1 transcript").arg(currentChannel.isEmpty() ? canvas->documentTitle() : currentChannel));
                     writer.setResolution(300);
-                    pages=textView->print(writer);
+                    pages=frontLog()->print(writer);
                 }
                 if (!pages || !file.commit()) statusBar()->showMessage(tr("Could not save the transcript PDF"));
                 else statusBar()->showMessage(tr("Saved %n page(s)",nullptr,pages));
@@ -1199,7 +1806,7 @@ private:
             else statusBar()->showMessage(tr("Saved %n page(s)",nullptr,pages));
         });
 #ifdef COMIC_CHAT_PRINT_DIALOG
-        printAction=bar->addAction(ClassicArt::uiIcon("glyphs/printer"), tr("Print comic"));
+        printAction=make("glyphs/printer", tr("Print comic"), {});
         printAction->setShortcut(QKeySequence::Print);
         connect(printAction,&QAction::triggered,this,[this] {
             if (textMode()) {
@@ -1207,7 +1814,7 @@ private:
                 printer.setDocName(tr("%1 transcript").arg(currentChannel));
                 QPrintDialog dialog(&printer,this);
                 if (dialog.exec()!=QDialog::Accepted) return;
-                if (!textView->print(printer)) statusBar()->showMessage(tr("The transcript could not be printed"));
+                if (!frontLog()->print(printer)) statusBar()->showMessage(tr("The transcript could not be printed"));
                 return;
             }
             QPrinter printer(QPrinter::HighResolution);
@@ -1226,11 +1833,11 @@ private:
                 statusBar()->showMessage(tr("The comic could not be printed at this paper size"));
         });
 #endif
-        createMenus({connectAction, joinAction, leaveAction, poseAction, messagesAction, reviewDevices,
-                     protectedAction, fonts, styleMenu});
+        createMenus({connectAction, disconnectAction, joinAction, createAction, leaveAction, poseAction, queryAction,
+                     listAction, reviewDevices, protectedAction, fonts, styleMenu});
     }
     struct MenuActions {
-        QAction *connect, *join, *leave, *pose, *messages, *reviewDevices, *protectedRoom, *fonts;
+        QAction *connect, *disconnect, *join, *create, *leave, *pose, *query, *roomList, *reviewDevices, *protectedRoom, *fonts;
         QMenu* format;
     };
     // The original's menus: File, Edit, View, Format, Room, Member, Favorites,
@@ -1252,16 +1859,7 @@ private:
             QTimer::singleShot(0, other, [other] { other->showConnectDialog(); });
         }, QKeySequence::New);
         file->addAction(a.connect);
-        add(file, tr("&Disconnect"), [this] {
-            if (connector) {
-                ++connectGeneration;
-                std::exchange(connector, nullptr)->deleteLater();
-                handshakeTimer.stop();
-                authTimer.stop();
-                statusBar()->showMessage(tr("Connection cancelled"));
-            }
-            if (socket && socket->state() != QAbstractSocket::UnconnectedState) closeConnection();
-        });
+        file->addAction(a.disconnect);
         file->addSeparator();
         if (pdfAction) file->addAction(pdfAction);
         if (printAction) file->addAction(printAction);
@@ -1299,9 +1897,43 @@ private:
         memberToggle->setCheckable(true);
         memberToggle->setChecked(true);
         connect(memberToggle, &QAction::toggled, this, [this](bool on) {
-            if (auto* pane = findChild<QWidget*>("memberPane")) pane->setVisible(on);
+            memberShown = on;
+            applyChrome();
         });
         view->addSeparator();
+        auto* textThemes = view->addMenu(tr("Te&xt Theme"));
+        textThemes->setObjectName("textThemeMenu");
+        auto* textThemeGroup = new QActionGroup(this);
+        auto addTextTheme = [&](const QString& label, const QString& id) {
+            auto* choice = textThemes->addAction(label);
+            choice->setCheckable(true);
+            choice->setData(id);
+            choice->setChecked(QSettings().value("textTheme", "auto").toString() == id);
+            textThemeGroup->addAction(choice);
+            connect(choice, &QAction::triggered, this, [this, id] {
+                QSettings().setValue("textTheme", id);
+                applyTextTheme();
+            });
+        };
+        addTextTheme(tr("Automatic"), "auto");
+        for (const auto& t : comic_native::kTextThemes) addTextTheme(QString::fromUtf8(t.name), QString::fromUtf8(t.id));
+        auto* backdrops = view->addMenu(tr("Back&drop"));
+        connect(backdrops, &QMenu::aboutToShow, this, [this, backdrops] {
+            backdrops->clear();
+            for (int i = 0; i < backdropBox->count(); ++i) {
+                auto* choice = backdrops->addAction(backdropBox->itemText(i));
+                choice->setCheckable(true);
+                choice->setChecked(i == backdropBox->currentIndex());
+                connect(choice, &QAction::triggered, this, [this, i] { backdropBox->setCurrentIndex(i); });
+            }
+        });
+        auto* installArtAction = view->addAction(tr("&Install Character or Background…"));
+        installArtAction->setObjectName("installArtAction");
+        connect(installArtAction, &QAction::triggered, this, [this] {
+            const QString file = QFileDialog::getOpenFileName(this, tr("Install Character or Background"), {},
+                                                              tr("Comic Chat art (*.avb *.bgb)"));
+            if (!file.isEmpty()) installArt(file);
+        });
         auto* theme = view->addMenu(tr("T&heme"));
         auto* themes = new QActionGroup(this);
         const QStringList themeNames{tr("Match &System"), tr("&Light"), tr("&Dark")};
@@ -1322,6 +1954,25 @@ private:
             bubbleGroup->addAction(choice);
             connect(choice, &QAction::triggered, this, [this, i] { QSettings().setValue("bubbles", i); forEachCanvas([i](ComicCanvas& comic) { comic.setBubbleStyle(i); }); });
         }
+        auto* names = view->addMenu(tr("Character &Names"));
+        auto* placeGroup = new QActionGroup(this);
+        const QStringList places{tr("&Above the Head"), tr("At the &Feet"), tr("Bottom &Strip"), tr("&Hidden")};
+        for (int i = 0; i < places.size(); ++i) {
+            auto* choice = names->addAction(places[i]);
+            choice->setCheckable(true);
+            choice->setChecked(QSettings().value("namePlace", 0).toInt() == i);
+            placeGroup->addAction(choice);
+            connect(choice, &QAction::triggered, this, [this, i] { QSettings().setValue("namePlace", i); forEachCanvas(matchNames); });
+        }
+        names->addSeparator();
+        auto nameSwitch = [&](const QString& title, const QString& key, bool fallback) {
+            auto* choice = names->addAction(title);
+            choice->setCheckable(true);
+            choice->setChecked(QSettings().value(key, fallback).toBool());
+            connect(choice, &QAction::toggled, this, [this, key](bool on) { QSettings().setValue(key, on); forEachCanvas(matchNames); });
+        };
+        nameSwitch(tr("Name &Colors"), "nameColour", true);
+        nameSwitch(tr("Show &Time"), "nameTime", false);
         // Panels per row: automatic (as many as fit, the original rule) or a
         // fixed count; the automatic rule's smallest panel is adjustable.
         auto* columns = view->addMenu(tr("&Panels per Row"));
@@ -1356,9 +2007,10 @@ private:
 
         auto* room = bar->addMenu(tr("&Room"));
         room->addAction(a.join);
+        room->addAction(a.create);
         room->addAction(a.leave);
         room->addSeparator();
-        add(room, tr("Room &List..."), [this] { showRoomList(); }, QKeySequence(tr("Ctrl+L")));
+        room->addAction(a.roomList);
         auto* properties = add(room, tr("Room &Properties..."), [this] { showRoomProperties(); });
         connect(room, &QMenu::aboutToShow, this, [this, properties] { properties->setEnabled(inRoomNow()); });
         room->addSeparator();
@@ -1374,21 +2026,22 @@ private:
         if (callAction) room->addAction(callAction);
 
         auto* member = bar->addMenu(tr("&Member"));
-        add(member, tr("&Whisper..."), [this] { whisperSelected(); });
+        member->addAction(a.query);
+        add(member, tr("C&lose Query"), [this] { if (front == Front::query) closeQuery(queryOf(frontPeer)); },
+            QKeySequence(tr("Ctrl+W")));
         auto* getProfile = add(member, tr("Get &Profile"), [this] { requestProfileSelected(); });
         connect(member, &QMenu::aboutToShow, this, [this, getProfile] {
-            getProfile->setEnabled(registered && memberList && memberList->currentItem());
+            getProfile->setEnabled(registered && !selectedMember().isEmpty());
         });
         auto* memberMore = new QMenu(this);
-        connect(member, &QMenu::aboutToShow, this, [this, member, memberMore] {
+        connect(member, &QMenu::aboutToShow, this, [this, member, memberMore, getProfile] {
             for (auto* action : memberMore->actions()) member->removeAction(action);
             memberMore->clear();
-            addMemberActions(*memberMore, selectedMember());
-            const auto actions = memberMore->actions();
-            if (!actions.isEmpty()) member->insertActions(member->actions().value(2), actions);
+            addMemberActions(*memberMore, selectedMember(), false);
+            // After Get Profile.
+            member->insertActions(member->actions().value(member->actions().indexOf(getProfile) + 1), memberMore->actions());
         });
         member->addSeparator();
-        member->addAction(a.messages);
         member->addAction(a.pose);
         member->addSeparator();
         member->addAction(a.reviewDevices);
@@ -1396,8 +2049,7 @@ private:
         auto* tools = bar->addMenu(tr("&Tools"));
         add(tools, tr("Your &Profile..."), [this] { editProfile(); });
         tools->addSeparator();
-        awayAction = add(tools, tr("&Away"), [this] { toggleAway(); });
-        awayAction->setCheckable(true);
+        tools->addAction(awayAction);
         add(tools, tr("&Notifications..."), [this] { showNotifications(); });
         tools->addSeparator();
         add(tools, tr("&Flood Protection..."), [this] { showFloodDialog(); });
@@ -1409,31 +2061,7 @@ private:
             if (!addScriptMenu(*commands, "menubar")) commands->addAction(tr("(No script commands)"))->setEnabled(false);
         });
 
-        auto* favorites = bar->addMenu(tr("F&avorites"));
-        connect(favorites, &QMenu::aboutToShow, this, [this, favorites] {
-            favorites->clear();
-            auto* save = favorites->addAction(tr("&Add to Favorites"));
-            save->setEnabled(registered && !serverName.isEmpty());
-            connect(save, &QAction::triggered, this, [this] {
-                auto list = savedServers("favorites");
-                list.append({networkLabel(), serverName, int(connectionPort), useTls, currentChannel, unverifiedTls});
-                saveServers(list, "favorites");
-                statusBar()->showMessage(tr("Added %1 to your favorites").arg(currentChannel.isEmpty() ? serverName : currentChannel));
-            });
-            const auto list = savedServers("favorites");
-            if (!list.isEmpty()) favorites->addSeparator();
-            for (int i = 0; i < list.size(); ++i) {
-                const auto entry = list[i];
-                connect(favorites->addAction(serverLabel(entry)), &QAction::triggered, this, [this, entry] {
-                    connectPreset = entry;
-                    showConnectDialog();
-                });
-            }
-            if (!list.isEmpty()) {
-                favorites->addSeparator();
-                connect(favorites->addAction(tr("&Clear Favorites")), &QAction::triggered, this, [] { saveServers({}, "favorites"); });
-            }
-        });
+        bar->addMenu(favoritesMenu);
 
         auto* window = bar->addMenu(tr("&Window"));
         add(window, tr("&Status"), [this] { roomTabs->setCurrentIndex(0); }, QKeySequence(tr("Ctrl+1")));
@@ -1443,13 +2071,85 @@ private:
 
         auto* help = bar->addMenu(tr("&Help"));
         add(help, tr("Comic Chat &Help"), [this] { showHelp(); }, QKeySequence::HelpContents);
-        add(help, tr("&Commands"), [this] { serverReply(QString::fromUtf8(comic_help::kCommands)); roomTabs->setCurrentIndex(0); showCurrentTab(); });
+        add(help, tr("&Commands"), [this] { roomTabs->setCurrentIndex(0); serverReply(QString::fromUtf8(comic_help::kCommands)); });
         add(help, tr("&Report a Problem"), [] { QDesktopServices::openUrl(QUrl(QStringLiteral(COMIC_CHAT_ISSUES_URL))); });
         help->addSeparator();
         auto* about = add(help, tr("&About %1").arg(COMIC_CHAT_PRODUCT), [this] {
             aboutDialog(this)->open();
         });
         about->setMenuRole(QAction::AboutRole);
+    }
+    void disconnectNow() {
+        if (reconnectTimer.isActive()) {
+            reconnectTimer.stop();
+            reconnectAttempt = 0;
+            statusBar()->showMessage(tr("Not connecting again"));
+        }
+        if (connector) {
+            ++connectGeneration;
+            std::exchange(connector, nullptr)->deleteLater();
+            handshakeTimer.stop();
+            authTimer.stop();
+            statusBar()->showMessage(tr("Connection cancelled"));
+        }
+        if (socket && socket->state() != QAbstractSocket::UnconnectedState) closeConnection();
+    }
+    void fillFavorites() {
+        favoritesMenu->clear();
+        auto* save = favoritesMenu->addAction(tr("&Add to Favorites"));
+        save->setEnabled(registered && !serverName.isEmpty());
+        connect(save, &QAction::triggered, this, [this] {
+            auto list = savedServers("favorites");
+            list.append({networkLabel(), serverName, int(connectionPort), useTls, currentChannel, unverifiedTls});
+            saveServers(list, "favorites");
+            statusBar()->showMessage(tr("Added %1 to your favorites").arg(currentChannel.isEmpty() ? serverName : currentChannel));
+        });
+        const auto list = savedServers("favorites");
+        if (!list.isEmpty()) favoritesMenu->addSeparator();
+        for (const auto& entry : list)
+            connect(favoritesMenu->addAction(serverLabel(entry)), &QAction::triggered, this, [this, entry] {
+                connectPreset = entry;
+                showConnectDialog();
+            });
+        if (!list.isEmpty()) {
+            favoritesMenu->addSeparator();
+            connect(favoritesMenu->addAction(tr("&Clear Favorites")), &QAction::triggered, this, [] { saveServers({}, "favorites"); });
+        }
+    }
+    // Create Room: join a new room and, once it is yours, give it its topic.
+    void showCreateRoom() {
+        if (!registered || closing || attachmentMode == AttachmentMode::resume) {
+            statusBar()->showMessage(tr("Connect to a server first"));
+            return;
+        }
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("Create Chat Room"));
+        QFormLayout form(&dialog);
+        auto* name = new QLineEdit(QStringLiteral("#"));
+        name->setObjectName("createRoomName");
+        auto* topic = new QLineEdit;
+        topic->setObjectName("createRoomTopic");
+        form.addRow(tr("Room name"), name);
+        form.addRow(tr("Topic (optional)"), topic);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+        form.addRow(buttons);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        if (dialog.exec() != QDialog::Accepted || !registered) return;
+        QString room = name->text().trimmed().section(' ', 0, 0);
+        if (room.isEmpty() || room == "#") return;
+        if (!room.startsWith('#') && !room.startsWith('&')) room.prepend('#');
+        createRoom = room;
+        createTopic = topic->text().trimmed();
+        joinRoom(room);
+    }
+    void finishCreating(const QString& room) {
+        if (createRoom.isEmpty() || createRoom.compare(room, Qt::CaseInsensitive) != 0) return;
+        const QString topic = std::exchange(createTopic, {});
+        createRoom.clear();
+        if (topic.isEmpty()) return;
+        if (session.is_operator(room.toStdString(), nickName.toStdString())) sendRaw("TOPIC " + room + " :" + topic);
+        else statusBar()->showMessage(tr("%1 already existed; its topic was left alone").arg(room));
     }
     bool eventFilter(QObject *watched, QEvent *event) override {
         if (watched == input && event->type() == QEvent::KeyPress) {
@@ -1810,7 +2510,14 @@ private:
                 latestRoomTime = pendingReadTime = QDateTime{};
                 authenticatedDeviceReview=false; deviceReview->reset();
                 groupQueued=false;if(protectedRoom)protectedRoom->reset();clearPrivateTranscript();clearProtectedDraft();
-                privateInbox->clearSession();
+                lagTimer.stop();
+                lagToken = 0;
+                lagLabel->clear();
+                awayNicks.clear();
+                pendingWho.clear();
+                userHosts.clear();
+                createRoom.clear();
+                applyChrome();
                 historyTimer.stop();
                 history = {};
                 clearRedactionOwner();
@@ -1957,7 +2664,7 @@ private:
         // chghost: a cloak or vhost change arrives as CHGHOST, not as a
         // fake QUIT and JOIN that would walk the character out of the room.
         std::set<std::string> wanted{"batch", "chghost", "draft/chathistory", "draft/message-editing", "echo-message",
-                                     "labeled-response", "message-tags", "multi-prefix", "server-time"};
+                                     "labeled-response", "message-tags", "multi-prefix", "server-time", "away-notify"};
         nickAttempts = 0;
         if (verifiedTls() && !authMechanism.empty())
             wanted.insert({"account-tag", "draft/message-redaction", "draft/read-marker", "onyx/bouncer", "onyx/session-sync"});
@@ -2192,8 +2899,14 @@ private:
     }
 
     void updateComposerReadiness() {
-        const bool ready = registered && joined && attachmentMode != AttachmentMode::resume &&
-            (roomPolicy.allows_message(currentChannel.toStdString()) || groupRequired());
+        const bool live = registered && attachmentMode != AttachmentMode::resume;
+        bool ready;
+        if (front == Front::room)
+            ready = live && joined && (roomPolicy.allows_message(currentChannel.toStdString()) || groupRequired());
+        else if (front == Front::query)
+            ready = live;
+        else  // Status: commands, offline too until you have connected once.
+            ready = serverName.isEmpty() || (live && (pendingChannel.isEmpty() || !pages.isEmpty()));
         setComposerEnabled(ready);
     }
 
@@ -2329,23 +3042,28 @@ private:
         std::string text;
         if ((verb == "PRIVMSG" || verb == "NOTICE") && message.parameters.size() >= 2) {
             text = message.parameters.back();
-            event = text.starts_with('\001') && !text.starts_with("\001ACTION ") ? comic_flood::Event::ctcp
-                                                                                    : comic_flood::Event::message;
+            event = !text.starts_with('\001') || text.starts_with("\001ACTION ") ? comic_flood::Event::message
+                    : verb == "NOTICE" ? comic_flood::Event::ctcpReply : comic_flood::Event::ctcp;
         } else if (verb == "JOIN") event = comic_flood::Event::join;
         else if (verb == "PART" || verb == "QUIT") event = comic_flood::Event::part;
         else if (verb == "NICK" && !message.parameters.empty()) { event = comic_flood::Event::nick; text = message.parameters[0]; }
         else return false;
+        if (userHosts.size() < 8192)
+            userHosts.insert(QString::fromStdString(who).toCaseFolded(), QString::fromStdString(userhost));
         const auto verdict = flood.incoming(event, who, userhost, text);
+        if (verdict.ignoredNow) membersDirty = true;
         if (verdict.ignoredNow)
             serverReply(tr("Flood protection: ignoring %1 (%2) for %3 minutes for flooding with %4. /unignore %2 lets them back.")
                             .arg(QString::fromStdString(verdict.mask), QString::fromStdString(who))
                             .arg(flood.settings().ignoreMinutes).arg(QString::fromStdString(verdict.reason)));
-        return verdict.drop && (event == comic_flood::Event::message || event == comic_flood::Event::ctcp);
+        return verdict.drop && event != comic_flood::Event::join && event != comic_flood::Event::part &&
+               event != comic_flood::Event::nick;
     }
     bool floodCommand(const QString& name, const QString& rest) {
         for (const auto& reply : comic_flood::command(flood, name.toStdString(), rest.toStdString()))
             serverReply(QString::fromStdString(reply));
         saveFloodSettings();
+        refreshMembers();
         input->clear();
         return true;
     }
@@ -2363,6 +3081,7 @@ private:
     void showFloodDialog() {
         FloodDialog dialog(this, flood);
         if (dialog.exec() == QDialog::Accepted) saveFloodSettings();
+        refreshMembers();  // ignores can be removed there
     }
     void showScriptsDialog() {
         if (!scripts) return;
@@ -2447,36 +3166,31 @@ private:
                capabilities.enabled("server-time") && capabilities.enabled("message-tags") &&
                capabilities.enabled("draft/chathistory");
     }
-    bool sendPrivate(const QString& recipient, const QString& words) {
+    bool sendPrivate(const QString& recipient, const QByteArray& body) {
         const auto target = recipient.trimmed();
         const auto nick = target.toUtf8();
         if (!isPrivateTarget(std::string_view(nick.constData(), size_t(nick.size())))) {
-            privateInbox->showFeedback(tr("Enter one IRC nickname."));
+            statusBar()->showMessage(tr("Enter one IRC nickname."));
             return false;
         }
         if (!registered || closing || !socket || socket->state() != QAbstractSocket::ConnectedState ||
             attachmentMode == AttachmentMode::resume || (roomPolicy.active() && !verifiedTls())) {
-            privateInbox->showFeedback(tr("Connect before sending a private message. Onyx requires verified TLS."));
+            statusBar()->showMessage(tr("Connect before sending a private message. Onyx requires verified TLS."));
             return false;
         }
-        const auto body = words.toUtf8();
         if (body.trimmed().isEmpty() || body.contains('\0') || body.contains('\r') || body.contains('\n') ||
             nick.size() + body.size() + 10 > 510) {
-            privateInbox->showFeedback(tr("Enter a message that fits on one IRC line (510 bytes)."));
+            statusBar()->showMessage(tr("Enter a message that fits on one IRC line (510 bytes)."));
             return false;
         }
         // This writer accepts exactly one validated nickname. Room and status targets
         // continue through sendRawBytes and its independent room-encryption policy.
         if (!writeIrc("PRIVMSG " + nick + " :" + body + "\r\n")) {
-            privateInbox->showFeedback(tr("Could not queue the private message."));
+            statusBar()->showMessage(tr("Could not queue the private message."));
             return false;
         }
-        if (!capabilities.enabled("echo-message") && target.compare(nickName, Qt::CaseInsensitive) != 0) {
-            QString display = words;
-            comic_text::parse(display);
-            privateInbox->append(nickName, target, display, target, {}, {}, false);
-        }
-        privateInbox->showFeedback(tr("Queued private message for %1").arg(target));
+        if (!capabilities.enabled("echo-message") && target.compare(nickName, Qt::CaseInsensitive) != 0)
+            queryMessage(target, nickName, std::string_view(body.constData(), size_t(body.size())), {}, {}, false);
         return true;
     }
 
@@ -2787,6 +3501,8 @@ private:
                 return QString::fromUtf8(value.data(), qsizetype(value.size()));
             };
             const QString command = QString::fromLatin1(message.command.data(), qsizetype(message.command.size())).toUpper();
+            static const QSet<QString> roster{"JOIN", "PART", "KICK", "QUIT", "NICK", "MODE", "AWAY", "366", "315", "305", "306"};
+            if (roster.contains(command)) membersDirty = true;
             if (handleAttachment(message)) {
                 if (socket->state() == QAbstractSocket::UnconnectedState) return;
                 continue;
@@ -2797,11 +3513,34 @@ private:
             const auto change = session.receive(message);
             const auto who = QString::fromStdString(change.who);
             if (floodBlocked(message)) continue;
+            // VERSION is always answered, as in mIRC: a script cannot block it.
+            if (command == "PRIVMSG" && message.parameters.size() == 2 &&
+                (message.parameters[1] == "\001VERSION\001" || message.parameters[1] == "\001VERSION") &&
+                message.prefix.find('!') != std::string::npos) {
+                const QString asker = QString::fromStdString(message.prefix).section('!', 0, 0);
+                if (asker.compare(nickName, Qt::CaseInsensitive) != 0)
+                    sendRaw("NOTICE " + asker + " :\001VERSION " COMIC_CHAT_VERSION_REPLY "\001");
+            }
             // Scripts see every line; a ^ handler can keep a message off screen.
             if (scripts && scripts->incoming(line)) continue;
             if (!socket || socket->state() == QAbstractSocket::UnconnectedState) return;
+            const QString actor = QString::fromStdString(message.prefix).section('!', 0, 0);
+            // " (user@host)", as join and part lines show it.
+            const auto bang = message.prefix.find('!');
+            const QString address = bang == std::string::npos ? QString{}
+                : " (" + QString::fromStdString(message.prefix.substr(bang + 1)) + ")";
+            auto because = [](const QString& text) { return text.isEmpty() ? QString{} : " (" + text + ")"; };
             if (command == "PING") {
                 if (!message.parameters.empty()) sendRaw("PONG :" + parameter(message.parameters.size() - 1));
+            } else if (command == "PONG") {
+                if (lagToken && !message.parameters.empty() &&
+                    parameter(message.parameters.size() - 1) == "cc-lag-" + QString::number(lagToken)) {
+                    lagLabel->setText(tr("Lag %1 ms").arg(std::clamp<qint64>(QDateTime::currentMSecsSinceEpoch() - lagToken, 0, 3600000)));
+                    lagToken = 0;
+                }
+            } else if (command == "AWAY") {
+                if (parameter(0).isEmpty()) awayNicks.remove(actor.toCaseFolded());
+                else if (awayNicks.size() < 8192) awayNicks.insert(actor.toCaseFolded());
             } else if (command == "001" && !registered) {
                 registered = true;
                 monitorSupported = monitorSent = false;
@@ -2812,6 +3551,9 @@ private:
                 // the burst is yours for joining and talking.
                 flood.restartPacing();
                 connectedClock.start();
+                lagLabel->clear();
+                sendLagPing();
+                lagTimer.start(30000);
                 if (change.kind == SessionKind::registered) nickName = QString::fromStdString(session.nick());
                 registrationServer = message.prefix;
                 welcomeMessage = message;
@@ -2835,7 +3577,11 @@ private:
                        (message.prefix.empty() || message.prefix == registrationServer) && message.parameters.size() == 2 &&
                        isPrivateTarget(message.parameters[0]) && parameter(1).startsWith("timestamp=")) {
                 const auto marker = QDateTime::fromString(parameter(1).mid(10), Qt::ISODateWithMs);
-                if (marker.isValid()) privateInbox->markThrough(parameter(0), marker);
+                if (const int at = queryOf(parameter(0)); at >= 0 && marker.isValid() && queries[at].unread &&
+                    queries[at].latest.isValid() && queries[at].latest <= marker) {
+                    queries[at].unread = false;
+                    updateTabs();
+                }
             } else if (command == "MARKREAD" && pendingReadTime.isValid() && accountCapability("draft/read-marker") &&
                        (message.prefix.empty() || message.prefix == registrationServer) && message.parameters.size() == 2 &&
                        parameter(0).compare(currentChannel, Qt::CaseInsensitive) == 0 && parameter(1).startsWith("timestamp=")) {
@@ -2844,6 +3590,20 @@ private:
                     pendingReadTime = {};
                     statusBar()->showMessage(tr("Marked %1 as read").arg(currentChannel));
                 }
+            } else if (command == "NOTICE" && message.parameters.size() == 2 && message.parameters[1].starts_with('\001')) {
+                // A reply to your CTCP, in the window you are reading.
+                QString reply = parameter(1).mid(1);
+                if (reply.endsWith(QChar(1))) reply.chop(1);
+                const QString kind = reply.section(' ', 0, 0);
+                QString value = reply.section(' ', 1);
+                if (kind == "PING") {
+                    const qint64 sent = value.toLongLong(), took = QDateTime::currentMSecsSinceEpoch() - sent;
+                    if (sent > 0 && took >= 0 && took < 3600000)
+                        value = QStringLiteral("%1.%2 seconds").arg(took / 1000).arg(took / 100 % 10);
+                }
+                const QString line = QStringLiteral("[%1 %2 reply]: %3").arg(actor, kind, value).left(1000);
+                frontLog()->event(TextTranscript::Kind::error, line);
+                quietStatus(line);
             } else if (command == "DATA" && message.parameters.size()==3 && parameter(1)=="CCUDI1") {
                 if (auto* view = roomView(parameter(0)))
                     view->canvas->displayData(QString::fromStdString(message.prefix).section('!',0,0),message.parameters[2]);
@@ -2865,16 +3625,29 @@ private:
                 if (outgoing) peer = target;
                 else if (toMe || accountTags) peer = sender;
                 if (command == "PRIVMSG" && privateComicData(sender, message.parameters[1], !outgoing && toMe)) continue;
+                // VERSION is answered above; other CTCP requests only by scripts.
+                if (message.parameters[1].starts_with('\001') && !message.parameters[1].starts_with("\001ACTION ")) continue;
                 QString text = QString::fromStdString(ircv3::display_room_message(message));
                 comic_text::parse(text);
+                if (command == "NOTICE") {
+                    // A person's notice shows where you are; no query opens.
+                    if (outgoing) frontLog()->event(TextTranscript::Kind::info, QStringLiteral("-> -%1- %2").arg(target, text));
+                    else frontLog()->event(TextTranscript::Kind::notice, parameter(1), sender);
+                    if (!outgoing) quietStatus(QStringLiteral("-%1- %2").arg(sender, text).left(300));
+                    continue;
+                }
                 const auto id = message.tags.find("msgid");
                 const auto time = message.tags.find("time");
-                privateInbox->append(sender, target, text, peer,
-                    id != message.tags.end() && id->second ? QString::fromStdString(*id->second) : QString{},
+                if (peer.isEmpty()) {
+                    statusText->event(TextTranscript::Kind::info, QStringLiteral("%1 \u2192 %2: %3").arg(sender, target, text));
+                    continue;
+                }
+                queryMessage(peer, sender, ircv3::display_room_message(message),
                     time != message.tags.end() && time->second ? QDateTime::fromString(QString::fromStdString(*time->second), Qt::ISODateWithMs) : QDateTime{},
+                    id != message.tags.end() && id->second ? QString::fromStdString(*id->second) : QString{},
                     !outgoing);
                 if (!outgoing) {
-                    statusBar()->showMessage(tr("Private message from %1").arg(sender));
+                    quietStatus(tr("Private message from %1").arg(sender));
                     if (QSettings().value("notify/private", true).toBool())
                         alertUser(tr("Private message from %1").arg(sender), text);
                 }
@@ -2931,6 +3704,7 @@ private:
                         announceCharacter(who);
                     }
                     canvas->addWireMessage(who,displayed,timestamp,msgid,edition);
+                    if (who.compare(nickName, Qt::CaseInsensitive) != 0) markUnread(activePage);
                     if (who.compare(nickName, Qt::CaseInsensitive) != 0 && !message.tags.contains("batch") &&
                         QSettings().value("notify/mentions", true).toBool()) {
                         const QString said = QString::fromStdString(displayed);
@@ -2955,6 +3729,7 @@ private:
                         openRoom(channel);
                         comicPeers.clear();
                         announceCharacter(channel);
+                        if (pendingChannel.compare(channel, Qt::CaseInsensitive) == 0) updateComposerReadiness();
                     } else if (const int at = pageOf(channel); at >= 0) {
                         activateRoom(at);
                     }
@@ -2965,7 +3740,7 @@ private:
                         auto& page = pages[at];
                         page.canvas->joinUser(who);
                         page.canvas->addMessage(who, "joined " + page.name);
-                        page.text->event(TextTranscript::Kind::join, who, {}, page.name);
+                        page.text->event(TextTranscript::Kind::join, who + address + " has joined " + page.name);
                         if (at == activePage) scrollTranscript();
                     }
                 }
@@ -2975,60 +3750,92 @@ private:
             } else if (command=="NICK" && change.kind == SessionKind::renamed) {
                 const QString renamed = QString::fromStdString(change.name);
                 for (auto& page : pages) page.canvas->renameUser(who, renamed);
+                if (awayNicks.remove(who.toCaseFolded())) awayNicks.insert(renamed.toCaseFolded());
+                const QString line = change.self ? "Your nick is now " + renamed : who + " is now known as " + renamed;
                 for (const auto& room : change.rooms)
                     if (auto* view = roomView(QString::fromStdString(room)))
-                        view->text->event(TextTranscript::Kind::nick, who, {}, renamed);
+                        view->text->event(TextTranscript::Kind::nick, line);
                 if (change.self) {
+                    statusText->event(TextTranscript::Kind::nick, line);
                     retireCall();
                     nickName=QString::fromStdString(session.nick());
                     for (auto& page : pages) page.text->setSelf(nickName);
+                    for (auto& query : queries) query.text->setSelf(nickName);
+                    applyChrome();
+                } else if (const int at = queryOf(who); at >= 0 && queryOf(renamed) < 0) {
+                    // The query follows the person.
+                    const QString from = queries[at].nick;
+                    queries[at].nick = renamed;
+                    queries[at].text->setObjectName("query:" + renamed.toCaseFolded());
+                    queries[at].text->event(TextTranscript::Kind::nick, line);
+                    const QString was = "@" + from.toCaseFolded(), now = "@" + renamed.toCaseFolded();
+                    if (drafts.contains(was)) drafts.insert(now, drafts.take(was));
+                    if (draftKey == was) draftKey = now;
+                    if (frontPeer == from) frontPeer = renamed;
+                    updateTabs();
                 }
-            } else if (command=="QUIT" && change.kind == SessionKind::quit) {
-                for (const auto& room : change.rooms)
-                    if (auto* view = roomView(QString::fromStdString(room))) {
-                        view->canvas->forgetUser(who);
-                        view->text->event(TextTranscript::Kind::quit, who, parameter(0));
-                    }
+            } else if (command=="QUIT") {
+                awayNicks.remove(actor.toCaseFolded());
+                const QString line = actor + address + " Quit" + because(parameter(0));
+                if (change.kind == SessionKind::quit)
+                    for (const auto& room : change.rooms)
+                        if (auto* view = roomView(QString::fromStdString(room))) {
+                            view->canvas->forgetUser(who);
+                            view->text->event(TextTranscript::Kind::quit, line);
+                        }
+                if (const int at = queryOf(actor); at >= 0) queries[at].text->event(TextTranscript::Kind::quit, line);
             } else if (change.kind == SessionKind::member_left || change.kind == SessionKind::left) {
                 const int at = pageOf(QString::fromStdString(change.room));
                 if (at >= 0) {
                     auto& page = pages[at];
                     page.canvas->forgetUser(who);
-                    const QString actor = QString::fromUtf8(message.prefix.data(), qsizetype(message.prefix.size())).section('!', 0, 0);
-                    if (change.kind == SessionKind::left)
-                        page.text->event(TextTranscript::Kind::info, {}, command == "KICK"
-                            ? tr("You were removed from %1 by %2%3").arg(page.name, actor,
-                                  parameter(2).isEmpty() ? QString{} : " (" + parameter(2) + ")")
-                            : tr("You left %1").arg(page.name));
-                    else if (change.changed && command == "KICK")
-                        page.text->event(TextTranscript::Kind::kick, actor, parameter(2), who);
-                    else if (change.changed)
-                        page.text->event(TextTranscript::Kind::leave, who, parameter(1), page.name);
+                    const bool kicked = command == "KICK";
                     if (change.kind == SessionKind::left) {
-                        if (command == "KICK" && at != activePage)
-                            statusBar()->showMessage(tr("You were removed from %1 by %2").arg(page.name, actor));
+                        // Your own going is told in Status: the tab closes.
+                        const QString line = kicked ? "You were kicked from " + page.name + " by " + actor + because(parameter(2))
+                                                    : "You have left " + page.name + because(parameter(1));
+                        statusText->event(kicked ? TextTranscript::Kind::kick : TextTranscript::Kind::leave, line);
+                        if (kicked) quietStatus(line);
                         closeRoom(at);
-                    }
+                    } else if (change.changed && kicked)
+                        page.text->event(TextTranscript::Kind::kick, who + " was kicked by " + actor + because(parameter(2)));
+                    else if (change.changed)
+                        page.text->event(TextTranscript::Kind::leave, who + address + " has left " + page.name + because(parameter(1)));
                 }
             } else if (command == "TOPIC" && message.parameters.size() >= 2 && pageOf(parameter(0)) >= 0) {
                 const QString setter = QString::fromUtf8(message.prefix.data(), qsizetype(message.prefix.size())).section('!', 0, 0);
                 showTopic(pageOf(parameter(0)), setter, parameter(1));
             } else if (command == "332" && message.parameters.size() >= 3 && pageOf(parameter(1)) >= 0) {
                 showTopic(pageOf(parameter(1)), {}, parameter(2));
+            } else if (command == "333" && message.parameters.size() >= 4 && pageOf(parameter(1)) >= 0) {
+                const int at = pageOf(parameter(1));
+                const QString setter = parameter(2).section('!', 0, 0);
+                const qint64 seconds = parameter(3).toLongLong();
+                const QDateTime when = seconds > 0 ? QDateTime::fromSecsSinceEpoch(seconds) : QDateTime{};
+                pages[at].topicBy = setBy(setter, when);
+                pages[at].text->event(TextTranscript::Kind::topic, "Set by " + setter +
+                    (when.isValid() ? " on " + QLocale::c().toString(when, "ddd MMM dd HH:mm") : QString{}));
+                showTopicStrip();
             } else if (command == "NOTICE" && registered && message.parameters.size() == 2 &&
                        message.prefix.find('!') == std::string::npos &&
                        parameter(0).compare(nickName, Qt::CaseInsensitive) == 0) {
-                serverReply(parameter(1));
+                // Server notices stay in Status.
+                statusText->event(TextTranscript::Kind::notice, parameter(1).left(1000), actor.isEmpty() ? serverName : actor);
+                quietStatus(parameter(1).left(300));
             } else if (command == "NOTICE" && message.parameters.size() == 2 &&
                        roomView(QString::fromStdString(std::string(session.syntax().status_target(message.parameters[0]))))) {
                 // A notice to a room, or to its operators (NOTICE @#room).
-                const QString sender = QString::fromStdString(message.prefix).section('!', 0, 0);
                 const int at = pageOf(QString::fromStdString(std::string(session.syntax().status_target(message.parameters[0]))));
-                pages[at].text->event(TextTranscript::Kind::info, {}, QStringLiteral("-%1:%2- %3").arg(sender, parameter(0), parameter(1)).left(1000));
+                const QString words = parameter(0).compare(pages[at].name, Qt::CaseInsensitive) == 0
+                    ? parameter(1) : "[" + parameter(0) + "] " + parameter(1);
+                pages[at].text->event(TextTranscript::Kind::notice, words.left(1000), actor.isEmpty() ? serverName : actor);
                 markUnread(at);
+            } else if (command == "NOTICE" && message.parameters.size() == 2) {
+                // Before registration, and anything else the server says.
+                statusText->event(TextTranscript::Kind::notice, parameter(1).left(1000), actor.isEmpty() ? serverName : actor);
             } else if (command == "INVITE" && registered && message.parameters.size() >= 2 &&
                        session.same(message.parameters[0], session.nick())) {
-                serverReply(tr("%1 invites you to %2").arg(QString::fromStdString(message.prefix).section('!', 0, 0), parameter(1)));
+                serverReply(actor + address + " invites you to join " + parameter(1));
             } else if ((command == "PROP" && message.parameters.size() >= 3 && pageOf(parameter(0)) >= 0 &&
                         parameter(1).compare("bk", Qt::CaseInsensitive) == 0) ||
                        (command == "818" && message.parameters.size() >= 4 && pageOf(parameter(1)) >= 0 &&
@@ -3036,15 +3843,18 @@ private:
                 const auto backdrop = comic_data::backdrop_of_property(message.parameters.back());
                 const int at = pageOf(command == "PROP" ? parameter(0) : parameter(1));
                 if (!backdrop.empty()) applyRoomBackdrop(at, {}, QString::fromStdString(backdrop));
-            } else if (command == "MODE" && message.parameters.size() >= 2 && pageOf(parameter(0)) >= 0) {
+            } else if (command == "MODE" && message.parameters.size() >= 2) {
                 // Channel modes, extbans included (~account:name, $a:name, account:name).
                 QStringList words;
                 for (size_t i = 1; i < message.parameters.size(); ++i) words << parameter(i);
-                const QString setter = QString::fromStdString(message.prefix).section('!', 0, 0);
-                pages[pageOf(parameter(0))].text->event(TextTranscript::Kind::info, {}, tr("%1 sets mode %2").arg(setter, words.join(' ')).left(1000));
+                const QString line = QStringLiteral("%1 sets mode: %2").arg(actor, words.join(' ')).left(1000);
+                if (const int at = pageOf(parameter(0)); at >= 0) pages[at].text->event(TextTranscript::Kind::mode, line);
+                else statusText->event(TextTranscript::Kind::mode, line);
             } else if ((command == "FAIL" || command == "WARN" || command == "NOTE") && registered &&
                        message.parameters.size() >= 3 && message.prefix.find('!') == std::string::npos) {
-                serverReply(command + " " + parameter(0) + ": " + parameter(message.parameters.size() - 1));
+                const QString line = (command + " " + parameter(0) + ": " + parameter(message.parameters.size() - 1)).left(1000);
+                frontLog()->event(command == "FAIL" ? TextTranscript::Kind::error : TextTranscript::Kind::info, line);
+                quietStatus(line.left(300));
             } else if (command == "321" && registered) {
                 if (roomListDialog) roomListDialog->begin();
             } else if (command == "322" && registered && message.parameters.size() >= 3) {
@@ -3065,16 +3875,13 @@ private:
                 if (command == "305" || command == "306") setAway(command == "306");
                 if ((command == "730" || command == "731") && message.parameters.size() >= 2)
                     watchReply(command == "730", parameter(message.parameters.size() - 1));
-                // Replies to commands typed by hand: WHOIS, channel modes and
-                // their lists (bans, exceptions, invites, Solanum quiets 728),
-                // the displayed host (396), help (704-706), knocks, MONITOR.
-                static const QSet<QString> results{"301", "305", "306", "307", "311", "312", "313", "317", "319", "320",
-                    "324", "330", "338", "346", "347", "348", "349", "367", "368", "378", "379", "396", "671", "276",
-                    "341", "381", "704", "705", "706", "710", "711", "712", "713", "714", "715", "716", "717", "723",
-                    "728", "729", "730", "731", "732", "734", "742"};
-                // 900-908 belong to SASL; later 9xx numerics are server errors
-                // and lists (InspIRCd 910/911, UnrealIRCd 972-974).
-                const bool late = command.startsWith('9') && command > QStringLiteral("908");
+                if (command == "433" && !registered) statusBar()->showMessage("IRC 433: " + parameter(message.parameters.size() - 1));
+                // A room that could not be joined is no longer awaited.
+                static const QSet<QString> refusals{"403", "405", "471", "473", "474", "475", "476", "477"};
+                if (refusals.contains(command) && parameter(1).compare(pendingChannel, Qt::CaseInsensitive) == 0) {
+                    pendingChannel.clear();
+                    createRoom.clear();
+                }
                 if ((command == "432" || command == "433" || command == "437") && !registered) {
                     const auto next = ircv3::alternate_nick(message.parameters.size() > 1 ? message.parameters[1] : nickName.toStdString(),
                                                             command.toStdString(), nickAttempts++);
@@ -3085,13 +3892,7 @@ private:
                         continue;
                     }
                 }
-                if (registered && message.parameters.size() > 1 &&
-                    (results.contains(command) || late || command.startsWith('4') || command.startsWith('5'))) {
-                    QStringList words;
-                    for (size_t i = 1; i < message.parameters.size(); ++i) words << parameter(i);
-                    serverReply(words.join(' '));
-                } else if ((command.startsWith('4') || command.startsWith('5')) && message.parameters.size() > 1)
-                    statusBar()->showMessage("IRC " + command + ": " + parameter(message.parameters.size() - 1));
+                numeric(command, message);
                 if (command == "433" && !registered) {
                     registered = joined = false;
                     currentChannel.clear(); updateTabs();
@@ -3100,22 +3901,119 @@ private:
             } else if (command == "ERROR" && !message.parameters.empty())
                 statusBar()->showMessage("IRC server error: " + parameter(message.parameters.size() - 1));
         }
+        if (std::exchange(membersDirty, false)) {
+            refreshMembers();
+            applyChrome();
+        }
+    }
+    // A numeric reply, worded as mIRC does and put where it belongs: the
+    // server's own business in Status, replies to you in the window in front.
+    void numeric(const QString& command, const ircv3::Message& message) {
+        auto parameter = [&message](size_t index) {
+            return index < message.parameters.size() ? QString::fromStdString(message.parameters[index]) : QString{};
+        };
+        const size_t count = message.parameters.size();
+        if (count < 2) return;
+        const int number = command.toInt();
+        const QString name = parameter(1);
+        QStringList words;
+        for (size_t i = 1; i < count; ++i) words << parameter(i);
+        const QString rest = words.join(' ').left(1000);
+        auto show = [this](TextTranscript* log, TextTranscript::Kind kind, const QString& text) {
+            log->event(kind, text.left(1000));
+            quietStatus(text.left(300));
+        };
+        auto whois = [&](const QString& text) { show(frontLog(), TextTranscript::Kind::info, text); };
+        switch (number) {
+        case 352:
+            // The WHO sent on joining, for who is away.
+            if (pendingWho.contains(name.toCaseFolded())) {
+                const QString who = parameter(5).toCaseFolded();
+                if (parameter(6).startsWith('G')) { if (awayNicks.size() < 8192) awayNicks.insert(who); }
+                else awayNicks.remove(who);
+                return;
+            }
+            break;
+        case 315:
+            if (pendingWho.remove(name.toCaseFolded())) return;
+            break;
+        case 366:
+            if (const int at = pageOf(name); at >= 0) {
+                finishCreating(pages[at].name);
+                if (capabilities.enabled("away-notify") && !pendingWho.contains(name.toCaseFolded())) {
+                    pendingWho.insert(name.toCaseFolded());
+                    // The client's own question, outside your sending allowance.
+                    writeIrc("WHO " + pages[at].name.toUtf8() + "\r\n");
+                }
+            }
+            return;
+        case 353: case 321: case 322: case 323: return;  // the member list and Room List show these
+        case 301: whois(name + " is away: " + parameter(2)); return;
+        case 311: case 314: whois(name + " is " + parameter(2) + "@" + parameter(3) + " * " + parameter(5)); return;
+        case 312: whois(name + " using " + parameter(2) + " " + parameter(3)); return;
+        case 317: {
+            const qint64 idle = parameter(2).toLongLong();
+            whois(name + " has been idle " + (idle >= 60 ? QString::number(idle / 60) + "mins " : QString{}) +
+                  QString::number(idle % 60) + "secs");
+            return;
+        }
+        case 318: whois(name + " End of /WHOIS list."); return;
+        case 319: whois(name + " on " + parameter(2)); return;
+        case 330: whois(name + " " + parameter(3) + " " + parameter(2)); return;
+        case 276: case 307: case 310: case 313: case 320: case 335: case 338: case 378: case 379: case 671:
+            whois(words.join(' '));
+            return;
+        case 341: whois("Inviting " + parameter(1) + " to " + parameter(2)); return;
+        case 372: case 375: case 376: case 422:
+            statusText->event(TextTranscript::Kind::motd, parameter(count - 1));
+            return;
+        default: break;
+        }
+        if (number >= 400 && number < 600) {
+            // Refusals show where you are.
+            if (registered) show(frontLog(), TextTranscript::Kind::error, rest);
+            else statusBar()->showMessage("IRC " + command + ": " + parameter(count - 1));
+            return;
+        }
+        // Replies to commands typed by hand: channel modes and their lists
+        // (bans, exceptions, invites, Solanum quiets 728), the displayed host
+        // (396), help (704-706), knocks, MONITOR; 9xx server errors and lists
+        // (InspIRCd 910/911, UnrealIRCd 972-974).
+        static const QSet<int> results{305, 306, 324, 332, 333, 346, 347, 348, 349, 352, 315, 367, 368, 381, 396,
+            704, 705, 706, 710, 711, 712, 713, 714, 715, 716, 717, 723, 728, 729, 730, 731, 732, 734, 742};
+        if (registered && (results.contains(number) || number > 908)) {
+            show(frontLog(), TextTranscript::Kind::info, rest);
+            return;
+        }
+        statusText->event(TextTranscript::Kind::motd, rest);
+    }
+    void sendLagPing() {
+        if (!registered || closing || !socket || socket->state() != QAbstractSocket::ConnectedState) return;
+        lagToken = QDateTime::currentMSecsSinceEpoch();
+        writeIrc("PING :cc-lag-" + QByteArray::number(lagToken) + "\r\n");
+    }
+    // "Set by nick on date", under the topic.
+    static QString setBy(const QString& setter, const QDateTime& when) {
+        if (setter.isEmpty()) return {};
+        return tr("Set by %1").arg(setter) +
+               (when.isValid() ? tr(" on %1").arg(QLocale::c().toString(when.toLocalTime(), "ddd d MMM yyyy 'at' HH:mm")) : QString{});
     }
     // A room's topic, on joining (setter empty) and when someone changes it.
     void showTopic(int at, const QString& setter, QString topic) {
         if (at < 0 || at >= pages.size()) return;
         auto& page = pages[at];
         page.topic = topic;
+        // Who set it follows a 332 in a 333.
+        page.topicBy = setBy(setter, QDateTime::currentDateTime());
         if (roomTabs) roomTabs->setTabToolTip(at + 1, topic);
         if (at == activePage) {
             roomTopic = topic;
             if (roomPropertiesDialog && roomPropertiesDialog->room().compare(currentChannel, Qt::CaseInsensitive) == 0)
                 roomPropertiesDialog->setTopic(topic);
         }
-        auto formats = comic_text::parse(topic);
-        TextTranscript::Entry entry{TextTranscript::Kind::topic, setter, topic, {}, QDateTime::currentDateTime()};
-        entry.formats = std::move(formats);
-        page.text->addEntry(std::move(entry));
+        page.text->event(TextTranscript::Kind::topic, setter.isEmpty() ? "Topic is '" + topic + "'"
+                                                                       : setter + " changes topic to '" + topic + "'");
+        showTopicStrip();
     }
     // A message to a room that is not in front: its own comic and
     // transcript get it, and its tab shows there is news.
@@ -3160,21 +4058,12 @@ private:
         }
     }
     bool textMode() const { return textModeOn; }
-    // View > Comic Strip / Plain Text. Both views keep receiving the room.
+    // View > Comic Strip / Plain Text, remembered. Both keep receiving the room.
     void showTextView(bool text) {
         textModeOn = text;
-        if (roomTabs && activePage >= 0) roomTabs->setCurrentIndex(activePage + 1);
+        QSettings().setValue("textMode", text);
+        applyMode();
         showCurrentTab();
-        if (memberList) {
-            memberList->setViewMode(text ? QListView::ListMode : QListView::IconMode);
-            memberList->setIconSize(text ? QSize(20, 20) : QSize(40, 40));
-            memberList->setGridSize(text ? QSize() : QSize(92, 70));
-            refreshMembers();
-        }
-        if (comicViewAction) comicViewAction->setChecked(!text);
-        if (textViewAction) textViewAction->setChecked(text);
-        if (pdfAction) pdfAction->setText(text ? tr("Save transcript as PDF") : tr("Save comic as PDF"));
-        if (printAction) printAction->setText(text ? tr("Print transcript") : tr("Print comic"));
         if (text) textView->browser()->verticalScrollBar()->setValue(textView->browser()->verticalScrollBar()->maximum());
         else scrollTranscript();
         input->setFocus();
@@ -3183,7 +4072,7 @@ private:
         if (transcriptScroll) transcriptScroll->verticalScrollBar()->setValue(transcriptScroll->verticalScrollBar()->maximum());
     }
     void sendPose() {
-        if (!registered || !joined || currentChannel.isEmpty()) {
+        if (!registered || !joined || currentChannel.isEmpty() || front != Front::room || textMode()) {
             statusBar()->showMessage("Join a channel before sending a pose"); return;
         }
         if (!maySendTo(currentChannel.toStdString())) return;
@@ -3430,7 +4319,7 @@ private:
     }
     // Tells the room when this user starts or stops writing, at most every 3 seconds.
     void updateTyping() {
-        if (!shareTyping || !roomTagsAvailable()) { typingActive = false; return; }
+        if (!shareTyping || front != Front::room || !roomTagsAvailable()) { typingActive = false; return; }
         const QString draft = input->toPlainText().trimmed();
         const bool typing = !draft.isEmpty() && (!draft.startsWith('/') || draft.startsWith(QStringLiteral("/me "), Qt::CaseInsensitive));
         if (typing && (!typingActive || typingSent.hasExpired(3000))) {
@@ -3467,6 +4356,12 @@ private:
             statusBar()->showMessage(tr("A command must fit on one line"));
             return true;
         }
+        if (name == "close") {
+            input->clear();
+            if (front == Front::query) closeQuery(queryOf(frontPeer));
+            else if (front == Front::room) leaveRoom(activePage);
+            return true;
+        }
         if (name.isEmpty() || name == "help") {
             serverReply(QString::fromUtf8(comic_help::kCommands));
             input->clear();
@@ -3484,29 +4379,41 @@ private:
             return true;
         };
         auto line = [this](const QString& command) { return sendRaw(command); };
-        const bool inRoom = joined && !currentChannel.isEmpty();
-        if (name == "msg" || name == "query" || name == "notice") {
+        const bool inRoom = joined && !currentChannel.isEmpty() && front == Front::room;
+        const bool room = first.startsWith('#') || first.startsWith('&');
+        if (name == "query") {
+            if (first.isEmpty() || room) return usage(QStringLiteral("/query nickname [message]"));
+            input->clear();
+            if (openQuery(first, true) && !tail.isEmpty()) sendPrivate(first, tail.toUtf8());
+            return true;
+        }
+        if (name == "msg" || name == "notice") {
             if (first.isEmpty() || tail.isEmpty()) return usage(QStringLiteral("/%1 nickname-or-#channel message").arg(name));
-            const bool room = first.startsWith('#') || first.startsWith('&');
-            if (name != "notice" && !room) {
-                const bool ok = sendPrivate(first, tail);
-                statusBar()->showMessage(ok ? tr("Sent a private message to %1").arg(first) : tr("Could not send to %1").arg(first));
-                return sent(ok);
-            }
+            if (name == "msg" && !room) return sent(sendPrivate(first, tail.toUtf8()));
             if (room && !maySendTo(first.toStdString())) return true;
-            return sent(line((name == "notice" ? "NOTICE " : "PRIVMSG ") + first + " :" + tail));
+            if (!line((name == "notice" ? "NOTICE " : "PRIVMSG ") + first + " :" + tail)) return true;
+            if (!capabilities.enabled("echo-message")) {
+                if (name == "notice") frontLog()->event(TextTranscript::Kind::info, QStringLiteral("-> -%1- %2").arg(first, tail));
+                else if (auto* view = roomView(first)) view->canvas->addWireMessage(nickName, tail.toStdString());
+            }
+            return sent(true);
+        }
+        if (name == "ctcp") {
+            if (first.isEmpty() || tail.isEmpty()) return usage(QStringLiteral("/ctcp nickname PING|VERSION|TIME"));
+            return sent(sendCtcp(first, tail));
         }
         if (name == "join" || name == "j") {
             if (first.isEmpty()) return usage(QStringLiteral("/join #channel"));
             QString channel = first;
             if (!channel.startsWith('#') && !channel.startsWith('&')) channel.prepend('#');
-            if (const int at = pageOf(channel); at >= 0) { activateRoom(at); return sent(true); }
+            if (const int at = pageOf(channel); at >= 0) { input->clear(); activateRoom(at); return true; }
             if (!line("JOIN " + channel + (tail.isEmpty() ? QString{} : " " + tail.section(' ', 0, 0)))) return true;
             pendingChannel = channel;
             statusBar()->showMessage(tr("Joining %1…").arg(channel));
             return sent(true);
         }
         if (name == "part" || name == "leave") {
+            if (front == Front::query && rest.isEmpty()) { input->clear(); closeQuery(queryOf(frontPeer)); return true; }
             // "/part #other [reason]" leaves another open room; otherwise the one in front.
             if (pageOf(first) >= 0) return sent(line("PART " + pages[pageOf(first)].name + (tail.isEmpty() ? QString{} : " :" + tail)));
             if (!inRoom) { statusBar()->showMessage(tr("You are not in a channel")); return true; }
@@ -3590,7 +4497,7 @@ private:
             client.rooms = joined && !currentChannel.isEmpty() ? 1 : 0;
             client.people = memberList && client.rooms ? memberList->count() : 0;
         }
-        const bool inRoom = registered && joined && !currentChannel.isEmpty() && !closing;
+        const bool inRoom = registered && joined && !currentChannel.isEmpty() && !closing && front == Front::room;
         const bool encryptedRoom = protectedRoom && groupRequired();
         if (request.local || !inRoom || encryptedRoom) {
             for (const auto& line : comic_sysinfo::format(system, &client, request.section, false))
@@ -3614,8 +4521,8 @@ private:
     // Shows server notices, standard replies and command results in the transcript.
     void serverReply(const QString& text) {
         if (text.trimmed().isEmpty()) return;
-        textView->event(TextTranscript::Kind::info, {}, text.left(1000));
-        statusBar()->showMessage(text.left(300));
+        frontLog()->event(TextTranscript::Kind::info, text.left(4000));
+        quietStatus(text.left(300));
     }
     QString lastPoseAvatar,announcedSelf;
     QSet<QString> comicPeers;  // case-folded nicks whose "# Appears as" we have answered
@@ -3649,7 +4556,8 @@ private:
     // joining, and privately to each new Comic Chat user, and the answers to
     // "# GetCharInfo" and "# GetInfo" (protsupp.cpp in the 2.5 source).
     void announceCharacter(const QString& target) {
-        if (!registered || target.isEmpty()) return;
+        // A plain-text user is a regular IRC user: nothing about characters.
+        if (!registered || target.isEmpty() || textMode()) return;
         const auto* pack = canvas->artwork().avatarPack(canvas->localAvatarName());
         if (!pack || pack->wireName.isEmpty()) return;
         const bool room = target.compare(currentChannel, Qt::CaseInsensitive) == 0;
@@ -3693,17 +4601,18 @@ private:
     }
     void showProfile(const QString& nick, const QString& profile) {
         const auto shown = tr("%1's profile:  %2").arg(nick, profile);
-        textView->event(TextTranscript::Kind::info, {}, shown);
-        statusBar()->showMessage(shown, 10000);
+        frontLog()->event(TextTranscript::Kind::info, shown);
+        quietStatus(shown, 10000);
     }
     QString ownProfile() const {
         return QString::fromStdString(comic_data::clean_profile(QSettings().value("profile").toString().toStdString()));
     }
-    // Member > Get Profile: asks the selected member ("# GetInfo").
-    // The member chosen in the member list, or empty.
+    // The person you are talking to, or the one chosen in the member list.
     QString selectedMember() const {
+        if (front == Front::query) return frontPeer;
+        if (front != Front::room) return {};
         auto* item = memberList ? memberList->currentItem() : nullptr;
-        return item ? item->text() : QString{};
+        return item ? item->data(MemberDelegate::NickRole).toString() : QString{};
     }
     bool inRoomNow() const { return registered && joined && !currentChannel.isEmpty() && !closing; }
     bool operatorNow() const { return inRoomNow() && session.is_operator(nickName.toStdString()); }
@@ -3712,6 +4621,17 @@ private:
     void memberAction(const QString& what, QString nick = {}) {
         if (nick.isEmpty()) nick = selectedMember();
         if (nick.isEmpty() || !registered) return;
+        if (what == "profile") { requestProfile(nick); return; }
+        if (what == "notify") {
+            QStringList people = watchedPeople();
+            if (!people.contains(nick, Qt::CaseInsensitive)) {
+                QSettings().setValue("notify/people", people << nick);
+                if (monitorSupported) sendWatchList({nick}, '+');
+            }
+            statusBar()->showMessage(tr("You will be told when %1 comes online or leaves").arg(nick), 5000);
+            return;
+        }
+        if (what.startsWith("ctcp ")) { sendCtcp(nick, what.mid(5)); return; }
         if (what == "whois") { sendRaw("WHOIS " + nick + " " + nick); statusBar()->showMessage(tr("Asking about %1…").arg(nick), 4000); return; }
         if (what == "ignore") {
             const QString key = nick.toCaseFolded();
@@ -3724,6 +4644,7 @@ private:
                 menuIgnores.insert(key, mask.isEmpty() ? nick : mask);
                 statusBar()->showMessage(tr("Ignoring %1").arg(nick), 5000);
             }
+            refreshMembers();
             return;
         }
         if (what == "invite") {
@@ -3749,29 +4670,48 @@ private:
         static const QHash<QString, QString> modes{{"op", "+o"}, {"deop", "-o"}, {"voice", "+v"}, {"devoice", "-v"}};
         if (modes.contains(what)) sendRaw("MODE " + room + " " + modes.value(what) + " " + nick);
     }
-    // Fills a member menu (the Member menu or the member list's).
-    void addMemberActions(QMenu& menu, const QString& nick) {
+    bool sendCtcp(const QString& nick, const QString& request) {
+        QString body = request.simplified();
+        const QString kind = body.section(' ', 0, 0).toUpper();
+        if (kind.isEmpty() || nick.isEmpty() || nick.contains(' ') || !registered) return false;
+        body = kind + (body.contains(' ') ? " " + body.section(' ', 1) : QString{});
+        if (kind == "PING" && body == kind) body += " " + QString::number(QDateTime::currentMSecsSinceEpoch());
+        if (!sendRaw("PRIVMSG " + nick + " :\001" + body + "\001")) return false;
+        quietStatus(tr("Sent CTCP %1 to %2").arg(kind, nick), 4000);
+        frontLog()->event(TextTranscript::Kind::info, tr("Sent CTCP %1 to %2").arg(kind, nick));
+        return true;
+    }
+    // A person's actions: the member menu's and the right-click menu's.
+    void addMemberActions(QMenu& menu, const QString& nick, bool withProfile) {
         const bool ready = registered && !nick.isEmpty();
         const bool self = nick.compare(nickName, Qt::CaseInsensitive) == 0;
-        auto item = [&](const QString& label, const QString& what, bool enabled) {
-            auto* action = menu.addAction(label);
+        auto add = [&](QMenu* into, const QString& label, const QString& what, bool enabled) {
+            auto* action = into->addAction(label);
             action->setEnabled(enabled);
             connect(action, &QAction::triggered, this, [this, what, nick] { memberAction(what, nick); });
-            return action;
         };
-        item(tr("&Identity (Whois)"), "whois", ready);
-        auto* ignore = item(tr("I&gnore"), "ignore", ready && !self);
-        ignore->setCheckable(true);
-        ignore->setChecked(menuIgnores.contains(nick.toCaseFolded()));
-        item(tr("In&vite to Room..."), "invite", ready);
+        add(&menu, tr("&Whois"), "whois", ready);
+        if (withProfile) add(&menu, tr("Get &Profile"), "profile", ready);
+        auto* ctcp = menu.addMenu(tr("C&TCP"));
+        ctcp->setEnabled(ready);
+        add(ctcp, tr("&Ping"), "ctcp PING", ready);
+        add(ctcp, tr("&Version"), "ctcp VERSION", ready);
+        add(ctcp, tr("&Time"), "ctcp TIME", ready);
         menu.addSeparator();
-        const bool op = ready && operatorNow();
-        const bool theyOp = op && session.is_operator(nick.toStdString());
-        item(theyOp ? tr("Take &Operator") : tr("Make &Operator"), theyOp ? "deop" : "op", op);
-        item(tr("Give &Voice"), "voice", op && !self);
-        item(tr("Take V&oice"), "devoice", op && !self);
-        item(tr("&Kick..."), "kick", op && !self);
-        item(tr("&Ban..."), "ban", op && !self);
+        add(&menu, menuIgnores.contains(nick.toCaseFolded()) ? tr("Stop I&gnoring") : tr("I&gnore"), "ignore", ready && !self);
+        add(&menu, tr("Add to &Notifications"), "notify", ready && !self);
+        add(&menu, tr("In&vite..."), "invite", ready && !self);
+        // Only a room's operators get its controls.
+        if (!ready || front != Front::room || !operatorNow()) return;
+        const auto name = nick.toStdString();
+        if (!session.member(currentChannel.toStdString(), name)) return;
+        auto* control = menu.addMenu(tr("&Control"));
+        add(control, tr("&Op"), "op", true);
+        add(control, tr("&Deop"), "deop", true);
+        add(control, tr("&Voice"), "voice", true);
+        add(control, tr("D&evoice"), "devoice", true);
+        add(control, tr("&Kick..."), "kick", !self);
+        add(control, tr("&Ban..."), "ban", !self);
     }
     void showRoomList() {
         if (!registered || closing) { statusBar()->showMessage(tr("Connect to a server first")); return; }
@@ -3907,10 +4847,9 @@ private:
         helpWindow->show();
         helpWindow->raise();
     }
-    void requestProfileSelected() {
-        auto* item = memberList ? memberList->currentItem() : nullptr;
-        if (!item || !registered) return;
-        const QString nick = item->text();
+    void requestProfileSelected() { requestProfile(selectedMember()); }
+    void requestProfile(const QString& nick) {
+        if (nick.isEmpty() || !registered) return;
         if (nick.compare(nickName, Qt::CaseInsensitive) == 0) { showProfile(nickName, ownProfile()); return; }
         const QString key = nick.toCaseFolded();
         const auto found = profileRequests.constFind(key);
@@ -3965,7 +4904,7 @@ private:
             return;
         }
         if (at == activePage) showBackdropChoice();
-        if (!who.isEmpty()) page.text->event(TextTranscript::Kind::info, {}, tr("%1 changed the room's backdrop to %2").arg(who, title));
+        if (!who.isEmpty()) page.text->event(TextTranscript::Kind::info, tr("%1 changed the room's backdrop to %2").arg(who, title));
     }
     // The toolbar's backdrop list shows the backdrop on the page.
     void showBackdropChoice() {
@@ -3987,7 +4926,7 @@ private:
         for (const auto& line : comic_data::backdrop_messages(key))
             if (!sendRawBytes("PRIVMSG " + currentChannel.toUtf8() + " :" + QByteArray::fromStdString(line))) return;
         const QString title = QString::fromStdString(comic_data::backdrop_title(key));
-        textView->event(TextTranscript::Kind::info, {}, tr("You gave %1 the backdrop %2").arg(currentChannel, title));
+        textView->event(TextTranscript::Kind::info, tr("You gave %1 the backdrop %2").arg(currentChannel, title));
         statusBar()->showMessage(tr("Sent the backdrop %1 to %2").arg(title, currentChannel), 6000);
     }
     void sendMessage(QScrollArea *scroll) {
@@ -4000,7 +4939,12 @@ private:
             }
         }
         if (runCommand()) return;
-        if (!registered || !joined || currentChannel.isEmpty()) { statusBar()->showMessage("Join an IRC channel before sending messages"); return; }
+        if (front == Front::query) {
+            const auto words = composerPayload();
+            if (!words.isEmpty() && sendPrivate(frontPeer, words)) input->clear();
+            return;
+        }
+        if (!registered || !joined || currentChannel.isEmpty() || front != Front::room) { statusBar()->showMessage("Join an IRC channel before sending messages"); return; }
         auto encoded=composerPayload();if(encoded.isEmpty())return;
         if(protectedRoom && groupRequired()){
             const bool requested=protectedRoom->submit(encoded);eraseBytes(encoded);
@@ -4024,7 +4968,7 @@ private:
         // original's pose annotation, ahead of the words.
         const auto mode = std::exchange(composeMode, classic_wire::Mode::say);
         const int emotion = wheel ? wheel->emotion() : -1;
-        if (!editing && !encoded.startsWith("\001ACTION") && (!textMode() || mode != classic_wire::Mode::say || emotion >= 0)) {
+        if (!editing && !textMode() && !encoded.startsWith("\001ACTION")) {
             const auto& art = canvas->artwork();
             const QString avatar = canvas->localAvatarName();
             if (const auto* pack = art.avatarPack(avatar)) {
@@ -4069,7 +5013,26 @@ private:
     }
     ComicCanvas *canvas = nullptr;
     QTabBar *roomTabs = nullptr;
-    QTextBrowser *statusLog = nullptr;
+    TextTranscript *statusText = nullptr;
+    // The window in front. The room the room tools act on (activePage) stays
+    // the same while Status or a query is read.
+    enum class Front { status, room, query };
+    Front front = Front::status;
+    QString frontPeer, draftKey;
+    QList<Query> queries;
+    QHash<QString, QString> drafts;
+    QSplitter* mainSplitter = nullptr;
+    QWidget *memberPane = nullptr, *composeBar = nullptr, *formatBar = nullptr;
+    QList<QWidget*> balloons;
+    QLabel *nickLabel = nullptr, *lagLabel = nullptr, *topicText = nullptr, *topicBy = nullptr;
+    MemberDelegate* memberDelegate = nullptr;
+    bool memberShown = true, membersDirty = false;
+    QSet<QString> awayNicks, pendingWho;  // folded
+    qint64 lagToken = 0;
+    QTimer lagTimer;
+    QMenu* favoritesMenu = nullptr;
+    QAction* poseAction = nullptr;
+    QString createRoom, createTopic;
     QString lastStatus, networkName;
     QListWidget *memberList = nullptr;
     QLabel *membersLabel = nullptr;
@@ -4130,7 +5093,6 @@ private:
     ircv3::RoomPolicy roomPolicy;
     QString queuedRoom;
     QAction *historyAction = nullptr, *markReadAction = nullptr;
-    PrivateInbox *privateInbox = nullptr;
     DeviceReviewDialog *deviceReview = nullptr;
     QString backupLocation;
     ProtectedRoom* protectedRoom=nullptr;
@@ -4140,6 +5102,7 @@ private:
     QPointer<RoomPropertiesDialog> roomPropertiesDialog;
     QPointer<QDialog> helpWindow;
     QString roomTopic;
+    QFrame* topicStrip = nullptr;
     // Tools > Away, as the server last confirmed it (305/306).
     bool awayNow = false;
     QAction* awayAction = nullptr;
@@ -4149,6 +5112,7 @@ private:
     QSystemTrayIcon* alertIcon = nullptr;
     // Member > Ignore: the masks you ignored from the menu, by folded nick.
     QHash<QString, QString> menuIgnores;
+    QHash<QString, QString> userHosts;  // user@host last seen, by folded nick
     QPointer<ComicCanvas> privateCanvas,historicalCanvas;
     QPointer<QDialog> historicalTranscript;
     bool protectedDraft=false;
@@ -4200,7 +5164,7 @@ private:
             const QString text = QString::fromStdString(line);
             const QString name = text.section(' ', 0, 0).mid(1).toLower();
             static const QStringList own{"msg", "query", "notice", "join", "j", "part", "leave", "nick", "topic", "away",
-                                         "back", "whois", "invite", "kick", "memo", "help"};
+                                         "back", "whois", "invite", "kick", "memo", "help", "close", "ctcp"};
             if (!text.startsWith('/') || !(own.contains(name) || comic_sysinfo::isCommand(name.toStdString()) ||
                                            comic_flood::isCommand(name.toStdString())))
                 return false;
@@ -4208,8 +5172,11 @@ private:
             QSignalBlocker quiet(w.input);
             const QString draft = w.input->toPlainText();
             w.input->setPlainText(text);
+            const QString window = w.draftKey;
             w.runCommand();
-            w.input->setPlainText(draft);
+            // A command that changed windows leaves your words with the old one.
+            if (w.draftKey == window) w.input->setPlainText(draft);
+            else if (!draft.isEmpty()) w.drafts.insert(window, draft.toHtmlEscaped());
             return true;
         }
         std::string me() const override { return w.nickName.toStdString(); }
@@ -4242,6 +5209,20 @@ private:
 #ifndef COMIC_CHAT_NO_MAIN
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
+#ifdef Q_OS_MACOS
+    // The native Mac style clips the tab names and draws white boxes behind the
+    // buttons in dark mode; Fusion matches the other desktops. Macs do not
+    // underline menu shortcuts.
+    class MacFusion final : public QProxyStyle {
+    public:
+        MacFusion() : QProxyStyle(QStringLiteral("Fusion")) {}
+        int styleHint(StyleHint hint, const QStyleOption* option, const QWidget* widget,
+                      QStyleHintReturn* result) const override {
+            return hint == SH_UnderlineShortcut ? 0 : QProxyStyle::styleHint(hint, option, widget, result);
+        }
+    };
+    QApplication::setStyle(new MacFusion);
+#endif
     // The application name also names the settings store, so it stays.
     QApplication::setApplicationName("Comic Chat Portable Preview");
     QApplication::setApplicationVersion(COMIC_CHAT_VERSION);

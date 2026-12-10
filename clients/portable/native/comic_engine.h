@@ -45,7 +45,9 @@ public:
     int pageHeight() const;
     Image renderPage();
 
-    void setDark(bool dark);
+    // page is the 0xRRGGBB colour behind the panels, from the window's theme;
+    // 0 keeps the plain light or dark one.
+    void setDark(bool dark, std::uint32_t page = 0);
     // The comic's lettering (View > Comic Font): a font family and its size
     // in points. An empty family, or a size outside 6 to 72, changes nothing.
     void setComicFont(const std::string& family, double points);
@@ -53,6 +55,8 @@ public:
     double comicFontPoints() const;
     void setBubbleStyle(int style); // 0 classic, 1 rounded, 2 square, 3 soft
     int bubbleStyle() const;
+    // place: 0 above the head, 1 at the feet, 2 bottom strip, 3 hidden.
+    void setNames(int place, bool colour, bool time);
     // Panels per row: 0 automatic (as many as fit), or 1 to 8.
     void setPanelColumns(int columns);
     // Smallest automatic panel: 0 small, 1 classic, 2 large.
@@ -65,6 +69,14 @@ public:
     // The backdrop on the page now.
     std::string backdrop() const;
     std::vector<std::string> backdrops() const;
+    // Installs a Comic Chat character (.avb) or backdrop (.bgb) file into the
+    // user's art folder and this engine; avatars() and backdrops() list it at
+    // once. False with error set when the file is refused.
+    bool installArt(const std::string& path, std::string& error);
+    // Picks up art another engine installed; true when the lists changed.
+    bool refreshArt();
+    // Where installed art is kept.
+    static std::string customArtFolder();
 
     void beginChannel(const std::string& localNick);
     void join(const std::string& nick);

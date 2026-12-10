@@ -1334,8 +1334,9 @@ void CRoomInfo::ReplyVersion(CUserInfo *pui)
 	else
 		strMode.LoadString(IDS_TEXT_MODE);
 
-	sprintf(GetOutBuff(), "%c%.*s %s %s%c", 0x01, g_nVersionLen - 1,
-		    versionID+1, strVersion.GetString(), strMode.GetString(), 0x01);
+	sprintf(GetOutBuff(), "%c%.*s %s %s %s - %s%c", 0x01, g_nVersionLen - 1,
+		    versionID+1, strVersion.GetString(), strMode.GetString(),
+		    COMIC_CHAT_RELEASE_NAME, COMIC_CHAT_GREETING, 0x01);
 	VERIFY(bChatSendPrivMesg(pui->GetName(), NULL, GetOutBuff(), NULL, TRUE));
 }
 

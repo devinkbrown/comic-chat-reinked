@@ -1141,6 +1141,17 @@ bool Session::is_operator(std::string_view room, std::string_view nick) const {
     return false;
 }
 
+char Session::symbol(std::string_view room, std::string_view nick) const {
+    const Room* found = find(room);
+    if (!found) return 0;
+    const auto status = found->status.find(fold(nick));
+    if (status == found->status.end()) return 0;
+    // PREFIX lists the modes from the highest down.
+    for (const char mode : syntax_.prefix_modes())
+        if (status->second.find(mode) != std::string::npos) return syntax_.symbol(mode);
+    return 0;
+}
+
 std::vector<std::string> Session::members(std::string_view room) const {
     std::vector<std::string> result;
     const Room* found = find(room);

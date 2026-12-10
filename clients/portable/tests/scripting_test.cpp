@@ -213,7 +213,7 @@ static void mircFlow(const fs::path& folder) {
     feed(scripts, ":Lynnea!l@l.example NICK :Lyn\r\n");
     CHECK(host.echoed("Lynnea is now Lyn"));
     host.raws.clear();
-    CHECK(feed(scripts, ":Bolo!u@b PRIVMSG Tester :\x01VERSION\x01\r\n"));  // halted: the client does not answer too
+    CHECK(feed(scripts, ":Bolo!u@b PRIVMSG Tester :\x01VERSION\x01\r\n"));  // halted (the clients still send VERSION)
     CHECK(!host.raws.empty() && host.raws.back() == "NOTICE Bolo :\x01VERSION ScriptBot\x01");
     feed(scripts, ":srv 332 Tester #room :The topic is here\r\n");
     CHECK(host.echoed("Topic: The topic is here"));

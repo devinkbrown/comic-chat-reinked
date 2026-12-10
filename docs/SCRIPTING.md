@@ -55,7 +55,8 @@ The interpreter follows mIRC's language:
   expression matches, read with `$regml`) prefixes work as in mIRC.
 - **`#groups`** with `/enable` and `/disable`.
 - **Control flow**: `if`/`elseif`/`else`, `while`, `break`, `continue`,
-  `return`, `halt` and `haltdef`, with mIRC's operators (`==`, `===`, `isin`,
+  `return`, `halt` and `haltdef` (the client's own CTCP VERSION reply is always
+  sent, as in mIRC), with mIRC's operators (`==`, `===`, `isin`,
   `iswm`, `isnum`, `ison`, `isop`, `isvoice`, `ischan`, `isalnum` and the
   rest, and `!` to negate them).
 - **Variables**: `%global` (saved between runs), `var %local`, `set`, `unset`,

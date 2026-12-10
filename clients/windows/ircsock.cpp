@@ -1219,7 +1219,8 @@ bool CIrcSocket::FloodBlocked(const char* szLine) {
     if ((is("PRIVMSG") || is("NOTICE")) && p.size() >= 2) {
         text = p.back();
         event = !text.empty() && text[0] == '\001' && text.compare(0, 8, "\001ACTION ") != 0
-            ? comic_flood::Event::ctcp : comic_flood::Event::message;
+            ? (is("NOTICE") ? comic_flood::Event::ctcpReply : comic_flood::Event::ctcp)
+            : comic_flood::Event::message;
     } else if (is("JOIN")) event = comic_flood::Event::join;
     else if (is("PART") || is("QUIT")) event = comic_flood::Event::part;
     else if (is("NICK") && !p.empty()) { event = comic_flood::Event::nick; text = p[0]; }
@@ -1234,7 +1235,8 @@ bool CIrcSocket::FloodBlocked(const char* szLine) {
         AddToStatus(ircPrint, notice);
         if (auto* frame = DYNAMIC_DOWNCAST(CFrameWnd, AfxGetMainWnd())) frame->SetMessageText(notice);
     }
-    return verdict.drop && (event == comic_flood::Event::message || event == comic_flood::Event::ctcp);
+    return verdict.drop && event != comic_flood::Event::join && event != comic_flood::Event::part &&
+           event != comic_flood::Event::nick;
 }
 
 bool CIrcSocket::MaySendTo(const char* target) {
@@ -2204,7 +2206,7 @@ void CIrcSocket::ProcessMessage(char *szLine) {
     // Scripts see the line first, so a ^ handler can hide it; what they say
     // about it goes out once the client has shown it.
     struct ScriptScope { ~ScriptScope() { ScriptsLineDone(); } } scriptScope;
-    if (ScriptsIncoming(szLine)) return;
+    if (ScriptsIncoming(szLine) && !strstr(szLine, " :\001VERSION\001")) return;  // as in mIRC
 
 	IRCPARSE	parse;
 	CIrcPrint	ircPrint;

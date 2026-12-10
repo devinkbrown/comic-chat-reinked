@@ -388,6 +388,11 @@ static void floodFlow() {
     IrcSession session(options, events);
     session.connected();
     session.receive(":srv 001 Tester :Welcome\r\n:Tester!u@h JOIN #room\r\n");
+    // CTCP VERSION is answered with this release's name.
+    sent.clear();
+    session.receive(":Asker!a@ask.example PRIVMSG Tester :\001VERSION\001\r\n");
+    CHECK(sent.find("NOTICE Asker :\001VERSION " COMIC_CHAT_VERSION_REPLY "\001") != std::string::npos);
+    CHECK(sent.find("Merry Christmas!") != std::string::npos);
     std::string burst;
     for (int i = 0; i < 12; ++i) burst += ":Spam!s@bad.example PRIVMSG #room :flood " + std::to_string(i) + "\r\n";
     session.receive(burst + ":Bolo!b@good.example PRIVMSG #room :still here\r\n");

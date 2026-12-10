@@ -407,6 +407,8 @@ public:
     bool member(std::string_view room, std::string_view nick) const;
     std::vector<std::string> members(std::string_view room) const;
     bool is_operator(std::string_view room, std::string_view nick) const;
+    // The member's highest status symbol in the room (~ & @ % +), or 0.
+    char symbol(std::string_view room, std::string_view nick) const;
     // The joined rooms, in the order they were joined.
     std::vector<std::string> rooms() const;
     // Puts a joined room in focus; false (and no change) for one not joined.

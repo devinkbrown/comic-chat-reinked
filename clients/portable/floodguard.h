@@ -26,7 +26,8 @@ namespace comic_flood {
 
 using Clock = std::chrono::steady_clock;
 
-enum class Event { message, ctcp, nick, join, part };
+// ctcp is a request that may be answered; ctcpReply is a notice answering one.
+enum class Event { message, ctcp, nick, join, part, ctcpReply };
 
 struct Settings {
     bool enabled = true;
@@ -35,6 +36,7 @@ struct Settings {
     int repeats = 3, repeatSeconds = 20;     // the same line again from one host
     int spam = 4, spamSeconds = 20;          // the same line from several people
     int ctcps = 3, ctcpSeconds = 15;         // CTCP requests from one host
+    int ctcpTotal = 8;                       // CTCP requests from everyone, in ctcpSeconds
     int nicks = 3, nickSeconds = 30;         // nick changes
     int cycles = 4, cycleSeconds = 60;       // joins and leaves
     int roomLines = 30, roomSeconds = 6;     // lines from everyone in the room
@@ -111,6 +113,7 @@ private:
     std::deque<std::pair<Clock::time_point, std::string>> spam_;   // (when, line) from everyone
     std::map<std::string, std::vector<std::string>> spamMasks_;    // line -> masks that said it
     Times room_;
+    Times ctcpAll_;  // requests let through, from every host
     std::optional<Clock::time_point> floodedUntil_;
     Clock::time_point sweptAt_{};  // when ignores and hosts were last swept
     Clock::time_point penalty_{};

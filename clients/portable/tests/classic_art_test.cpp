@@ -73,7 +73,7 @@ int main(int argc, char** argv) {
     if (!QFontMetrics(app.font()).inFont('A')) return 15;
     if (!nativeBreaks()) return 39;
     ClassicArt art;
-    if (!art.ready() || art.avatars.size()!=31 || art.backdrops.size()!=9 ||
+    if (!art.ready() || art.avatars.size()!=40 || art.backdrops.size()!=21 ||
         art.titles.size()!=16 || art.starring!="STARRING") return 1;
     const bool flipped = argc == 8 && QString::fromLocal8Bit(argv[1]) == "--render-flipped";
     if (argc == 8 && (flipped || QString::fromLocal8Bit(argv[1]) == "--render")) {
@@ -131,18 +131,11 @@ int main(int argc, char** argv) {
             if (actual!=reference) return 48;
         }
     }
-    if (backdropHashes.size()!=9 || detailedBackdrops!=9 || backdropHashes.contains(empty)) return 6;
-    // RGB checksums from each registered 40x40 AVB icon drawn by the native
-    // x64 CPose / CDIB on a GDI DIB section, ordered by the asset name.
-    const std::array<unsigned,31> nativeIcons{
-        0x550adb26,0x58c3fadf,0xd059439a,0xdf4d0816,0xc83e5e69,
-        0x9b455034,0xabd7c1f5,0x68bb9ce6,0x844b06dd,0xb368d850,
-        0xec93fa54,0x786cbcac,0x720c242c,0xdb61a536,0xa51513cf,
-        0x1156a6fb,0xbe524b2b,0xfa6c790b,0x1c040193,0x5405ffbb,
-        0x4833b9e5,0x13d7e9ab,0x43c52cd3,0x093e7083,0x1f81cc8d,
-        0x59619050,0x10c3cabb,0x32b817e4,0x0a4fe759,0x9764a7b5,
-        0x3a71e8a0};
-    int poses=0, remasteredHeads=0;
+    if (backdropHashes.size()!=21 || detailedBackdrops!=21 || backdropHashes.contains(empty)) return 6;
+    // RGB checksums of each registered colour AVB icon drawn at 40x40,
+    // ordered by the asset name.
+    const std::array<unsigned,40> nativeIcons{0xf7660367,0xbfabfd50,0x6d731e88,0x281ebf40,0x183020ed,0x2bcf1205,0xed7d496f,0x90c553dc,0x85faa023,0x2c86e044,0x38bb9962,0x5fc195a8,0x4a10af60,0xc8975429,0x0ca5b487,0x78c64f97,0x07fbe8b1,0xb5953b91,0x8ebe15a8,0x81aa4ae7,0xd56a6088,0x253328e8,0x8d0e9ac9,0x68ea6b9a,0xdd7d7b86,0x423c423a,0x2523f704,0xa21986f9,0x9d0ae3f9,0x524a5acb,0x7c3c6d7a,0x13c8e785,0x59387fb2,0xf28420fc,0x6bf42600,0xf71c993b,0x091d0034,0x4bf15b9f,0x566e6ce5,0xa047e24a};
+    int poses=0, remasteredHeads=0, staleIcons=0;
     for (int index=0;index<art.avatars.size();++index) {
         const auto& name=art.avatars.at(index);
         ArtActor last;
@@ -154,7 +147,16 @@ int main(int argc, char** argv) {
         unsigned checksum=2166136261u;
         for (int y=0;y<icon.height();++y) for (int x=0;x<icon.width();++x)
             checksum=(checksum^(icon.pixel(x,y)&0xffffff))*16777619u;
-        if (checksum!=nativeIcons[index]) return 25;
+        if (checksum!=nativeIcons[index]) { std::printf("icon %d 0x%08x\n",index,checksum); ++staleIcons; }
+        // No icon is a black and white drawing any more.
+        {
+            int tinted=0;
+            for (int y=0;y<icon.height();++y) for (int x=0;x<icon.width();++x) {
+                const QRgb p=icon.pixel(x,y);
+                tinted+=std::abs(qRed(p)-qGreen(p))>12 || std::abs(qGreen(p)-qBlue(p))>12;
+            }
+            if (tinted<=40 && name!="xeno" && name!="scotty") return 27;
+        }
         // The list and cast head is the remastered face, in colour.
         icon.fill(Qt::white);
         QPainter head(&icon); art.drawIcon(head,name,icon.rect()); head.end();
@@ -176,12 +178,13 @@ int main(int argc, char** argv) {
             ++poses;
         }
     }
-    if (avatarHashes.size()!=31) return 9;
+    if (avatarHashes.size()!=40) return 9;
+    if (staleIcons) return 25;
     if (remasteredHeads<20) { std::fprintf(stderr,"remastered heads: %d\n",remasteredHeads); return 26; }
     const QStringList editions{"artpack1/bolo","artpack1/cro","artpack1/denise","artpack1/lynnea"};
     if (art.alternateAvatars!=editions) return 40;
     const int expectedRecords[]{30,30,32,40};
-    const unsigned editionIcons[]{0xd059439a,0x9b455034,0x68bb9ce6,0x1156a6fb};
+    const unsigned editionIcons[]{0x6d731e88,0x2bcf1205,0x90c553dc,0x46dc6b00};
     for (int i=0;i<editions.size();++i) {
         const auto& edition=editions[i];
         const auto* alternate=art.avatarPack(edition);
@@ -193,7 +196,7 @@ int main(int argc, char** argv) {
         unsigned checksum=2166136261u;
         for (int y=0;y<icon.height();++y) for (int x=0;x<icon.width();++x)
             checksum=(checksum^(icon.pixel(x,y)&0xffffff))*16777619u;
-        if (checksum!=editionIcons[i]) return 42;
+        if (checksum!=editionIcons[i]) { std::printf("edition %d 0x%08x\n",i,checksum); return 42; }
         for (int index=0;index<expectedRecords[i];++index) {
             auto actor=art.select(edition,{});
             if (index<alternate->faces.size()) actor.face=index;
@@ -271,7 +274,36 @@ int main(int argc, char** argv) {
     canvas.renameUser("Buck","Bolo");
     if (canvas.castNames(3)!=QStringList({"Zoe","Bolo","Anna"}) || !art.titles.contains(canvas.documentTitle())) return 26;
     const QImage title=canvas.grab(canvas.titleRect()).toImage();
-    if (title.isNull() || title.pixelColor(0,0)!=Qt::white) return 27;
+    // The cover is framed like a panel and drawn in colour.
+    if (title.isNull() || title.pixelColor(title.width()/2,0)!=Qt::black) return 27;
+    {
+        const QColor masthead=title.pixelColor(title.width()/50,title.height()/10);
+        if (masthead.red()<100 || masthead.green()>90) return 27;
+    }
+    // Busy rooms: several people, long and short lines, every balloon style.
+    {
+        const char* lines[]={"Hi","Hello everyone, how are you all doing tonight?","LOL","No way!",
+            "I was just thinking that the tide tables might be wrong again this week, honestly","ok",
+            "Supercalifragilisticexpialidocious","What do you mean by that?","brb","See you on the boat at nine."};
+        const char* people[]={"Anna","Bolo","Lynnea","Zed","Mira"};
+        long long worst=0;
+        for (const int width : {400,700,1100})
+            for (int style=0;style<4;++style) {
+                ComicCanvas busy;
+                busy.resize(width,600);
+                busy.setBubbleStyle(style);
+                busy.beginChannel("Anna");
+                unsigned seed=unsigned(width+style);
+                for (int i=0;i<120;++i) {
+                    seed=214013u*seed+2531011u;
+                    busy.addMessage(people[(seed>>16)%5],lines[(seed>>20)%10]);
+                }
+                const auto covered=busy.balloonOverlap();
+                std::fprintf(stderr,"width %d style %d panels %d overlap %lld\n",width,style,busy.panelCount(),covered);
+                worst=std::max(worst,covered);
+            }
+        if (worst>0) return 61;
+    }
     QByteArray data;
     QBuffer buffer(&data);
     buffer.open(QIODevice::WriteOnly);
@@ -299,6 +331,22 @@ int main(int argc, char** argv) {
     if (argc==3 && QString::fromLocal8Bit(argv[1])=="--range-pdf") {
         QFile file(QString::fromLocal8Bit(argv[2]));
         if (!file.open(QIODevice::WriteOnly) || file.write(selected)!=selected.size()) return 32;
+    }
+    // A balloon takes a new line or a new panel before it splits a word that
+    // would fit across a panel.
+    const QStringList said{"joined #lighthouse","yes marvellously","coming?","absolutely not"};
+    const QStringList words=said.join(' ').split(' ');
+    for (int width=400;width<=1400;width+=50) {
+        canvas.resize(width,600);
+        canvas.beginChannel("reader");
+        for (int i=0;i<24;++i) canvas.addMessage(i%3==0?"Al":i%3==1?"Jo":"Nina",said[(i+i/4)%said.size()]);
+        for (int p=0;p<canvas.panelCount();++p)
+            for (const auto& row:canvas.panelBalloonRows(p))
+                for (const auto& word:row.split(' ',Qt::SkipEmptyParts))
+                    if (!words.contains(word)) {
+                        qWarning("split word '%s' at width %d",qPrintable(word),width);
+                        return 60;
+                    }
     }
     canvas.resize(205,360);
     canvas.beginChannel("reader");
@@ -336,7 +384,7 @@ int main(int argc, char** argv) {
         QFile file(QString::fromLocal8Bit(argv[2]));
         if (!file.open(QIODevice::WriteOnly) || file.write(data)!=data.size()) return 29;
     }
-    std::printf("%s: %d registered avatar renders, 9 backdrops, speaker grouping and widget redraw passed\n",
+    std::printf("%s: %d registered avatar renders, 21 backdrops, speaker grouping and widget redraw passed\n",
                 qPrintable(QGuiApplication::platformName()),poses);
 }
 

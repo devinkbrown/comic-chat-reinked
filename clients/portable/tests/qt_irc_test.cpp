@@ -578,12 +578,34 @@ static bool backdropProfileFlow(QApplication& app) {
     peer->write(":Plain!u@h PRIVMSG Guest :# HeresInfo: Likes long walks\r\n");
     if (!waitFor(app, [&] { return window.statusBar()->currentMessage() == "Plain's profile:  Likes long walks"; })) return step("profile not shown");
     // Your own profile needs no round trip.
-    const auto self = members->findItems("Guest", Qt::MatchExactly);
+    const auto self = members->findItems("@Guest", Qt::MatchExactly);
     if (self.isEmpty()) return step("self missing");
     members->setCurrentItem(self.front());
     received.clear();
     if (!action("Get &Profile") || window.statusBar()->currentMessage() != "Guest's profile:  I draw the comics" ||
         !synced(8) || received.contains("GetInfo")) return step("own profile not shown locally");
+    {
+        // The member list's status icon follows ignoring and being away.
+        auto* words = window.findChild<QTextEdit*>("ircComposer");
+        auto status = [&](const QString& name) {
+            const auto items = members->findItems(name, Qt::MatchExactly);
+            return items.size() == 1 ? items.front()->data(Qt::UserRole + 2).toString() : QString{};
+        };
+        auto command = [&](const QString& line) {
+            words->setPlainText(line);
+            for (auto* button : window.findChildren<QPushButton*>())
+                if (button->text() == "Send") button->click();
+        };
+        if (!words || status("@Guest") != "glyphs/check" || status("Plain") != "glyphs/member-say") return step("status icons");
+        command("/ignore Plain");
+        if (status("Plain") != "glyphs/ignored") return step("ignored icon");
+        command("/unignore all");
+        if (status("Plain") != "glyphs/member-say") return step("unignored icon");
+        peer->write(":Plain!u@h AWAY :lunch\r\n");
+        if (!waitFor(app, [&] { return status("Plain") == "glyphs/coffee"; })) return step("away icon");
+        peer->write(":Plain!u@h AWAY\r\n");
+        if (!waitFor(app, [&] { return status("Plain") == "glyphs/member-say"; })) return step("back icon");
+    }
     // History never turns backdrop lines into panels.
     ircv3::HistoryEntry old;
     old.sender = "Op";
@@ -956,7 +978,8 @@ static bool messagingFlow(QApplication& app) {
                 ":s FAIL MEMO ACCOUNT_REQUIRED :Log in to read your offline memos\r\n");
     if (!waitFor(app, [&] {
             const auto shown = text->plainText();
-            return shown.contains("bob u h * Bob Real") && shown.contains("MEMO: sent to alice") &&
+            auto* server = dynamic_cast<TextTranscript*>(window.findChild<QWidget*>("statusLog"));
+            return shown.contains("bob is u@h * Bob Real") && server && server->plainText().contains("MEMO: sent to alice") &&
                    shown.contains("FAIL MEMO: Log in to read your offline memos"); }))
         return step("server replies not shown");
     if (!command("/memo send alice see you soon", "\r\nMEMO SEND alice :see you soon\r\n")) return step("/memo");
@@ -1133,14 +1156,9 @@ static bool liveOnyxAttachment(QApplication& app, quint16 observerPort, quint16 
     const auto redactedId=canvas->messageAt(1).msgid.toLatin1();
     if (redactedId.isEmpty()) return false;
 
-    auto* inbox = window.findChild<QTableWidget*>("ircPrivateMessages");
-    auto* recipient = window.findChild<QLineEdit*>("ircPrivateRecipient");
-    auto* privateDraft = window.findChild<QLineEdit*>("ircPrivateDraft");
-    auto* privateSend = window.findChild<QPushButton*>("ircPrivateSend");
-    auto* privateAction = window.findChild<QAction*>("ircPrivateAction");
-    auto rowFor = [&](const QString& body) {
-        const auto matches = inbox->findItems(body, Qt::MatchExactly);
-        return matches.size() == 1 ? matches.front()->row() : -1;
+    auto queryText = [&] {
+        auto* log = dynamic_cast<TextTranscript*>(window.findChild<QWidget*>("query:visitor"));
+        return log ? log->plainText() : QString{};
     };
     QTcpSocket visitor;
     QByteArray visitorTraffic;
@@ -1164,16 +1182,12 @@ static bool liveOnyxAttachment(QApplication& app, quint16 observerPort, quint16 
     if (canvas->messageAt(0).text!="missed before joining") return false;
     visitor.write("PRIVMSG Witness :incoming sibling copy\r\n");
     observer.write("PRIVMSG Visitor :outgoing sibling copy\r\n");
-    if (!waitFor(app, [&] { return rowFor("incoming sibling copy") >= 0 && rowFor("outgoing sibling copy") >= 0; })) return false;
-    const int incoming = rowFor("incoming sibling copy");
-    const int outgoing = rowFor("outgoing sibling copy");
-    if (inbox->item(incoming, 0)->text() != "Visitor" || inbox->item(incoming, 1)->text() != "Witness" ||
-        inbox->item(outgoing, 0)->text() != "Witness" || inbox->item(outgoing, 1)->text() != "Visitor" ||
-        privateAction->text() != "Private messages (1)") return false;
-    inbox->setCurrentCell(outgoing, 2);
-    if (recipient->text() != "Visitor") return false;
-    inbox->setCurrentCell(incoming, 2);
-    if (recipient->text() != "Visitor" || privateAction->text() != "Private messages") return false;
+    if (!waitFor(app, [&] { return queryText().contains("incoming sibling copy") &&
+                                  queryText().contains("outgoing sibling copy"); })) return false;
+    // Reading the query tab tells the server how far you have read.
+    auto* tabs = window.findChild<QTabBar*>("roomTabs");
+    for (int i = 0; tabs && i < tabs->count(); ++i)
+        if (tabs->tabText(i) == "Visitor") tabs->setCurrentIndex(i);
     QElapsedTimer pollMarker;
     pollMarker.start();
     qint64 nextPoll = 0;
@@ -1184,18 +1198,17 @@ static bool liveOnyxAttachment(QApplication& app, quint16 observerPort, quint16 
         }
         return traffic.contains("MARKREAD Visitor timestamp=");
     })) return false;
-    privateDraft->setText("private reply");
-    recipient->setText("#original");
+    QPushButton* privateSend = nullptr;
+    for (auto* button : window.findChildren<QPushButton*>())
+        if (button->text() == "Send") privateSend = button;
+    if (!privateSend) return false;
+    draft->setPlainText("private reply");
     privateSend->click();
-    if (privateDraft->text() != "private reply" || traffic.contains("PRIVMSG #original :private reply")) return false;
-    recipient->setText("Visitor");
-    privateSend->click();
-    if (!privateDraft->text().isEmpty() || !waitFor(app, [&] {
-        return visitorTraffic.contains("PRIVMSG Visitor :private reply") && rowFor("private reply") >= 0;
+    if (!draft->toPlainText().isEmpty() || !waitFor(app, [&] {
+        return visitorTraffic.contains("PRIVMSG Visitor :private reply") && queryText().contains("private reply");
     })) return false;
-    if (inbox->item(rowFor("private reply"), 0)->text() != "Reader" ||
-        inbox->item(rowFor("private reply"), 1)->text() != "Visitor" ||
-        inbox->rowCount() != 3 || privateAction->text() != "Private messages") return false;
+    if (!tabs) return false;
+    tabs->setCurrentIndex(1);
     QAction* mark = nullptr;
     for (auto* action : window.findChildren<QAction*>())
         if (action->text() == "Mark channel read") mark = action;
@@ -1207,7 +1220,7 @@ static bool liveOnyxAttachment(QApplication& app, quint16 observerPort, quint16 
     connectAction->trigger();
     auto* socket = window.findChild<QTcpSocket*>();
     if (!waitFor(app, [&] { return socket->state() == QAbstractSocket::UnconnectedState; })) return false;
-    if (inbox->rowCount() != 0 || !privateDraft->text().isEmpty() || !recipient->text().isEmpty()) return false;
+    if (window.findChild<QWidget*>("query:visitor") && !queryText().contains("private reply")) return false;
     open("other-account", true);
     if (socket->state() != QAbstractSocket::UnconnectedState ||
         !window.statusBar()->currentMessage().contains("same TLS host, port and account")) return false;
@@ -1594,17 +1607,24 @@ int main(int argc, char **argv) {
         plain->trigger();
         if (stack->currentWidget()!=text || !plain->isChecked() || save->text()!="Save transcript as PDF") return 81;
         peer->write(":friend!u@h TOPIC #test :\002Lighthouse\002 night\r\n:Dock!u@h JOIN #test\r\n:Dock!u@h PART #test :later\r\n");
-        if (!waitFor(app,[&]{return text->plainText().contains("Dock has left #test (later)");})) return 82;
+        if (!waitFor(app,[&]{return text->plainText().contains("Dock (u@h) has left #test (later)");})) return 82;
         text->setTimestamps(false);
         const auto transcript=text->plainText();
-        const QStringList expected={"Now chatting in #test","old: older :-)","Buck is now known as Bolo","Zoe has quit (bye)",
-            "friend: hello from server","Guest: hello server","artist thinks: ( wondering )","* artist opens the door",
-            "friend: Read https://example.org/ComicCase.","friend set the topic: Lighthouse night","Dock has joined #test"};
+        // Columns: a right-aligned nick (or event mark), then the message.
+        auto column=[](const QString& nick,const QString& body) {
+            return QString(15-nick.size(),' ')+nick+"  "+body;
+        };
+        const QStringList expected={"Now chatting in #test",column("old","older :-)"),"Buck is now known as Bolo",
+            "Zoe (u@h) Quit (bye)",column("friend","hello from server"),column("@Guest","hello server"),
+            column("artist","wondering"),column("*","artist opens the door"),
+            column("friend","Read https://example.org/ComicCase."),
+            column("--","friend changes topic to 'Lighthouse night'"),
+            column("\u2192","Dock (u@h) has joined #test"),column("\u2190","Dock (u@h) has left #test (later)")};
         for (const auto& line:expected) if (!transcript.contains(line)) {
             std::cerr<<"Text view lacks: "<<line.toStdString()<<"\n"<<transcript.toStdString()<<'\n';
             return 83;
         }
-        if (transcript.contains("<Chr>") || transcript.indexOf("old: older")>transcript.indexOf("Bolo")) return 84;
+        if (transcript.contains("<Chr>") || transcript.indexOf("older :-)")>transcript.indexOf("Bolo")) return 84;
         bool anchored=false,bold=false;
         for (auto block=text->document()->begin();block.isValid();block=block.next())
             for (auto it=block.begin();!it.atEnd();++it) {
@@ -1616,10 +1636,38 @@ int main(int argc, char **argv) {
         text->setSearch("door");
         if (text->matchCount()!=1 || !text->find(false)) return 86;
         text->setTimestamps(true);
-        if (!QRegularExpression(R"(\[\d\d:\d\d\] friend: hello from server)").match(text->plainText()).hasMatch()) return 87;
+        if (!QRegularExpression(R"(\d\d:\d\d +friend  hello from server)").match(text->plainText()).hasMatch()) return 87;
         const auto savedText=pdfDirectory.filePath("transcript.txt");
         QFile written(savedText);
         if (!text->save(savedText) || !written.open(QIODevice::ReadOnly) || !written.readAll().contains("* artist opens the door")) return 88;
+        // Plain text is a regular IRC client: no pose goes with your words,
+        // and the character controls are put away.
+        auto* wheel=window.findChild<QWidget*>("emotionWheel");
+        const auto plainStart=received.size();
+        composer->setPlainText("just words");
+        for (auto* button:window.findChildren<QPushButton*>())
+            if (button->text()=="Send") button->click();
+        if (!waitFor(app,[&]{return received.mid(plainStart).contains("just words\r\n");})) return 90;
+        if (!received.mid(plainStart).contains("PRIVMSG #test :just words\r\n") ||
+            received.mid(plainStart).contains("Appears as") || (wheel && wheel->isVisible()) ||
+            !QSettings().value("textMode").toBool()) return 91;
+        // Every theme, the classic one with <nick> brackets.
+        auto* themes=window.findChild<QMenu*>("textThemeMenu");
+        if (!themes || themes->actions().size()<int(std::size(comic_native::kTextThemes))+1) return 92;
+        for (auto* choice:themes->actions()) {
+            if (choice->isSeparator()) continue;
+            choice->trigger();
+            if (choice->data().toString()=="classic" && !text->plainText().contains("<friend> hello from server")) return 93;
+        }
+        for (auto* choice:themes->actions())
+            if (choice->data().toString()=="auto") choice->trigger();
+        // The lag shows once the server answers our PING.
+        const auto ping=received.indexOf("PING :cc-lag-");
+        auto* lag=window.findChild<QLabel*>("serverLag");
+        if (ping<0 || !lag) return 94;
+        const auto token=received.mid(ping+6).split('\r').front();
+        peer->write(":test PONG test :"+token+"\r\n");
+        if (!waitFor(app,[&]{return lag->text().startsWith("Lag ") && lag->text().endsWith(" ms");})) return 95;
         comic->trigger();
         if (stack->currentWidget()==text || save->text()!="Save comic as PDF") return 89;
     }
@@ -1644,22 +1692,53 @@ int main(int argc, char **argv) {
         !effects.front().format.fontItalic() || effects.front().format.foreground().color()!=Qt::red) return 54;
     // Hold the event loop between filling the established socket's write
     // buffer and submitting the next IRC message, simulating a stalled peer.
-    auto* dmRows = window.findChild<QTableWidget*>("ircPrivateMessages");
-    auto* dmTo = window.findChild<QLineEdit*>("ircPrivateRecipient");
-    auto* dmBody = window.findChild<QLineEdit*>("ircPrivateDraft");
-    auto* dmSend = window.findChild<QPushButton*>("ircPrivateSend");
-    dmTo->setText("Friend");
-    dmBody->setText("echo test");
-    dmSend->click();
-    if (!waitFor(app, [&] { return received.contains("PRIVMSG Friend :echo test\r\n"); }) || dmRows->rowCount()) return 71;
+    auto dmText = [&] {
+        auto* log = dynamic_cast<TextTranscript*>(window.findChild<QWidget*>("query:friend"));
+        return log ? log->plainText() : QString{};
+    };
+    auto say = [&](const QString& words) {
+        composer->setPlainText(words);
+        for (auto* button : window.findChildren<QPushButton*>())
+            if (button->text() == "Send") button->click();
+    };
+    say("/msg Friend echo test");
+    if (!waitFor(app, [&] { return received.contains("PRIVMSG Friend :echo test\r\n"); }) || !dmText().isEmpty()) return 71;
     peer->write("@msgid=dm1 :Guest!u@h PRIVMSG Friend :echo test\r\n"
                 "@msgid=dm1 :Guest!u@h PRIVMSG Friend :echo test\r\n"
                 ":test CAP Guest DEL :echo-message\r\nPING :dm-cap-sync\r\n");
-    if (!waitFor(app, [&] { return received.contains("PONG :dm-cap-sync"); }) || dmRows->rowCount() != 1) return 72;
-    dmBody->setText("without echo");
-    dmSend->click();
+    if (!waitFor(app, [&] { return received.contains("PONG :dm-cap-sync"); }) || dmText().count("echo test") != 1) return 72;
+    say("/msg Friend without echo");
     if (!waitFor(app, [&] { return received.contains("PRIVMSG Friend :without echo\r\n"); }) ||
-        dmRows->rowCount() != 2 || dmRows->item(1, 2)->text() != "without echo") return 73;
+        !dmText().contains("without echo")) return 73;
+    {
+        // A private message opens a query without taking you out of the room;
+        // in the query, the composer speaks to that person.
+        auto* tabs = window.findChild<QTabBar*>("roomTabs");
+        if (!tabs) return 96;
+        const int before = tabs->currentIndex();
+        peer->write(":Mate!u@h PRIVMSG Guest :psst\r\n:Mate!u@h PRIVMSG Guest :\001ACTION waves\001\r\n");
+        auto mate = [&] {
+            auto* log = dynamic_cast<TextTranscript*>(window.findChild<QWidget*>("query:mate"));
+            return log ? log->plainText() : QString{};
+        };
+        if (!waitFor(app, [&] { return mate().contains("Mate waves"); }) || !mate().contains("psst") ||
+            tabs->currentIndex() != before) return 97;
+        say("/query Mate");
+        if (tabs->tabText(tabs->currentIndex()) != "Mate") return 98;
+        say("hello there");
+        if (!waitFor(app, [&] { return received.contains("PRIVMSG Mate :hello there\r\n"); })) return 99;
+        say("/me nods");
+        if (!waitFor(app, [&] { return received.contains("PRIVMSG Mate :\001ACTION nods\001\r\n"); })) return 100;
+        say("/ctcp Mate ping");
+        if (!waitFor(app, [&] { return received.contains("PRIVMSG Mate :\001PING "); })) return 101;
+        say("/close");
+        if (window.findChild<QWidget*>("query:mate") && mate().contains("psst")) {
+            QApplication::processEvents();
+            for (int i = 0; i < tabs->count(); ++i)
+                if (tabs->tabText(i) == "Mate") return 102;
+        }
+        tabs->setCurrentIndex(before);
+    }
 
     auto *busyClient = window.findChild<QTcpSocket *>();
     if (!busyClient || busyClient->write(QByteArray(256 * 1024, 'x')) != 256 * 1024) return 27;

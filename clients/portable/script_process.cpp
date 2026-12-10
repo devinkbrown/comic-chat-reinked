@@ -123,6 +123,11 @@ std::string findProgram(const std::string& name) {
         from = colon + 1;
         if (dir.empty()) continue;
         const std::string candidate = dir + "/" + name;
+#ifdef __APPLE__
+        // Without a JDK, macOS's /usr/bin/java and javac only ask you to install one.
+        if (dir == "/usr/bin" && (name == "java" || name == "javac") &&
+            std::system("/usr/libexec/java_home >/dev/null 2>&1") != 0) continue;
+#endif
         struct stat info {};
         if (stat(candidate.c_str(), &info) == 0 && S_ISREG(info.st_mode) && access(candidate.c_str(), X_OK) == 0)
             return candidate;
