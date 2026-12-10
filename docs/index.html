@@ -243,6 +243,26 @@
     text-align: center;
     color: #333;
   }
+  /* Remastered cast gallery */
+  .cast-group { margin: 10px 0 4px; font-size: 15px; color: #cc0000; font-weight: bold; }
+  .cast { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 8px; margin: 6px 0 14px; }
+  .cast figure { margin: 0; text-align: center; }
+  .cast img {
+    display: block;
+    width: 100%; height: 170px;
+    object-fit: contain;
+    background: #5b89b7;
+    border: 3px solid #000;
+    box-shadow: 3px 3px 0 rgba(0,0,0,.4);
+  }
+  .cast figcaption { font-size: 12px; margin-top: 3px; }
+
+  /* New backgrounds strip */
+  .bgs { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; margin: 8px 0 14px; }
+  .bgs figure { margin: 0; text-align: center; }
+  .bgs img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; border: 3px solid #000; box-shadow: 3px 3px 0 rgba(0,0,0,.4); }
+  .bgs figcaption { font-size: 12px; margin-top: 3px; }
+
   hr.rainbow {
     height: 5px; border: 0;
     background: linear-gradient(90deg,#ff0000,#ff9900,#ffee00,#33cc33,#0099ff,#6633cc,#ff0000);
@@ -253,7 +273,7 @@
 <div class="page">
 
   <div class="ticker">
-    <span>&#9733; WELCOME TO MICROSOFT COMIC CHAT &#9733; Turn your IRC conversations into automatically-generated comic strips! &#9733; Now open source under the MIT License &#9733; Grab your avatar and start chatting &#9733;</span>
+    <span>&#9733; WELCOME TO MICROSOFT COMIC CHAT &#9733; Turn your IRC conversations into automatically-generated comic strips! &#9733; Now open source under the MIT License &#9733; Every character repainted in full colour for 4K screens &#9733; Meet the new holiday cast &#9733; Grab your avatar and start chatting &#9733;</span>
   </div>
 
   <div class="hero">
@@ -263,6 +283,7 @@
 
   <div class="badges">
     <span class="badge new">&#9733; New! &#9733;<br>Open Source</span>
+    <span class="badge new">&#9733; New! &#9733;<br>4K Colour Art</span>
     <span class="badge">Best viewed in<br><b>1024 &times; 768</b></span>
     <span class="badge">Made for<br><b>Windows 95/98</b></span>
     <span class="badge">Powered by<br><b>IRC</b></span>
@@ -353,6 +374,86 @@
         comic now.</li>
     </ol>
 
+    <h2><span class="icon">&#127912;</span> Meet the Remastered Cast</h2>
+    <p>
+      Every character in Comic Chat: Reinked has been repainted in full colour, pose by pose,
+      sharp enough for 4K screens. Each one still stands on the original 1996 skeleton, so
+      every emotion and gesture works exactly as it always did. The Art Pack characters come
+      along too, plus a handful of new friends and a holiday cast.
+    </p>
+    <div class="cast-group">The classic cast, repainted</div>
+    <div class="cast">
+      <figure><img src="img/cast/anna.jpg" alt="Anna" loading="lazy"><figcaption>Anna</figcaption></figure>
+      <figure><img src="img/cast/armando.jpg" alt="Armando" loading="lazy"><figcaption>Armando</figcaption></figure>
+      <figure><img src="img/cast/bolo.jpg" alt="Bolo" loading="lazy"><figcaption>Bolo</figcaption></figure>
+      <figure><img src="img/cast/buck.jpg" alt="Buck" loading="lazy"><figcaption>Buck</figcaption></figure>
+      <figure><img src="img/cast/cro.jpg" alt="Cro" loading="lazy"><figcaption>Cro</figcaption></figure>
+      <figure><img src="img/cast/dan.jpg" alt="Dan" loading="lazy"><figcaption>Dan</figcaption></figure>
+      <figure><img src="img/cast/denise.jpg" alt="Denise" loading="lazy"><figcaption>Denise</figcaption></figure>
+      <figure><img src="img/cast/hugh.jpg" alt="Hugh" loading="lazy"><figcaption>Hugh</figcaption></figure>
+      <figure><img src="img/cast/kevin.jpg" alt="Kevin" loading="lazy"><figcaption>Kevin</figcaption></figure>
+      <figure><img src="img/cast/kirby.jpg" alt="Kirby" loading="lazy"><figcaption>Kirby</figcaption></figure>
+      <figure><img src="img/cast/kwensa.jpg" alt="Kwensa" loading="lazy"><figcaption>Kwensa</figcaption></figure>
+      <figure><img src="img/cast/lance.jpg" alt="Lance" loading="lazy"><figcaption>Lance</figcaption></figure>
+      <figure><img src="img/cast/lynnea.jpg" alt="Lynnea" loading="lazy"><figcaption>Lynnea</figcaption></figure>
+      <figure><img src="img/cast/margaret.jpg" alt="Margaret" loading="lazy"><figcaption>Margaret</figcaption></figure>
+      <figure><img src="img/cast/maynard.jpg" alt="Maynard" loading="lazy"><figcaption>Maynard</figcaption></figure>
+      <figure><img src="img/cast/mike.jpg" alt="Mike" loading="lazy"><figcaption>Mike</figcaption></figure>
+      <figure><img src="img/cast/rebecca.jpg" alt="Rebecca" loading="lazy"><figcaption>Rebecca</figcaption></figure>
+      <figure><img src="img/cast/sage.jpg" alt="Sage" loading="lazy"><figcaption>Sage</figcaption></figure>
+      <figure><img src="img/cast/scotty.jpg" alt="Scotty" loading="lazy"><figcaption>Scotty</figcaption></figure>
+      <figure><img src="img/cast/susan.jpg" alt="Susan" loading="lazy"><figcaption>Susan</figcaption></figure>
+      <figure><img src="img/cast/tiki.jpg" alt="Tiki" loading="lazy"><figcaption>Tiki</figcaption></figure>
+      <figure><img src="img/cast/tongtyed.jpg" alt="Tongtyed" loading="lazy"><figcaption>Tongtyed</figcaption></figure>
+      <figure><img src="img/cast/veronica.jpg" alt="Veronica" loading="lazy"><figcaption>Veronica</figcaption></figure>
+      <figure><img src="img/cast/xeno.jpg" alt="Xeno" loading="lazy"><figcaption>Xeno</figcaption></figure>
+    </div>
+    <div class="cast-group">New friends</div>
+    <div class="cast">
+      <figure><img src="img/cast/connor.jpg" alt="Connor" loading="lazy"><figcaption>Connor</figcaption></figure>
+      <figure><img src="img/cast/glenda.jpg" alt="Glenda" loading="lazy"><figcaption>Glenda</figcaption></figure>
+      <figure><img src="img/cast/jordan.jpg" alt="Jordan" loading="lazy"><figcaption>Jordan</figcaption></figure>
+      <figure><img src="img/cast/pedagog.jpg" alt="Pedagog" loading="lazy"><figcaption>Pedagog</figcaption></figure>
+      <figure><img src="img/cast/rainbow.jpg" alt="Rainbow" loading="lazy"><figcaption>Rainbow</figcaption></figure>
+      <figure><img src="img/cast/tux.jpg" alt="Tux" loading="lazy"><figcaption>Tux</figcaption></figure>
+      <figure><img src="img/cast/waf.jpg" alt="Waf" loading="lazy"><figcaption>Waf</figcaption></figure>
+      <figure><img src="img/cast/stormy.jpg" alt="Stormy" loading="lazy"><figcaption>Stormy</figcaption></figure>
+      <figure><img src="img/cast/koach.jpg" alt="Koach" loading="lazy"><figcaption>Koach</figcaption></figure>
+    </div>
+    <div class="cast-group">The holiday cast</div>
+    <div class="cast">
+      <figure><img src="img/cast/santa.jpg" alt="Santa Claus" loading="lazy"><figcaption>Santa Claus</figcaption></figure>
+      <figure><img src="img/cast/mrsclaus.jpg" alt="Mrs. Claus" loading="lazy"><figcaption>Mrs. Claus</figcaption></figure>
+      <figure><img src="img/cast/pip.jpg" alt="Pip" loading="lazy"><figcaption>Pip</figcaption></figure>
+      <figure><img src="img/cast/frosty.jpg" alt="Frosty" loading="lazy"><figcaption>Frosty</figcaption></figure>
+      <figure><img src="img/cast/ginger.jpg" alt="Ginger" loading="lazy"><figcaption>Ginger</figcaption></figure>
+      <figure><img src="img/cast/jackfrost.jpg" alt="Jack Frost" loading="lazy"><figcaption>Jack Frost</figcaption></figure>
+      <figure><img src="img/cast/krampus.jpg" alt="Krampus" loading="lazy"><figcaption>Krampus</figcaption></figure>
+    </div>
+
+    <h2><span class="icon">&#127748;</span> New Backgrounds</h2>
+    <p>Twelve new scenes for your comic, from the North Pole to Machu Picchu:</p>
+    <div class="bgs">
+      <figure><img src="img/backgrounds/northpole.jpg" alt="North Pole background" loading="lazy"><figcaption>North Pole</figcaption></figure>
+      <figure><img src="img/backgrounds/christmasvillage.jpg" alt="Christmas Village background" loading="lazy"><figcaption>Christmas Village</figcaption></figure>
+      <figure><img src="img/backgrounds/newyear.jpg" alt="New Year's Eve background" loading="lazy"><figcaption>New Year's Eve</figcaption></figure>
+      <figure><img src="img/backgrounds/tokyo.jpg" alt="Tokyo background" loading="lazy"><figcaption>Tokyo</figcaption></figure>
+      <figure><img src="img/backgrounds/paris.jpg" alt="Paris background" loading="lazy"><figcaption>Paris</figcaption></figure>
+      <figure><img src="img/backgrounds/venice.jpg" alt="Venice background" loading="lazy"><figcaption>Venice</figcaption></figure>
+      <figure><img src="img/backgrounds/santorini.jpg" alt="Santorini background" loading="lazy"><figcaption>Santorini</figcaption></figure>
+      <figure><img src="img/backgrounds/iceland.jpg" alt="Iceland background" loading="lazy"><figcaption>Iceland</figcaption></figure>
+      <figure><img src="img/backgrounds/grandcanyon.jpg" alt="Grand Canyon background" loading="lazy"><figcaption>Grand Canyon</figcaption></figure>
+      <figure><img src="img/backgrounds/machupicchu.jpg" alt="Machu Picchu background" loading="lazy"><figcaption>Machu Picchu</figcaption></figure>
+      <figure><img src="img/backgrounds/kyoto.jpg" alt="Kyoto background" loading="lazy"><figcaption>Kyoto</figcaption></figure>
+      <figure><img src="img/backgrounds/sydney.jpg" alt="Sydney background" loading="lazy"><figcaption>Sydney</figcaption></figure>
+    </div>
+
+    <p>
+      <b>Bring your own art.</b> Got a character or background file of your own? Choose
+      <i>View &rsaquo; Install Character or Background&hellip;</i>, or simply drop the file onto the
+      window, and it joins the cast.
+    </p>
+
     <h2><span class="icon">&#128190;</span> For Tinkerers &amp; Historians</h2>
     <p>
       Microsoft's <a href="https://github.com/microsoft/comic-chat">open-source
@@ -368,7 +469,7 @@
       </div>
       <div class="card">
         <h3>&#128295; Modern builds</h3>
-        <p>Comic Chat: Reinked 3.0 builds the 2.5 client for today's Windows and adds Qt, Mac and GTK clients, remastered art and TLS 1.3.</p>
+        <p>Comic Chat: Reinked 3.0 builds the 2.5 client for today's Windows and adds Qt, Mac and GTK clients, full-colour 4K art, new backgrounds and TLS 1.3.</p>
         <small>Windows &middot; macOS &middot; Linux &middot; FreeBSD</small>
       </div>
       <div class="card">
