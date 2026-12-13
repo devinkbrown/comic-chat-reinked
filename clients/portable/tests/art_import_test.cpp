@@ -251,7 +251,11 @@ int main(int argc, char** argv) {
     {
         const ArtPack* bundledAnna = art.avatarPack("anna");
         int replaced = 0;
-        const QByteArray j3Bytes = bundledAnna ? convertZ3ToJ3(anna, *bundledAnna, replaced) : QByteArray{};
+        QByteArray j3Bytes = bundledAnna ? convertZ3ToJ3(anna, *bundledAnna, replaced) : QByteArray{};
+        if (bundledAnna && replaced == 0 && anna.count("CCHAT-J3") >= 2) {
+            j3Bytes = anna;  // her paintings are 8x JPEG already: import the file as it is
+            replaced = int(anna.count("CCHAT-J3"));
+        }
         if (!bundledAnna || replaced < 2) {
             failed("could not construct CCHAT-J3 test copy of anna.avb");
         } else {

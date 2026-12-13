@@ -52,6 +52,12 @@ model, in tiles that add only fine detail to the existing painting, and writes
 them back as `CCHAT-J3` planes with 8x masks; see its help for the steps.
 Rebuilding a character from `assets/remastered` brings it back to 4x.
 
+The 8x white outline is redrawn at an even width around the figure, as wide
+as the 4x outline on average: the 4x outline planes step in places, which
+showed as stairs on large screens. A tile that the image service's safety
+check refuses (a few cropped torsos) is left to the painting: that piece keeps
+the smooth enlargement of the 4x painting, and the script prints `blocked`.
+
 ## Character icons
 
 The icon in each AVB (member lists, character pickers and the title panel's
