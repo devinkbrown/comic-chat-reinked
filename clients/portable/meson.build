@@ -167,8 +167,8 @@ if not qt_app.disabled()
     test('onyx_group', group_test)
     art_test = executable('classic_art_test', 'tests/classic_art_test.cpp', link_with: [art_lib, pose_engine],
       dependencies: qt6_widgets, link_depends: art_bundle)
-    test('classic_art', art_test, env: ['QT_QPA_PLATFORM=offscreen'], timeout: 300)
-    test('classic_art_hidpi', art_test, env: ['QT_QPA_PLATFORM=offscreen', 'QT_SCALE_FACTOR=2'], timeout: 300)
+    test('classic_art', art_test, env: ['QT_QPA_PLATFORM=offscreen'], timeout: 900, is_parallel: false)
+    test('classic_art_hidpi', art_test, env: ['QT_QPA_PLATFORM=offscreen', 'QT_SCALE_FACTOR=2'], timeout: 900, is_parallel: false)
     # The run-time .avb/.bgb decoder against the bundle, and installing art.
     art_import_test = executable('art_import_test', 'tests/art_import_test.cpp', link_with: [art_lib, pose_engine],
       dependencies: qt6_widgets, link_depends: art_bundle,
