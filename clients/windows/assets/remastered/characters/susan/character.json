@@ -1,0 +1,129 @@
+{
+  "name": "susan",
+  "file": "susan",
+  "template": "susan",
+  "copyright": "Comic Chat: Reinked 3.0",
+  "outline": 5,
+  "joints": {
+    "faces2_000.png": [
+      108,
+      128
+    ],
+    "faces2_001.png": [
+      100,
+      136
+    ],
+    "faces2_002.png": [
+      96,
+      123
+    ],
+    "faces2_003.png": [
+      98,
+      130
+    ],
+    "faces2_004.png": [
+      104,
+      128
+    ],
+    "faces2_005.png": [
+      102,
+      132
+    ],
+    "faces2_006.png": [
+      94,
+      135
+    ],
+    "faces2_007.png": [
+      104,
+      129
+    ],
+    "faces2_008.png": [
+      108,
+      137
+    ],
+    "faces2_009.png": [
+      126,
+      137
+    ],
+    "faces2_010.png": [
+      121,
+      135
+    ],
+    "faces2_011.png": [
+      111,
+      143
+    ],
+    "faces2_012.png": [
+      118,
+      137
+    ],
+    "faces2_013.png": [
+      112,
+      137
+    ],
+    "faces2_014.png": [
+      116,
+      131
+    ],
+    "faces2_015.png": [
+      96,
+      124
+    ],
+    "faces2_016.png": [
+      80,
+      128
+    ],
+    "faces2_018.png": [
+      103,
+      132
+    ],
+    "faces2_019.png": [
+      87,
+      120
+    ],
+    "torsos2_000.png": [
+      127,
+      10
+    ],
+    "torsos2_001.png": [
+      99,
+      10
+    ],
+    "torsos2_002.png": [
+      107,
+      11
+    ],
+    "torsos2_003.png": [
+      86,
+      10
+    ],
+    "torsos2_004.png": [
+      106,
+      9
+    ],
+    "torsos2_005.png": [
+      91,
+      10
+    ],
+    "torsos2_006.png": [
+      94,
+      9
+    ],
+    "torsos2_007.png": [
+      79,
+      9
+    ],
+    "torsos2_008.png": [
+      150,
+      11
+    ],
+    "torsos2_009.png": [
+      131,
+      99
+    ],
+    "torsos2_010.png": [
+      93,
+      9
+    ]
+  }
+}
