@@ -2024,9 +2024,13 @@ void ClassicArt::prepare(const Prefetch& batch) {
             qsizetype sweepKiB = 0;
             if (!mName.isEmpty() && !aName.isEmpty() && (mSz.isEmpty() || aSz.isEmpty() || mSz != aSz))
                 sweepKiB = qsizetype((drawW * qint64(sizeof(uint64_t) + sizeof(U128))) / 1024 + 1);
+            // The Grayscale8 coverage image pads each row to 4 bytes.
+            const qint64 covW = std::max<qint64>(1, drawW);
+            const qint64 covH = qint64(drawKiB) * 1024 / (4 * covW) + 1;
+            const qsizetype covKiB = qsizetype((((covW + 3) & ~qint64(3)) * covH) / 1024 + 1);
             const qsizetype extraKiB = (mName.isEmpty() && aName.isEmpty())
                 ? drawKiB
-                : ((drawKiB + 3) / 4 + 1) + std::max(mKiB + aKiB + sweepKiB, drawKiB);
+                : covKiB + std::max(mKiB + aKiB + sweepKiB, drawKiB);
             portraitSpecs.push_back({avatar, drawKey, drawName, mName, aName, drawNeed, false, extraKiB});
         }
     }
