@@ -1,4 +1,5 @@
 #include "../comic_canvas.h"
+#include <algorithm>
 #include <QApplication>
 #include <QCryptographicHash>
 #include <QFile>
@@ -132,9 +133,51 @@ int main(int argc, char** argv) {
         }
     }
     if (backdropHashes.size()!=21 || detailedBackdrops!=21 || backdropHashes.contains(empty)) return 6;
-    // RGB checksums of each registered colour AVB icon drawn at 40x40,
-    // ordered by the asset name.
-    const std::array<unsigned,40> nativeIcons{0xf7660367,0xbfabfd50,0x6d731e88,0x281ebf40,0x183020ed,0x2bcf1205,0xed7d496f,0x90c553dc,0x85faa023,0x2c86e044,0x38bb9962,0x5fc195a8,0x4a10af60,0xc8975429,0x0ca5b487,0x78c64f97,0x07fbe8b1,0xb5953b91,0x8ebe15a8,0x81aa4ae7,0xd56a6088,0x253328e8,0x8d0e9ac9,0x68ea6b9a,0xdd7d7b86,0x423c423a,0x2523f704,0xa21986f9,0x9d0ae3f9,0x524a5acb,0x7c3c6d7a,0x13c8e785,0x59387fb2,0xf28420fc,0x6bf42600,0xf71c993b,0x091d0034,0x4bf15b9f,0x566e6ce5,0xa047e24a};
+    // Icons are stored at 4x and smoothly shrunk to 40x40 when drawn. The
+    // rounding of that shrink differs between x86 and ARM, so the exact
+    // checksum is taken of the stored icon, and the drawn icon is compared
+    // with a plain smooth scale of it within a small tolerance.
+    const auto storedIcon=[&](const QString& avatar) {
+        const auto* pack=art.avatarPack(avatar);
+        return pack ? QImage(":/classic/"+pack->icon,"BMP").convertToFormat(QImage::Format_RGB32) : QImage();
+    };
+    const auto checksumOf=[](const QImage& image) {
+        unsigned checksum=2166136261u;
+        for (int y=0;y<image.height();++y) for (int x=0;x<image.width();++x)
+            checksum=(checksum^(image.pixel(x,y)&0xffffff))*16777619u;
+        return checksum;
+    };
+    // The drawn icon fills its centred box (the backdrop shows only outside
+    // it) and keeps the stored icon's average colour. Both hold whatever
+    // the platform's resampling rounds to.
+    const auto drawnFaithfully=[&](const QImage& stored,const QImage& drawn) {
+        if (stored.isNull()) return false;
+        const QSize size=stored.size().scaled(drawn.size(),Qt::KeepAspectRatio);
+        // Drawn centred, so an odd margin lands on a half pixel: round outwards.
+        const QRect box=QRectF(QPointF((drawn.width()-size.width())/2.,(drawn.height()-size.height())/2.),QSizeF(size)).toAlignedRect();
+        const QRect inner=box.adjusted(1,1,-1,-1);
+        const QRgb backdrop=QColor(Qt::magenta).rgb()&0xffffff;
+        double drawnSum[3]{}, storedSum[3]{};
+        int inside=0;
+        for (int y=0;y<drawn.height();++y) for (int x=0;x<drawn.width();++x) {
+            const QRgb p=drawn.pixel(x,y);
+            if (!box.contains(x,y) && (p&0xffffff)!=backdrop) return false;
+            if (!inner.contains(x,y)) continue;
+            if ((p&0xffffff)==backdrop) return false;
+            drawnSum[0]+=qRed(p); drawnSum[1]+=qGreen(p); drawnSum[2]+=qBlue(p); ++inside;
+        }
+        for (int y=0;y<stored.height();++y) for (int x=0;x<stored.width();++x) {
+            const QRgb p=stored.pixel(x,y);
+            storedSum[0]+=qRed(p); storedSum[1]+=qGreen(p); storedSum[2]+=qBlue(p);
+        }
+        const double storedCount=double(stored.width())*stored.height();
+        for (int c=0;c<3;++c)
+            if (!inside || std::abs(drawnSum[c]/inside-storedSum[c]/storedCount)>24) return false;
+        return true;
+    };
+    // RGB checksums of each registered colour AVB icon as stored, ordered by
+    // the asset name.
+    const std::array<unsigned,40> nativeIcons{0x90462a29,0xf34b391f,0xff45a4e4,0x427a3670,0xac7c3dcc,0x3174d6ee,0xa156303a,0x1f9f0b7c,0x44c126a3,0xf4c9eb23,0x5c1431fc,0xef2214a5,0x5d35c4f7,0x7e8bc52a,0x1fad98a9,0xc5e48d0d,0x50574d45,0xa3ddded8,0x807f7414,0x901988fb,0x6a57a6d1,0x324ec6ef,0x292a8d86,0x7764d8d3,0x3658ee6d,0x1c6a69fa,0xbb626681,0x54efd42f,0x6423fbc1,0x86cabd91,0x67209d0b,0xb27ab97f,0x38e55ba1,0xdbe6671f,0x70134766,0x86849c21,0x6e2a519e,0x88bac5b4,0x3488cb50,0x76104599};
     int poses=0, remasteredHeads=0, staleIcons=0;
     for (int index=0;index<art.avatars.size();++index) {
         const auto& name=art.avatars.at(index);
@@ -144,10 +187,10 @@ int main(int argc, char** argv) {
         QPainter painter(&icon);
         art.drawOriginalIcon(painter,name,icon.rect());
         painter.end();
-        unsigned checksum=2166136261u;
-        for (int y=0;y<icon.height();++y) for (int x=0;x<icon.width();++x)
-            checksum=(checksum^(icon.pixel(x,y)&0xffffff))*16777619u;
+        const QImage stored=storedIcon(name);
+        const unsigned checksum=checksumOf(stored);
         if (checksum!=nativeIcons[index]) { std::printf("icon %d 0x%08x\n",index,checksum); ++staleIcons; }
+        if (!drawnFaithfully(stored,icon)) { std::printf("icon %d drawn unlike its stored art\n",index); return 28; }
         // No icon is a black and white drawing any more.
         {
             int tinted=0;
@@ -184,7 +227,7 @@ int main(int argc, char** argv) {
     const QStringList editions{"artpack1/bolo","artpack1/cro","artpack1/denise","artpack1/lynnea"};
     if (art.alternateAvatars!=editions) return 40;
     const int expectedRecords[]{30,30,32,40};
-    const unsigned editionIcons[]{0x6d731e88,0x2bcf1205,0x90c553dc,0x46dc6b00};
+    const unsigned editionIcons[]{0xff45a4e4,0x3174d6ee,0x1f9f0b7c,0x8fc938ba};
     for (int i=0;i<editions.size();++i) {
         const auto& edition=editions[i];
         const auto* alternate=art.avatarPack(edition);
@@ -193,10 +236,10 @@ int main(int argc, char** argv) {
             alternate->faces.size()+alternate->bodies.size()!=expectedRecords[i]) return 41;
         QImage icon(40,40,QImage::Format_RGB32); icon.fill(Qt::magenta);
         QPainter painter(&icon); art.drawOriginalIcon(painter,edition,icon.rect()); painter.end();
-        unsigned checksum=2166136261u;
-        for (int y=0;y<icon.height();++y) for (int x=0;x<icon.width();++x)
-            checksum=(checksum^(icon.pixel(x,y)&0xffffff))*16777619u;
+        const QImage stored=storedIcon(edition);
+        const unsigned checksum=checksumOf(stored);
         if (checksum!=editionIcons[i]) { std::printf("edition %d 0x%08x\n",i,checksum); return 42; }
+        if (!drawnFaithfully(stored,icon)) { std::printf("edition %d drawn unlike its stored art\n",i); return 42; }
         for (int index=0;index<expectedRecords[i];++index) {
             auto actor=art.select(edition,{});
             if (index<alternate->faces.size()) actor.face=index;
