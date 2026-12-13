@@ -39,7 +39,7 @@ The packer uses lossless zlib compression when it reduces the stored file size. 
 
 An 8x painting may instead be stored as one JPEG, marker `CCHAT-J3`: the scale, the
 decoded byte count of the BGR24 rows it stands for (for checking the canvas), the
-JPEG's byte count and the JPEG. At 8x a JPEG is a seventh of the zlib plane. The
+JPEG's byte count and the JPEG. At 8x a JPEG is about a fifth of the zlib plane. The
 Qt clients bundle it as it is; the Windows renderer decodes it with the Windows
 Imaging Component.
 
