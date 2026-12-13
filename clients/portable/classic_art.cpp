@@ -333,10 +333,15 @@ QByteArray rawResourceBytes(const QString& name, const QByteArray& customBlob) {
 
 QImage decodeRawData(const QString& name, const QByteArray& data) {
     if (!data.isEmpty()) {
-        if (name.endsWith(u".jpg")) return QImage::fromData(data, "JPG");
-        if (name.endsWith(u".bmp")) return QImage::fromData(data, "BMP");
+        const auto* b = reinterpret_cast<const uchar*>(data.constData());
+        if (data.size() >= 3 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff) {
+            if (QImage img = QImage::fromData(data, "JPG"); !img.isNull()) return img;
+        } else if (data.size() >= 2 && b[0] == 'B' && b[1] == 'M') {
+            if (QImage img = QImage::fromData(data, "BMP"); !img.isNull()) return img;
+        }
         return QImage::fromData(data);
     }
+    if (name.isEmpty()) return {};
     return QImage(QStringLiteral(":/classic/") + name);
 }
 
@@ -353,6 +358,7 @@ QImage buildSoftMask(const QString& plane, const QByteArray& customBlob, const Q
     const int blocks = upscale > 1 ? 5 : 4;
     if (!existingRgb32.isNull()) {
         cover = existingRgb32.convertToFormat(QImage::Format_Grayscale8);
+        if (cover.isNull()) return {};
         cover.invertPixels();
         big = cover.size() * upscale;
     } else {
@@ -385,6 +391,7 @@ QImage buildSoftMask(const QString& plane, const QByteArray& customBlob, const Q
                         const uchar* px = b + offBits;
                         big = QSize(w, h);
                         cover = QImage(sw, sh, QImage::Format_Grayscale8);
+                        if (cover.isNull()) return {};
                         for (int y = 0; y < sh; ++y) {
                             const uchar* r0 = px + qsizetype(h - 1 - (y * 4)) * stride;
                             const uchar* r1 = r0 - stride;
@@ -418,6 +425,7 @@ QImage buildSoftMask(const QString& plane, const QByteArray& customBlob, const Q
                 const uchar g0 = uchar(255 - qGray(raw.color(0)));
                 const uchar g1 = uchar(255 - qGray(raw.color(1)));
                 cover = QImage(w, h, QImage::Format_Grayscale8);
+                if (cover.isNull()) return {};
                 const int fullBytes = w >> 3;
                 for (int y = 0; y < h; ++y) {
                     const uchar* src = raw.constScanLine(y);
@@ -439,17 +447,24 @@ QImage buildSoftMask(const QString& plane, const QByteArray& customBlob, const Q
                 }
             } else {
                 cover = raw.convertToFormat(QImage::Format_Grayscale8);
+                if (cover.isNull()) return {};
                 cover.invertPixels();
             }
         }
     }
     if (!alreadyDownscaled) {
-        if (upscale > 1)
+        if (upscale > 1) {
             cover = cover.scaled(big, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-        cover = cover.scaled(big / blocks, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            if (cover.isNull()) return {};
+        }
+        const QSize shrunk = big / blocks;
+        if (shrunk.isEmpty()) return {};
+        cover = cover.scaled(shrunk, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        if (cover.isNull()) return {};
     }
     cover = cover.scaled(big, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
                 .convertToFormat(QImage::Format_Grayscale8);
+    if (cover.isNull()) return {};
     static constexpr auto contrastLut = [] {
         std::array<QRgb, 256> lut{};
         for (int i = 0; i < 256; ++i) {
@@ -460,6 +475,14 @@ QImage buildSoftMask(const QString& plane, const QByteArray& customBlob, const Q
     }();
     QImage rgb(cover.size(), QImage::Format_RGB32);
     const int cw = cover.width(), ch = cover.height();
+    if (rgb.isNull()) {
+        // Fall back to in-place Grayscale8 contrast if RGB32 allocation fails.
+        for (int y = 0; y < ch; ++y) {
+            uchar* line = cover.scanLine(y);
+            for (int x = 0; x < cw; ++x) line[x] = uchar(contrastLut[line[x]] & 0xffu);
+        }
+        return cover;
+    }
     for (int y = 0; y < ch; ++y) {
         const uchar* src = cover.constScanLine(y);
         auto* dst = reinterpret_cast<QRgb*>(rgb.scanLine(y));
@@ -469,11 +492,12 @@ QImage buildSoftMask(const QString& plane, const QByteArray& customBlob, const Q
 }
 
 QImage scaleCoverage(const QImage& soft, QSize size) {
-    if (soft.isNull()) return {};
-    if (size.width() <= soft.width() && size.height() <= soft.height())
+    if (soft.isNull() || size.isEmpty()) return {};
+    if (soft.format() == QImage::Format_RGB32 && size.width() <= soft.width() && size.height() <= soft.height())
         return soft.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-    return soft.convertToFormat(QImage::Format_Grayscale8)
-        .scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+    const QImage gray = soft.format() == QImage::Format_Grayscale8 ? soft : soft.convertToFormat(QImage::Format_Grayscale8);
+    if (gray.isNull()) return {};
+    return gray.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
         .convertToFormat(QImage::Format_Grayscale8);
 }
 
@@ -486,6 +510,7 @@ QImage buildOutlineImage(const QImage& soft, QSize size) {
         return lut;
     }();
     QImage white(size, QImage::Format_ARGB32_Premultiplied);
+    if (white.isNull()) return {};
     if (cover.format() == QImage::Format_RGB32) {
         for (int y = 0; y < size.height(); ++y) {
             const auto* in = reinterpret_cast<const QRgb*>(cover.constScanLine(y));
@@ -503,9 +528,13 @@ QImage buildOutlineImage(const QImage& soft, QSize size) {
 }
 
 QImage buildPaintingImage(const QImage& source, QSize size, const QImage& cachedOutline, const QImage& soft) {
-    if (source.isNull()) return {};
+    if (source.isNull() || size.isEmpty()) return {};
     QImage scaled = source.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-    if (scaled.format() != QImage::Format_RGB32) scaled = scaled.convertToFormat(QImage::Format_RGB32);
+    if (scaled.isNull()) return {};
+    if (scaled.format() != QImage::Format_RGB32) {
+        scaled = scaled.convertToFormat(QImage::Format_RGB32);
+        if (scaled.isNull()) return {};
+    }
     QImage cover;
     const QImage* maskImg = nullptr;
     if (!cachedOutline.isNull()) {
@@ -544,10 +573,16 @@ QImage buildPaintingImage(const QImage& source, QSize size, const QImage& cached
     return scaled;
 }
 
-QImage buildPortraitImage(const QImage& drawing, const QImage& maskIn, const QImage& auraIn, bool wholeBody) {
+struct PortraitResult {
+    QImage image;
+    bool definitive{};
+};
+
+PortraitResult buildPortraitImage(const QImage& drawing, const QImage& maskIn, const QImage& auraIn, bool wholeBody) {
     if (drawing.isNull()) return {};
     if (wholeBody) {
         QImage cut = drawing.convertToFormat(QImage::Format_ARGB32);
+        if (cut.isNull()) return {};
         const int w = cut.width(), h = cut.height();
         std::vector<QPoint> todo;
         for (int x = 0; x < w; ++x) todo.insert(todo.end(), {QPoint(x, 0), QPoint(x, h - 1)});
@@ -565,7 +600,10 @@ QImage buildPortraitImage(const QImage& drawing, const QImage& maskIn, const QIm
         for (int y = 0; y < h; ++y)
             for (int x = 0; x < w; ++x)
                 if (qAlpha(cut.pixel(x, y))) inked |= QRect(x, y, 1, 1);
-        return inked.isEmpty() ? QImage{} : cut.copy(inked);
+        if (inked.isEmpty()) return {{}, true};
+        QImage cropped = cut.copy(inked);
+        const bool ok = !cropped.isNull();
+        return {std::move(cropped), ok};
     }
     bool colour = false;
     for (int y = 0; y < drawing.height() && !colour; ++y) {
@@ -573,11 +611,12 @@ QImage buildPortraitImage(const QImage& drawing, const QImage& maskIn, const QIm
         for (int x = 0; x < drawing.width(); ++x)
             if (qRed(line[x]) != qGreen(line[x]) || qGreen(line[x]) != qBlue(line[x])) { colour = true; break; }
     }
-    if (!colour) return {};
+    if (!colour) return {{}, true};
     auto fitPlane = [&](const QImage& raw) -> QImage {
         if (raw.isNull()) return {};
         if (raw.format() == QImage::Format_Mono && raw.size() == drawing.size()) return raw;
         QImage rgb = raw.format() == QImage::Format_RGB32 ? raw : raw.convertToFormat(QImage::Format_RGB32);
+        if (rgb.isNull()) return {};
         return rgb.size() == drawing.size() ? rgb : rgb.scaled(drawing.size());
     };
     const QImage mask = fitPlane(maskIn), aura = fitPlane(auraIn);
@@ -586,6 +625,7 @@ QImage buildPortraitImage(const QImage& drawing, const QImage& maskIn, const QIm
     const bool mBit0 = mMono && qGray(mask.color(0)) < 128, mBit1 = mMono && qGray(mask.color(1)) < 128;
     const bool aBit0 = aMono && qGray(aura.color(0)) < 128, aBit1 = aMono && qGray(aura.color(1)) < 128;
     QImage cut(drawing.size(), QImage::Format_ARGB32);
+    if (cut.isNull()) return {};
     int minX = drawing.width(), minY = drawing.height(), maxX = -1, maxY = -1;
     const int w = drawing.width(), h = drawing.height();
     for (int y = 0; y < h; ++y) {
@@ -608,17 +648,107 @@ QImage buildPortraitImage(const QImage& drawing, const QImage& maskIn, const QIm
             }
         }
     }
-    if (maxX < minX || maxY < minY) return {};
-    return cut.copy(QRect(minX, minY, maxX - minX + 1, maxY - minY + 1));
+    if (maxX < minX || maxY < minY) return {{}, true};
+    QImage cropped = cut.copy(QRect(minX, minY, maxX - minX + 1, maxY - minY + 1));
+    const bool ok = !cropped.isNull();
+    return {std::move(cropped), ok};
 }
 
 QImage buildBackdropTile(const QImage& detail, QRect srcRect, QSize physSize) {
+    if (detail.isNull() || physSize.isEmpty()) return {};
     QImage tile(physSize, QImage::Format_RGB32);
+    if (tile.isNull()) return {};
     QPainter p(&tile);
     p.setRenderHint(QPainter::SmoothPixmapTransform);
     p.drawImage(QRect(QPoint(0, 0), physSize), detail, srcRect);
     p.end();
     return tile;
+}
+
+qsizetype rgb32KiB(QSize sz) {
+    if (sz.width() <= 0 || sz.height() <= 0) return 1;
+    return qsizetype((qint64(sz.width()) * sz.height() * 4) / 1024 + 1);
+}
+
+QSize peekImageSize(const uchar* data, qsizetype len) {
+    if (!data || len < 26) return {};
+    if (data[0] == 'B' && data[1] == 'M') {
+        const int32_t w = readLES32(data + 18);
+        const int32_t h = readLES32(data + 22);
+        return (w > 0 && h != 0) ? QSize(w, std::abs(h)) : QSize{};
+    }
+    if (data[0] == 0xff && data[1] == 0xd8) {
+        qsizetype i = 2;
+        while (i + 3 < len) {
+            while (i < len && data[i] != 0xff) ++i;
+            while (i < len && data[i] == 0xff) ++i;
+            if (i >= len) break;
+            const uchar marker = data[i++];
+            if (marker == 0xd9 || marker == 0xda) break;
+            if (marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+            if (i + 1 >= len) break;
+            const qsizetype segLen = (qsizetype(data[i]) << 8) | data[i + 1];
+            if (segLen < 2 || i + segLen > len) break;
+            if ((marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) ||
+                (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf)) {
+                if (segLen >= 7) {
+                    const int h = (int(data[i + 3]) << 8) | data[i + 4];
+                    const int w = (int(data[i + 5]) << 8) | data[i + 6];
+                    if (w > 0 && h > 0) return QSize(w, h);
+                }
+                break;
+            }
+            i += segLen;
+        }
+    }
+    return {};
+}
+
+// Estimate decoded RGB32 KiB without decompressing a bundled .rcc resource.
+qsizetype estimatePlaneKiB(const QString& name, const QByteArray& customBlob,
+                           const QImage* cached, classic_panel::Dimensions baseSize,
+                           int upscale, bool isMask, int hintScale = 0) {
+    if (cached && !cached->isNull()) return qsizetype(cached->sizeInBytes() / 1024) + 1;
+    if (!customBlob.isEmpty()) {
+        const QSize sz = peekImageSize(reinterpret_cast<const uchar*>(customBlob.constData()), customBlob.size());
+        if (!sz.isEmpty()) return rgb32KiB(sz * upscale);
+    } else if (!name.isEmpty()) {
+        const QResource res(QStringLiteral(":/classic/") + name);
+        if (res.isValid()) {
+            if (res.compressionAlgorithm() == QResource::NoCompression) {
+                const QSize sz = peekImageSize(res.data(), res.size());
+                if (!sz.isEmpty()) return rgb32KiB(sz * upscale);
+            }
+            const qint64 uncomp = res.uncompressedSize();
+            if (isMask && uncomp > 62)
+                return qsizetype(((uncomp - 62) * 32 * upscale * upscale) / 1024 + 1);
+            if (baseSize.width > 0 && baseSize.height > 0) {
+                const qint64 basePixels = qint64(baseSize.width) * baseSize.height;
+                int scale = hintScale > 0 ? hintScale : (upscale > 1 ? 1 : 4);
+                if (hintScale <= 0 && upscale == 1 && uncomp > basePixels * 3) scale = 8;
+                return rgb32KiB(QSize(baseSize.width * scale * upscale, baseSize.height * scale * upscale));
+            }
+            if (uncomp > 0) return qsizetype((uncomp * 8) / 1024 + 1);
+        }
+    }
+    if (baseSize.width > 0 && baseSize.height > 0)
+        return rgb32KiB(QSize(baseSize.width * (hintScale > 0 ? hintScale : 4) * upscale,
+                              baseSize.height * (hintScale > 0 ? hintScale : 4) * upscale));
+    return 4096;
+}
+
+int inferMaskScale(const QString& maskHD, const QByteArray& customBlob, classic_panel::Dimensions baseSize) {
+    if (maskHD.isEmpty() || baseSize.width <= 0 || baseSize.height <= 0) return 0;
+    if (!customBlob.isEmpty()) {
+        const QSize sz = peekImageSize(reinterpret_cast<const uchar*>(customBlob.constData()), customBlob.size());
+        if (sz.width() > 0 && sz.width() % baseSize.width == 0) return sz.width() / baseSize.width;
+        return 0;
+    }
+    const QResource res(QStringLiteral(":/classic/") + maskHD);
+    if (!res.isValid()) return 0;
+    const qint64 uncomp = res.uncompressedSize();
+    const qint64 basePixels = qint64(baseSize.width) * baseSize.height;
+    return uncomp > basePixels * 4 ? 8 : 4;
 }
 
 template <class Fn>
@@ -671,139 +801,163 @@ QRect backdropCrop(const ArtPose& pose, QRect target, classic_panel::Camera came
 }
 } // namespace
 
+void ClassicArt::setCacheLimits(qsizetype imagesKiB, qsizetype masksKiB, qsizetype spritesKiB) {
+    images_.setMaxCost(std::max<qsizetype>(0, imagesKiB));
+    masks_.setMaxCost(std::max<qsizetype>(0, masksKiB));
+    sprites_.setMaxCost(std::max<qsizetype>(0, spritesKiB));
+}
+
 QImage ClassicArt::loadRaw(const QString& name) const {
     const auto custom = customBlobs().constFind(name);
     const QByteArray blob = custom != customBlobs().cend() ? *custom : QByteArray{};
     return decodeRawData(name, rawResourceBytes(name, blob));
 }
 
-const QImage* ClassicArt::image(const QString& name) {
-    if (name.isEmpty()) return nullptr;
-    if (auto cached = images_.object(name)) return cached;
+QImage ClassicArt::image(const QString& name) {
+    if (name.isEmpty()) return {};
+    if (const QImage* cached = images_.object(name)) return *cached;
     const auto custom = customBlobs().constFind(name);
     QImage bitmap = decodeRgb32(name, custom != customBlobs().cend() ? *custom : QByteArray{});
-    if (bitmap.isNull()) return nullptr;
-    const int cost = static_cast<int>(bitmap.sizeInBytes()/1024) + 1;
-    if (!images_.insert(name,new QImage(std::move(bitmap)),cost)) return nullptr;
-    return images_.object(name);
+    if (bitmap.isNull()) return {};
+    const qsizetype cost = qsizetype(bitmap.sizeInBytes() / 1024) + 1;
+    images_.insert(name, new QImage(bitmap), cost);
+    return bitmap;
 }
 
 const QImage* ClassicArt::portrait(const QString& avatar, const ArtPack& pack) {
     if (auto it = portraits_.find(avatar); it != portraits_.end()) return it->second.isNull() ? nullptr : &it->second;
-    QImage& out = portraits_[avatar];
     const int index = neutral(pack.faces, -1);
+    PortraitResult result;
     if (index < 0) {
-        const QImage* icon = image(pack.icon);
-        if (!icon) return nullptr;
-        out = buildPortraitImage(*icon, {}, {}, true);
-        return out.isNull() ? nullptr : &out;
+        const QImage icon = image(pack.icon);
+        if (icon.isNull()) return nullptr;
+        result = buildPortraitImage(icon, {}, {}, true);
+    } else {
+        const ArtPose& face = pack.faces[index];
+        const bool detail = !face.drawingHD.isEmpty();
+        const QImage drawing = image(detail ? face.drawingHD : face.drawing);
+        if (drawing.isNull()) return nullptr;
+        auto loadMask = [&](const QString& hd, const QString& base) -> QImage {
+            const QString name = detail && !hd.isEmpty() ? hd : base;
+            if (name.isEmpty()) return {};
+            if (const QImage* cached = images_.object(name)) return *cached;
+            return loadRaw(name);
+        };
+        result = buildPortraitImage(drawing, loadMask(face.maskHD, face.mask), loadMask(face.auraHD, face.aura), false);
     }
-    const ArtPose& face = pack.faces[index];
-    const bool detail = !face.drawingHD.isEmpty();
-    const QImage* drawing = image(detail ? face.drawingHD : face.drawing);
-    if (!drawing) return nullptr;
-    auto loadMask = [&](const QString& hd, const QString& base) -> QImage {
-        const QString name = detail && !hd.isEmpty() ? hd : base;
-        if (name.isEmpty()) return {};
-        if (const QImage* cached = images_.object(name)) return *cached;
-        return loadRaw(name);
-    };
-    out = buildPortraitImage(*drawing, loadMask(face.maskHD, face.mask), loadMask(face.auraHD, face.aura), false);
+    if (!result.definitive) return nullptr;
+    QImage& out = portraits_[avatar];
+    out = std::move(result.image);
     return out.isNull() ? nullptr : &out;
 }
 
-const QImage* ClassicArt::softMask(const QString& plane, int upscale) {
+QImage ClassicArt::softMask(const QString& plane, int upscale) {
     const QString key = softMaskKey(plane, upscale);
-    if (auto cached = masks_.object(key)) return cached;
+    if (const QImage* cached = masks_.object(key)) return *cached;
     const QImage* existing = images_.object(plane);
     const auto custom = customBlobs().constFind(plane);
     QImage rgb = buildSoftMask(plane, custom != customBlobs().cend() ? *custom : QByteArray{},
                                existing ? *existing : QImage{}, upscale);
-    if (rgb.isNull()) return nullptr;
-    const int cost = int(rgb.sizeInBytes() / 1024) + 1;
-    if (!masks_.insert(key, new QImage(std::move(rgb)), cost)) return nullptr;
-    return masks_.object(key);
+    if (rgb.isNull()) return {};
+    const qsizetype cost = qsizetype(rgb.sizeInBytes() / 1024) + 1;
+    masks_.insert(key, new QImage(rgb), cost);
+    return rgb;
 }
 
-const QImage* ClassicArt::outline(const QString& plane, int upscale, QSize size) {
+QImage ClassicArt::outline(const QString& plane, int upscale, QSize size) {
     const QString key = outlineKeyFor(plane, size);
-    if (auto cached = sprites_.object(key)) return cached;
-    const QImage* soft = softMask(plane, upscale);
-    if (!soft) return nullptr;
-    QImage white = buildOutlineImage(*soft, size);
-    if (white.isNull()) return nullptr;
-    const int cost = int(white.sizeInBytes() / 1024) + 1;
-    if (!sprites_.insert(key, new QImage(std::move(white)), cost)) return nullptr;
-    return sprites_.object(key);
+    if (const QImage* cached = sprites_.object(key)) return *cached;
+    const QImage soft = softMask(plane, upscale);
+    if (soft.isNull()) return {};
+    QImage white = buildOutlineImage(soft, size);
+    if (white.isNull()) return {};
+    const qsizetype cost = qsizetype(white.sizeInBytes() / 1024) + 1;
+    sprites_.insert(key, new QImage(white), cost);
+    return white;
 }
 
-const QImage* ClassicArt::painting(const QString& name, QSize size, const QString& edge, int upscale) {
+QImage ClassicArt::painting(const QString& name, QSize size, const QString& edge, int upscale) {
     const QString key = paintingKeyFor(name, edge, size);
-    if (auto cached = sprites_.object(key)) return cached;
-    const QImage* source = image(name);
-    if (!source) return nullptr;
+    if (const QImage* cached = sprites_.object(key)) return *cached;
+    const QImage source = image(name);
+    if (source.isNull()) return {};
     QImage cachedOutline, soft;
     if (!edge.isEmpty()) {
         if (const QImage* o = sprites_.object(outlineKeyFor(edge, size))) {
             cachedOutline = *o;
-        } else if (const QImage* s = softMask(edge, upscale)) {
-            soft = *s;
+        } else {
+            soft = softMask(edge, upscale);
         }
     }
-    QImage scaled = buildPaintingImage(*source, size, cachedOutline, soft);
-    if (scaled.isNull()) return nullptr;
-    const int cost = int(scaled.sizeInBytes() / 1024) + 1;
-    if (!sprites_.insert(key, new QImage(std::move(scaled)), cost)) return nullptr;
-    return sprites_.object(key);
+    QImage scaled = buildPaintingImage(source, size, cachedOutline, soft);
+    if (scaled.isNull()) return {};
+    const qsizetype cost = qsizetype(scaled.sizeInBytes() / 1024) + 1;
+    sprites_.insert(key, new QImage(scaled), cost);
+    return scaled;
 }
 
 void ClassicArt::prepare(const Prefetch& batch) {
-    // Collect unique missing resources on the main thread (QCache is not thread-safe).
-    struct ImgJob { QString name; QByteArray blob; QImage out; };
-    struct MaskJob { QString key, plane; int upscale; QByteArray blob; QImage existing; QImage out; };
-    struct PortraitJob {
+    // Collect unique missing consumer jobs on the main thread (QCache is not thread-safe)
+    // and execute them in memory-bounded batches so prefetch never holds more than the caches.
+    struct MaskSpec { QString key, plane; int upscale{}; qsizetype estKiB{}; };
+    struct PortraitSpec {
         QString avatar, drawName, maskName, auraName;
-        QByteArray maskBlob, auraBlob;
-        QImage drawing, existingMask, existingAura, out;
         bool wholeBody{};
     };
-    struct PaintingJob { QString key, drawName, outlineKey, maskKey; QSize size; QImage source, outlineImg, soft, out; };
-    struct OutlineJob { QString key, maskKey; QSize size; QImage soft, out; std::vector<size_t> dependents; };
-    struct BackdropJob { QString key, name; QRect crop; classic_panel::Dimensions baseSize; QSize physSize; QImage detail, out; };
+    struct PaintingSpec {
+        QString key, drawName, outlineKey, maskKey, maskPlane;
+        int maskUpscale{};
+        QSize size;
+    };
+    struct OutlineSpec {
+        QString key, maskKey, plane;
+        int upscale{};
+        QSize size;
+        std::vector<size_t> dependents;
+    };
+    struct BackdropSpec {
+        QString name;
+        QRect crop;
+        classic_panel::Dimensions baseSize;
+        QSize physSize;
+    };
 
-    QSet<QString> seenImg, seenMask, seenPainting, seenBackdrop, seenPortrait;
+    QSet<QString> seenPortrait, seenBackdrop, seenPainting;
     QHash<QString, size_t> outlineIndex;
-    std::vector<ImgJob> imgJobs;
-    std::vector<MaskJob> maskJobs;
-    std::vector<PortraitJob> portraitJobs;
-    std::vector<OutlineJob> outlineJobs;
-    std::vector<BackdropJob> backdropJobs;
-    std::vector<PaintingJob> paintingJobs;
+    QHash<QString, qsizetype> imgEstKiB;
+    QHash<QString, MaskSpec> maskSpecs;
+    std::vector<PortraitSpec> portraitSpecs;
+    std::vector<BackdropSpec> backdropSpecs;
+    std::vector<OutlineSpec> outlineSpecs;
+    std::vector<PaintingSpec> paintingSpecs;
 
     auto blobOf = [](const QString& name) -> QByteArray {
+        if (name.isEmpty()) return {};
         const auto it = customBlobs().constFind(name);
         return it != customBlobs().cend() ? *it : QByteArray{};
     };
-    auto needImage = [&](const QString& name) {
-        if (name.isEmpty() || seenImg.contains(name) || images_.contains(name)) return;
-        seenImg.insert(name);
-        imgJobs.push_back({name, blobOf(name), {}});
+    auto noteImage = [&](const QString& name, classic_panel::Dimensions baseSize, int hintScale = 0) {
+        if (name.isEmpty() || imgEstKiB.contains(name)) return;
+        const QImage* cached = images_.object(name);
+        imgEstKiB.insert(name, estimatePlaneKiB(name, cached ? QByteArray{} : blobOf(name),
+                                                cached, baseSize, 1, false, hintScale));
     };
-    auto needMask = [&](const QString& plane, int upscale) {
+    auto noteMask = [&](const QString& plane, int upscale, classic_panel::Dimensions baseSize) {
         if (plane.isEmpty()) return;
         const QString key = softMaskKey(plane, upscale);
-        if (seenMask.contains(key) || masks_.contains(key)) return;
-        seenMask.insert(key);
-        const QImage* existing = images_.object(plane);
-        maskJobs.push_back({key, plane, upscale, blobOf(plane), existing ? *existing : QImage{}, {}});
+        if (maskSpecs.contains(key)) return;
+        const QImage* cached = masks_.object(key);
+        const qsizetype est = estimatePlaneKiB(plane, cached ? QByteArray{} : blobOf(plane),
+                                               cached, baseSize, upscale, true);
+        maskSpecs.insert(key, {key, plane, upscale, est});
     };
-    auto needOutline = [&](const QString& plane, int upscale, QSize size) {
-        if (plane.isEmpty()) return;
+    auto needOutline = [&](const QString& plane, int upscale, QSize size, classic_panel::Dimensions baseSize) {
+        if (plane.isEmpty() || size.isEmpty()) return;
         const QString key = outlineKeyFor(plane, size);
         if (outlineIndex.contains(key) || sprites_.contains(key)) return;
-        outlineIndex.insert(key, outlineJobs.size());
-        needMask(plane, upscale);
-        outlineJobs.push_back({key, softMaskKey(plane, upscale), size, {}, {}, {}});
+        outlineIndex.insert(key, outlineSpecs.size());
+        noteMask(plane, upscale, baseSize);
+        outlineSpecs.push_back({key, softMaskKey(plane, upscale), plane, upscale, size, {}});
     };
 
     for (const QString& avatar : batch.portraits) {
@@ -814,22 +968,18 @@ void ClassicArt::prepare(const Prefetch& batch) {
         const int idx = neutral(pack->faces, -1);
         if (idx < 0) {
             if (pack->icon.isEmpty()) continue;
-            needImage(pack->icon);
-            portraitJobs.push_back({avatar, pack->icon, {}, {}, {}, {}, {}, {}, {}, {}, true});
+            noteImage(pack->icon, {40, 40}, 4);
+            portraitSpecs.push_back({avatar, pack->icon, {}, {}, true});
         } else {
             const ArtPose& face = pack->faces[idx];
             const bool detail = !face.drawingHD.isEmpty();
             const QString drawName = detail ? face.drawingHD : face.drawing;
             if (drawName.isEmpty()) continue;
-            needImage(drawName);
+            const int hint = detail ? inferMaskScale(face.maskHD, blobOf(face.maskHD), face.size) : 1;
+            noteImage(drawName, face.size, hint);
             const QString mName = detail && !face.maskHD.isEmpty() ? face.maskHD : face.mask;
             const QString aName = detail && !face.auraHD.isEmpty() ? face.auraHD : face.aura;
-            const QImage* em = mName.isEmpty() ? nullptr : images_.object(mName);
-            const QImage* ea = aName.isEmpty() ? nullptr : images_.object(aName);
-            portraitJobs.push_back({avatar, drawName, mName, aName,
-                                    em ? QByteArray{} : blobOf(mName),
-                                    ea ? QByteArray{} : blobOf(aName),
-                                    {}, em ? *em : QImage{}, ea ? *ea : QImage{}, {}, false});
+            portraitSpecs.push_back({avatar, drawName, mName, aName, false});
         }
     }
 
@@ -841,13 +991,13 @@ void ClassicArt::prepare(const Prefetch& batch) {
             bg.physicalSize.width() > 4096 || bg.physicalSize.height() > 4096) continue;
         const QRect crop = backdropCrop(pose, bg.target, bg.camera);
         if (crop.isEmpty()) continue;
-        needImage(pose.drawingHD);
         const QString bkey = pose.drawingHD + u'|' + QString::number(crop.x()) + u',' + QString::number(crop.y()) +
                              u',' + QString::number(crop.width()) + u',' + QString::number(crop.height()) +
                              u'@' + QString::number(bg.physicalSize.width()) + u'x' + QString::number(bg.physicalSize.height());
         if (seenBackdrop.contains(bkey)) continue;
         seenBackdrop.insert(bkey);
-        backdropJobs.push_back({{}, pose.drawingHD, crop, pose.size, bg.physicalSize, {}, {}});
+        noteImage(pose.drawingHD, pose.size);
+        backdropSpecs.push_back({pose.drawingHD, crop, pose.size, bg.physicalSize});
     }
 
     for (const auto& entry : batch.actors) {
@@ -872,28 +1022,29 @@ void ClassicArt::prepare(const Prefetch& batch) {
             return !pose.drawingHD.isEmpty() && sz.width() <= 4096 && sz.height() <= 4096;
         };
         if (!painted(torso, bodyRect) || (head && !painted(*head, headRect))) continue;
-        auto addAura = [&](QRect dest, const QString& base, const QString& detail) {
+        auto addAura = [&](QRect dest, const QString& base, const QString& detail, classic_panel::Dimensions baseSize) {
             if (base.isEmpty() && detail.isEmpty()) return;
             const bool fine = !detail.isEmpty();
-            needOutline(fine ? detail : base, fine ? 1 : 4, pixels(dest));
+            needOutline(fine ? detail : base, fine ? 1 : 4, pixels(dest), baseSize);
         };
-        addAura(bodyRect, torso.aura, torso.auraHD);
-        if (head) addAura(headRect, head->aura, head->auraHD);
+        addAura(bodyRect, torso.aura, torso.auraHD, torso.size);
+        if (head) addAura(headRect, head->aura, head->auraHD, head->size);
         auto addPose = [&](const ArtPose& pose, QRect dest, bool useMask) {
             const QSize sz = pixels(dest);
-            if (useMask) addAura(dest, pose.mask, pose.maskHD);
+            if (useMask) addAura(dest, pose.mask, pose.maskHD, pose.size);
             const bool fine = !pose.maskHD.isEmpty();
             const QString& edge = fine ? pose.maskHD : pose.mask;
             const int upscale = fine ? 1 : 4;
             const QString pkey = paintingKeyFor(pose.drawingHD, edge, sz);
             if (seenPainting.contains(pkey) || sprites_.contains(pkey)) return;
             seenPainting.insert(pkey);
-            needImage(pose.drawingHD);
+            const int hint = fine ? inferMaskScale(pose.maskHD, blobOf(pose.maskHD), pose.size) : 0;
+            noteImage(pose.drawingHD, pose.size, hint);
             const QString okey = edge.isEmpty() ? QString{} : outlineKeyFor(edge, sz);
             const QString mkey = edge.isEmpty() ? QString{} : softMaskKey(edge, upscale);
             if (!edge.isEmpty() && !sprites_.contains(okey) && !outlineIndex.contains(okey))
-                needMask(edge, upscale);
-            paintingJobs.push_back({pkey, pose.drawingHD, okey, mkey, sz, {}, {}, {}, {}});
+                noteMask(edge, upscale, pose.size);
+            paintingSpecs.push_back({pkey, pose.drawingHD, okey, mkey, edge, upscale, sz});
         };
         if (!head) addPose(torso, bodyRect, false);
         else {
@@ -904,135 +1055,417 @@ void ClassicArt::prepare(const Prefetch& batch) {
         }
     }
 
-    if (imgJobs.empty() && maskJobs.empty() && portraitJobs.empty() &&
-        outlineJobs.empty() && backdropJobs.empty() && paintingJobs.empty())
-        return;
-
-    // Wave 1: decode raw images and build pre-softened coverage masks in parallel.
-    const size_t nImg = imgJobs.size(), nMask = maskJobs.size();
-    runParallel(nImg + nMask, [&](size_t idx) {
-        if (idx < nImg) {
-            imgJobs[idx].out = decodeRgb32(imgJobs[idx].name, imgJobs[idx].blob);
-        } else {
-            auto& j = maskJobs[idx - nImg];
-            j.out = buildSoftMask(j.plane, j.blob, j.existing, j.upscale);
-        }
-    });
-    // Keep shallow QImage handles locally across waves so QCache size limits
-    // can never evict an input needed by Wave 2.
-    QHash<QString, QImage> waveImages, waveMasks;
-    waveImages.reserve(int(nImg));
-    waveMasks.reserve(int(nMask));
-    for (auto& j : imgJobs) {
-        if (!j.out.isNull()) {
-            waveImages.insert(j.name, j.out);
-            const int cost = int(j.out.sizeInBytes() / 1024) + 1;
-            images_.insert(j.name, new QImage(j.out), cost);
-        }
-    }
-    for (auto& j : maskJobs) {
-        if (!j.out.isNull()) {
-            waveMasks.insert(j.key, j.out);
-            const int cost = int(j.out.sizeInBytes() / 1024) + 1;
-            masks_.insert(j.key, new QImage(j.out), cost);
-        }
-    }
-    auto findImage = [&](const QString& key) -> QImage {
-        if (auto it = waveImages.constFind(key); it != waveImages.cend()) return *it;
-        if (const QImage* p = images_.object(key)) return *p;
-        return {};
-    };
-    auto findMask = [&](const QString& key) -> QImage {
-        if (auto it = waveMasks.constFind(key); it != waveMasks.cend()) return *it;
-        if (const QImage* p = masks_.object(key)) return *p;
-        return {};
-    };
-
-    // Wave 2: build portraits, outlines (+ any painting sharing that outline while
-    // hot in cache), independent paintings, and scaled backdrop tiles in parallel.
-    for (auto& j : portraitJobs) j.drawing = findImage(j.drawName);
-    for (auto& j : outlineJobs) j.soft = findMask(j.maskKey);
     std::vector<size_t> independentPaintings;
-    independentPaintings.reserve(paintingJobs.size());
-    for (size_t i = 0; i < paintingJobs.size(); ++i) {
-        auto& j = paintingJobs[i];
-        j.source = findImage(j.drawName);
-        if (!j.outlineKey.isEmpty()) {
-            if (auto it = outlineIndex.constFind(j.outlineKey); it != outlineIndex.cend()) {
-                outlineJobs[*it].dependents.push_back(i);
+    independentPaintings.reserve(paintingSpecs.size());
+    for (size_t i = 0; i < paintingSpecs.size(); ++i) {
+        const auto& pj = paintingSpecs[i];
+        if (!pj.outlineKey.isEmpty()) {
+            if (auto it = outlineIndex.constFind(pj.outlineKey); it != outlineIndex.cend()) {
+                outlineSpecs[*it].dependents.push_back(i);
                 continue;
             }
-            if (const QImage* o = sprites_.object(j.outlineKey)) j.outlineImg = *o;
-            else j.soft = findMask(j.maskKey);
         }
         independentPaintings.push_back(i);
     }
-    std::vector<BackdropJob> activeBackdrops;
-    activeBackdrops.reserve(backdropJobs.size());
-    for (auto& j : backdropJobs) {
-        const QImage d = findImage(j.name);
-        if (d.isNull()) continue;
-        const int scale = d.width() / j.baseSize.width;
-        if (scale <= 1 || d.width() != scale * j.baseSize.width || d.height() != scale * j.baseSize.height) continue;
-        const QRect srcRect(j.crop.x() * scale, j.crop.y() * scale, j.crop.width() * scale, j.crop.height() * scale);
-        j.key = backdropKeyFor(j.name, srcRect, j.physSize);
-        if (sprites_.contains(j.key)) continue;
-        j.crop = srcRect;
-        j.detail = d;
-        activeBackdrops.push_back(std::move(j));
-    }
-    const size_t nPort = portraitJobs.size(), nOut = outlineJobs.size(),
-                 nInd = independentPaintings.size(), nBg = activeBackdrops.size();
-    runParallel(nPort + nOut + nInd + nBg, [&](size_t idx) {
-        if (idx < nPort) {
-            auto& j = portraitJobs[idx];
-            if (j.drawing.isNull()) return;
-            if (j.wholeBody) {
-                j.out = buildPortraitImage(j.drawing, {}, {}, true);
+
+    enum class UnitKind : uint8_t { Portrait, Backdrop, Outline, Painting };
+    struct Unit { UnitKind kind; size_t index; };
+    std::vector<Unit> units;
+    units.reserve(portraitSpecs.size() + backdropSpecs.size() + outlineSpecs.size() + independentPaintings.size());
+    for (size_t i = 0; i < portraitSpecs.size(); ++i) units.push_back({UnitKind::Portrait, i});
+    for (size_t i = 0; i < backdropSpecs.size(); ++i) units.push_back({UnitKind::Backdrop, i});
+    for (size_t i = 0; i < outlineSpecs.size(); ++i) units.push_back({UnitKind::Outline, i});
+    for (size_t idx : independentPaintings) units.push_back({UnitKind::Painting, idx});
+    if (units.empty()) return;
+
+    const qsizetype maxImg = images_.maxCost();
+    const qsizetype maxMask = masks_.maxCost();
+    const qsizetype maxSprite = sprites_.maxCost();
+    const qsizetype imgBudget = std::min<qsizetype>(maxImg, 256 * 1024);
+    const qsizetype maskBudget = std::min<qsizetype>(maxMask, 192 * 1024);
+    const qsizetype spriteBudget = std::min<qsizetype>(maxSprite, 128 * 1024);
+
+    auto trimCache = [](QCache<QString, QImage>& cache, qsizetype incomingKiB) {
+        const qsizetype limit = cache.maxCost();
+        if (incomingKiB <= 0 || cache.totalCost() + incomingKiB <= limit) return;
+        cache.setMaxCost(std::max<qsizetype>(0, limit - incomingKiB));
+        cache.setMaxCost(limit);
+    };
+
+    auto executeBatch = [&](const std::vector<Unit>& batchUnits,
+                            const QSet<QString>& batchImgNames,
+                            const QSet<QString>& batchMaskKeys) {
+        struct WaveImg { QString name; QByteArray blob; QImage out; };
+        struct WaveMask { QString key, plane; int upscale{}; QByteArray blob; QImage existing; QImage out; };
+        std::vector<WaveImg> w1Imgs;
+        std::vector<WaveMask> w1Masks;
+        qsizetype newImgKiB = 0, newMaskKiB = 0;
+        for (const QString& name : batchImgNames) {
+            if (images_.object(name)) continue;
+            w1Imgs.push_back({name, blobOf(name), {}});
+            newImgKiB += imgEstKiB.value(name, 4096);
+        }
+        for (const QString& key : batchMaskKeys) {
+            if (masks_.object(key)) continue;
+            const auto it = maskSpecs.constFind(key);
+            if (it == maskSpecs.cend()) continue;
+            const QImage* existing = images_.object(it->plane);
+            w1Masks.push_back({it->key, it->plane, it->upscale, blobOf(it->plane),
+                               existing ? *existing : QImage{}, {}});
+            newMaskKiB += it->estKiB;
+        }
+        // Promote cached inputs needed by this batch to MRU before trimming older LRU entries.
+        for (const QString& name : batchImgNames) (void)images_.object(name);
+        trimCache(images_, newImgKiB);
+        for (const QString& key : batchMaskKeys) (void)masks_.object(key);
+        trimCache(masks_, newMaskKiB);
+
+        const size_t nImg = w1Imgs.size(), nMask = w1Masks.size();
+        runParallel(nImg + nMask, [&](size_t idx) {
+            if (idx < nImg) {
+                w1Imgs[idx].out = decodeRgb32(w1Imgs[idx].name, w1Imgs[idx].blob);
+                w1Imgs[idx].blob.clear();
             } else {
-                QImage m = !j.existingMask.isNull() ? j.existingMask
-                         : (j.maskName.isEmpty() ? QImage{} : decodeRawData(j.maskName, rawResourceBytes(j.maskName, j.maskBlob)));
-                QImage a = !j.existingAura.isNull() ? j.existingAura
-                         : (j.auraName.isEmpty() ? QImage{} : decodeRawData(j.auraName, rawResourceBytes(j.auraName, j.auraBlob)));
-                j.out = buildPortraitImage(j.drawing, m, a, false);
+                auto& j = w1Masks[idx - nImg];
+                j.out = buildSoftMask(j.plane, j.blob, j.existing, j.upscale);
+                j.existing = {};
+                j.blob.clear();
             }
-        } else if (idx < nPort + nOut) {
-            auto& j = outlineJobs[idx - nPort];
-            j.out = buildOutlineImage(j.soft, j.size);
+        });
+
+        // Insert Wave 1 results immediately; keep local handles only for entries
+        // refused by QCache (too large for maxCost) until this batch's Wave 2 finishes.
+        QHash<QString, QImage> uncachedImgs, uncachedMasks;
+        for (auto& j : w1Imgs) {
             if (!j.out.isNull()) {
-                for (size_t pi : j.dependents) {
-                    auto& pj = paintingJobs[pi];
-                    pj.out = buildPaintingImage(pj.source, pj.size, j.out, {});
-                }
+                QImage img = std::move(j.out);
+                const qsizetype cost = qsizetype(img.sizeInBytes() / 1024) + 1;
+                if (!images_.insert(j.name, new QImage(img), cost))
+                    uncachedImgs.insert(j.name, std::move(img));
             }
-        } else if (idx < nPort + nOut + nInd) {
-            auto& pj = paintingJobs[independentPaintings[idx - nPort - nOut]];
-            if (!pj.outlineKey.isEmpty() && pj.outlineImg.isNull() && pj.soft.isNull()) return;
-            pj.out = buildPaintingImage(pj.source, pj.size, pj.outlineImg, pj.soft);
+        }
+        w1Imgs.clear();
+        w1Imgs.shrink_to_fit();
+        for (auto& j : w1Masks) {
+            if (!j.out.isNull()) {
+                QImage img = std::move(j.out);
+                const qsizetype cost = qsizetype(img.sizeInBytes() / 1024) + 1;
+                if (!masks_.insert(j.key, new QImage(img), cost))
+                    uncachedMasks.insert(j.key, std::move(img));
+            }
+        }
+        w1Masks.clear();
+        w1Masks.shrink_to_fit();
+
+        auto findImage = [&](const QString& key) -> QImage {
+            if (auto it = uncachedImgs.constFind(key); it != uncachedImgs.cend()) return *it;
+            if (const QImage* p = images_.object(key)) return *p;
+            return {};
+        };
+        auto findMask = [&](const QString& key) -> QImage {
+            if (auto it = uncachedMasks.constFind(key); it != uncachedMasks.cend()) return *it;
+            if (const QImage* p = masks_.object(key)) return *p;
+            return {};
+        };
+
+        struct W2Portrait {
+            QString avatar, drawName, maskName, auraName;
+            QByteArray drawBlob, maskBlob, auraBlob;
+            QImage drawing, existingMask, existingAura;
+            bool wholeBody{};
+            PortraitResult result;
+        };
+        struct W2DepPainting {
+            QString key, drawName;
+            QByteArray drawBlob;
+            QSize size;
+            QImage source, out;
+        };
+        struct W2Outline {
+            QString key, plane;
+            int upscale{};
+            QByteArray maskBlob;
+            QSize size;
+            QImage soft, out;
+            std::vector<W2DepPainting> dependents;
+        };
+        struct W2Painting {
+            QString key, drawName, outlineKey, maskPlane;
+            int maskUpscale{};
+            QByteArray drawBlob, maskBlob;
+            QSize size;
+            QImage source, outlineImg, soft, out;
+        };
+        struct W2Backdrop {
+            QString key, name;
+            QByteArray blob;
+            QRect crop;
+            classic_panel::Dimensions baseSize;
+            QSize physSize;
+            QImage detail, out;
+            bool resolved{};
+        };
+
+        std::vector<W2Portrait> w2Portraits;
+        std::vector<W2Outline> w2Outlines;
+        std::vector<W2Painting> w2Paintings;
+        std::vector<W2Backdrop> w2Backdrops;
+        qsizetype newSpriteKiB = 0;
+
+        for (const Unit& u : batchUnits) {
+            if (u.kind == UnitKind::Portrait) {
+                const auto& s = portraitSpecs[u.index];
+                QImage d = findImage(s.drawName);
+                const QImage* em = s.maskName.isEmpty() ? nullptr : images_.object(s.maskName);
+                const QImage* ea = s.auraName.isEmpty() ? nullptr : images_.object(s.auraName);
+                w2Portraits.push_back({s.avatar, s.drawName, s.maskName, s.auraName,
+                                       d.isNull() ? blobOf(s.drawName) : QByteArray{},
+                                       em ? QByteArray{} : blobOf(s.maskName),
+                                       ea ? QByteArray{} : blobOf(s.auraName),
+                                       std::move(d), em ? *em : QImage{}, ea ? *ea : QImage{},
+                                       s.wholeBody, {}});
+            } else if (u.kind == UnitKind::Backdrop) {
+                const auto& s = backdropSpecs[u.index];
+                QImage d = findImage(s.name);
+                if (!d.isNull()) {
+                    const int scale = d.width() / s.baseSize.width;
+                    if (scale <= 1 || d.width() != scale * s.baseSize.width || d.height() != scale * s.baseSize.height)
+                        continue;
+                    const QRect srcRect(s.crop.x() * scale, s.crop.y() * scale,
+                                        s.crop.width() * scale, s.crop.height() * scale);
+                    const QString key = backdropKeyFor(s.name, srcRect, s.physSize);
+                    if (sprites_.contains(key)) continue;
+                    w2Backdrops.push_back({key, s.name, {}, srcRect, s.baseSize, s.physSize, std::move(d), {}, true});
+                    newSpriteKiB += rgb32KiB(s.physSize);
+                } else {
+                    w2Backdrops.push_back({{}, s.name, blobOf(s.name), s.crop, s.baseSize, s.physSize, {}, {}, false});
+                    newSpriteKiB += rgb32KiB(s.physSize);
+                }
+            } else if (u.kind == UnitKind::Outline) {
+                const auto& s = outlineSpecs[u.index];
+                QImage soft = findMask(s.maskKey);
+                W2Outline outJob{s.key, s.plane, s.upscale,
+                                 soft.isNull() ? blobOf(s.plane) : QByteArray{},
+                                 s.size, std::move(soft), {}, {}};
+                newSpriteKiB += rgb32KiB(s.size);
+                outJob.dependents.reserve(s.dependents.size());
+                for (size_t pi : s.dependents) {
+                    const auto& ps = paintingSpecs[pi];
+                    QImage src = findImage(ps.drawName);
+                    outJob.dependents.push_back({ps.key, ps.drawName,
+                                                 src.isNull() ? blobOf(ps.drawName) : QByteArray{},
+                                                 ps.size, std::move(src), {}});
+                    newSpriteKiB += rgb32KiB(ps.size);
+                }
+                w2Outlines.push_back(std::move(outJob));
+            } else {
+                const auto& ps = paintingSpecs[u.index];
+                if (sprites_.contains(ps.key)) continue;
+                QImage src = findImage(ps.drawName);
+                QImage outlineImg, soft;
+                QByteArray mBlob;
+                if (!ps.outlineKey.isEmpty()) {
+                    if (const QImage* o = sprites_.object(ps.outlineKey)) {
+                        outlineImg = *o;
+                    } else {
+                        soft = findMask(ps.maskKey);
+                        if (soft.isNull()) mBlob = blobOf(ps.maskPlane);
+                    }
+                }
+                w2Paintings.push_back({ps.key, ps.drawName, ps.outlineKey, ps.maskPlane, ps.maskUpscale,
+                                       src.isNull() ? blobOf(ps.drawName) : QByteArray{}, std::move(mBlob),
+                                       ps.size, std::move(src), std::move(outlineImg), std::move(soft), {}});
+                newSpriteKiB += rgb32KiB(ps.size);
+            }
+        }
+        // Release local uncached handles before Wave 2 so workers free each input as soon as done.
+        uncachedImgs.clear();
+        uncachedMasks.clear();
+        trimCache(sprites_, newSpriteKiB);
+
+        const size_t nPort = w2Portraits.size(), nOut = w2Outlines.size(),
+                     nInd = w2Paintings.size(), nBg = w2Backdrops.size();
+        runParallel(nPort + nOut + nInd + nBg, [&](size_t idx) {
+            if (idx < nPort) {
+                auto& j = w2Portraits[idx];
+                if (j.drawing.isNull()) j.drawing = decodeRgb32(j.drawName, j.drawBlob);
+                j.drawBlob.clear();
+                if (!j.drawing.isNull()) {
+                    if (j.wholeBody) {
+                        j.result = buildPortraitImage(j.drawing, {}, {}, true);
+                    } else {
+                        QImage m = !j.existingMask.isNull() ? j.existingMask
+                                 : (j.maskName.isEmpty() ? QImage{} : decodeRawData(j.maskName, rawResourceBytes(j.maskName, j.maskBlob)));
+                        QImage a = !j.existingAura.isNull() ? j.existingAura
+                                 : (j.auraName.isEmpty() ? QImage{} : decodeRawData(j.auraName, rawResourceBytes(j.auraName, j.auraBlob)));
+                        j.result = buildPortraitImage(j.drawing, m, a, false);
+                    }
+                }
+                j.drawing = {};
+                j.existingMask = {};
+                j.existingAura = {};
+                j.maskBlob.clear();
+                j.auraBlob.clear();
+            } else if (idx < nPort + nOut) {
+                auto& j = w2Outlines[idx - nPort];
+                if (j.soft.isNull()) j.soft = buildSoftMask(j.plane, j.maskBlob, {}, j.upscale);
+                j.maskBlob.clear();
+                j.out = buildOutlineImage(j.soft, j.size);
+                j.soft = {};
+                if (!j.out.isNull()) {
+                    for (auto& pj : j.dependents) {
+                        if (pj.source.isNull()) pj.source = decodeRgb32(pj.drawName, pj.drawBlob);
+                        pj.drawBlob.clear();
+                        pj.out = buildPaintingImage(pj.source, pj.size, j.out, {});
+                        pj.source = {};
+                    }
+                } else {
+                    for (auto& pj : j.dependents) {
+                        pj.source = {};
+                        pj.drawBlob.clear();
+                    }
+                }
+            } else if (idx < nPort + nOut + nInd) {
+                auto& pj = w2Paintings[idx - nPort - nOut];
+                if (pj.source.isNull()) pj.source = decodeRgb32(pj.drawName, pj.drawBlob);
+                pj.drawBlob.clear();
+                if (!pj.outlineKey.isEmpty() && pj.outlineImg.isNull() && pj.soft.isNull())
+                    pj.soft = buildSoftMask(pj.maskPlane, pj.maskBlob, {}, pj.maskUpscale);
+                pj.maskBlob.clear();
+                pj.out = buildPaintingImage(pj.source, pj.size, pj.outlineImg, pj.soft);
+                pj.source = {};
+                pj.outlineImg = {};
+                pj.soft = {};
+            } else {
+                auto& j = w2Backdrops[idx - nPort - nOut - nInd];
+                if (!j.resolved) {
+                    j.detail = decodeRgb32(j.name, j.blob);
+                    j.blob.clear();
+                    if (!j.detail.isNull()) {
+                        const int scale = j.detail.width() / j.baseSize.width;
+                        if (scale > 1 && j.detail.width() == scale * j.baseSize.width &&
+                            j.detail.height() == scale * j.baseSize.height) {
+                            j.crop = QRect(j.crop.x() * scale, j.crop.y() * scale,
+                                           j.crop.width() * scale, j.crop.height() * scale);
+                            j.key = backdropKeyFor(j.name, j.crop, j.physSize);
+                            j.resolved = true;
+                        }
+                    }
+                }
+                if (j.resolved && !j.detail.isNull())
+                    j.out = buildBackdropTile(j.detail, j.crop, j.physSize);
+                j.detail = {};
+                j.blob.clear();
+            }
+        });
+
+        for (auto& j : w2Portraits) {
+            if (j.result.definitive) portraits_[j.avatar] = std::move(j.result.image);
+        }
+        auto insertSprite = [&](const QString& key, QImage& img) {
+            if (img.isNull() || key.isEmpty()) return;
+            const qsizetype cost = qsizetype(img.sizeInBytes() / 1024) + 1;
+            sprites_.insert(key, new QImage(std::move(img)), cost);
+        };
+        for (auto& j : w2Outlines) {
+            insertSprite(j.key, j.out);
+            for (auto& pj : j.dependents) insertSprite(pj.key, pj.out);
+        }
+        for (auto& pj : w2Paintings) insertSprite(pj.key, pj.out);
+        for (auto& j : w2Backdrops) insertSprite(j.key, j.out);
+    };
+
+    std::vector<Unit> currentUnits;
+    QSet<QString> currentImgs, currentMasks;
+    qsizetype curImgKiB = 0, curMaskKiB = 0, curSpriteKiB = 0;
+
+    auto flush = [&] {
+        if (currentUnits.empty()) return;
+        executeBatch(currentUnits, currentImgs, currentMasks);
+        currentUnits.clear();
+        currentImgs.clear();
+        currentMasks.clear();
+        curImgKiB = 0;
+        curMaskKiB = 0;
+        curSpriteKiB = 0;
+    };
+
+    for (const Unit& u : units) {
+        QStringList uImgs, uMasks;
+        qsizetype addImgKiB = 0, addMaskKiB = 0, addSpriteKiB = 0;
+        auto addImg = [&](const QString& name) {
+            if (name.isEmpty() || currentImgs.contains(name) || uImgs.contains(name)) return;
+            uImgs.append(name);
+            addImgKiB += imgEstKiB.value(name, 4096);
+        };
+        auto addMask = [&](const QString& key) {
+            if (key.isEmpty() || currentMasks.contains(key) || uMasks.contains(key)) return;
+            uMasks.append(key);
+            if (auto it = maskSpecs.constFind(key); it != maskSpecs.cend()) addMaskKiB += it->estKiB;
+        };
+        if (u.kind == UnitKind::Portrait) {
+            addImg(portraitSpecs[u.index].drawName);
+        } else if (u.kind == UnitKind::Backdrop) {
+            const auto& s = backdropSpecs[u.index];
+            addImg(s.name);
+            addSpriteKiB += rgb32KiB(s.physSize);
+        } else if (u.kind == UnitKind::Outline) {
+            const auto& s = outlineSpecs[u.index];
+            addMask(s.maskKey);
+            addSpriteKiB += rgb32KiB(s.size);
+            for (size_t pi : s.dependents) {
+                const auto& ps = paintingSpecs[pi];
+                addImg(ps.drawName);
+                addSpriteKiB += rgb32KiB(ps.size);
+            }
         } else {
-            auto& j = activeBackdrops[idx - nPort - nOut - nInd];
-            j.out = buildBackdropTile(j.detail, j.crop, j.physSize);
+            const auto& ps = paintingSpecs[u.index];
+            addImg(ps.drawName);
+            if (!ps.outlineKey.isEmpty() && !sprites_.contains(ps.outlineKey))
+                addMask(ps.maskKey);
+            addSpriteKiB += rgb32KiB(ps.size);
         }
-    });
-    for (auto& j : portraitJobs) portraits_[j.avatar] = std::move(j.out);
-    for (auto& j : outlineJobs) {
-        if (!j.out.isNull()) {
-            const int cost = int(j.out.sizeInBytes() / 1024) + 1;
-            sprites_.insert(j.key, new QImage(std::move(j.out)), cost);
+
+        if (!currentUnits.empty() &&
+            (curImgKiB + addImgKiB > imgBudget ||
+             curMaskKiB + addMaskKiB > maskBudget ||
+             curSpriteKiB + addSpriteKiB > spriteBudget)) {
+            flush();
+            // Recompute unit's full costs for the empty batch.
+            uImgs.clear(); uMasks.clear();
+            addImgKiB = 0; addMaskKiB = 0; addSpriteKiB = 0;
+            if (u.kind == UnitKind::Portrait) {
+                addImg(portraitSpecs[u.index].drawName);
+            } else if (u.kind == UnitKind::Backdrop) {
+                const auto& s = backdropSpecs[u.index];
+                addImg(s.name);
+                addSpriteKiB += rgb32KiB(s.physSize);
+            } else if (u.kind == UnitKind::Outline) {
+                const auto& s = outlineSpecs[u.index];
+                addMask(s.maskKey);
+                addSpriteKiB += rgb32KiB(s.size);
+                for (size_t pi : s.dependents) {
+                    const auto& ps = paintingSpecs[pi];
+                    addImg(ps.drawName);
+                    addSpriteKiB += rgb32KiB(ps.size);
+                }
+            } else {
+                const auto& ps = paintingSpecs[u.index];
+                addImg(ps.drawName);
+                if (!ps.outlineKey.isEmpty() && !sprites_.contains(ps.outlineKey))
+                    addMask(ps.maskKey);
+                addSpriteKiB += rgb32KiB(ps.size);
+            }
         }
+
+        currentUnits.push_back(u);
+        for (const QString& name : uImgs) currentImgs.insert(name);
+        for (const QString& key : uMasks) currentMasks.insert(key);
+        curImgKiB += addImgKiB;
+        curMaskKiB += addMaskKiB;
+        curSpriteKiB += addSpriteKiB;
     }
-    for (auto& j : paintingJobs) {
-        if (!j.out.isNull()) {
-            const int cost = int(j.out.sizeInBytes() / 1024) + 1;
-            sprites_.insert(j.key, new QImage(std::move(j.out)), cost);
-        }
-    }
-    for (auto& j : activeBackdrops) {
-        if (!j.out.isNull()) {
-            const int cost = int(j.out.sizeInBytes() / 1024) + 1;
-            sprites_.insert(j.key, new QImage(std::move(j.out)), cost);
-        }
-    }
+    flush();
 }
 
 bool ClassicArt::drawSmoothActor(QPainter& painter, const ArtActor& actor, QRect headRect, QRect bodyRect) {
@@ -1060,10 +1493,10 @@ bool ClassicArt::drawSmoothActor(QPainter& painter, const ArtActor& actor, QRect
     auto cover = [&](QRect dest, const QString& base, const QString& detail) {
         if (base.isEmpty() && detail.isEmpty()) return;
         const bool fine = !detail.isEmpty();
-        if (const auto* white = outline(fine ? detail : base, fine ? 1 : 4, pixels(dest))) {
-            painter.setRenderHint(QPainter::SmoothPixmapTransform, !isExact1to1(dest, white->size()));
+        if (const QImage white = outline(fine ? detail : base, fine ? 1 : 4, pixels(dest)); !white.isNull()) {
+            painter.setRenderHint(QPainter::SmoothPixmapTransform, !isExact1to1(dest, white.size()));
             painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
-            painter.drawImage(QRectF(dest), *white);
+            painter.drawImage(QRectF(dest), white);
         }
     };
     cover(bodyRect, torso.aura, torso.auraHD);
@@ -1071,10 +1504,10 @@ bool ClassicArt::drawSmoothActor(QPainter& painter, const ArtActor& actor, QRect
     auto draw = [&](const ArtPose& pose, QRect dest, bool mask) {
         if (mask) cover(dest, pose.mask, pose.maskHD);
         const bool fine = !pose.maskHD.isEmpty();
-        if (const auto* art = painting(pose.drawingHD, pixels(dest), fine ? pose.maskHD : pose.mask, fine ? 1 : 4)) {
-            painter.setRenderHint(QPainter::SmoothPixmapTransform, !isExact1to1(dest, art->size()));
+        if (const QImage art = painting(pose.drawingHD, pixels(dest), fine ? pose.maskHD : pose.mask, fine ? 1 : 4); !art.isNull()) {
+            painter.setRenderHint(QPainter::SmoothPixmapTransform, !isExact1to1(dest, art.size()));
             painter.setCompositionMode(QPainter::CompositionMode_Multiply);
-            painter.drawImage(QRectF(dest), *art);
+            painter.drawImage(QRectF(dest), art);
         }
     };
     if (!head) draw(torso, bodyRect, false);
@@ -1109,11 +1542,11 @@ void ClassicArt::drawIcon(QPainter& painter,const QString& avatar,QRectF bounds)
 void ClassicArt::drawOriginalIcon(QPainter& painter,const QString& avatar,QRectF bounds) {
     const auto* pack=avatarPack(avatar);
     if (!pack) return;
-    if (const auto* icon=image(pack->icon)) {
-        const auto size=icon->size().scaled(bounds.size().toSize(),Qt::KeepAspectRatio);
+    if (const QImage icon=image(pack->icon); !icon.isNull()) {
+        const auto size=icon.size().scaled(bounds.size().toSize(),Qt::KeepAspectRatio);
         painter.save();
         painter.setRenderHint(QPainter::SmoothPixmapTransform);
-        painter.drawImage(QRectF(bounds.center()-QPointF(size.width()/2.,size.height()/2.),size),*icon);
+        painter.drawImage(QRectF(bounds.center()-QPointF(size.width()/2.,size.height()/2.),size),icon);
         painter.restore();
     }
 }
@@ -1147,29 +1580,29 @@ void ClassicArt::drawActor(QPainter& painter, const ArtActor& actor, classic_pan
         const bool enlarged = physical.width() > pose.size.width || physical.height() > pose.size.height;
         // A painted pose has no 1x drawing: it always draws from its painting.
         const bool useDetail = (enlarged || base.isEmpty()) && !detail.isEmpty();
-        const auto* pixels = image(useDetail ? detail : base);
-        if (!pixels) return;
+        const QImage pixels = image(useDetail ? detail : base);
+        if (pixels.isNull()) return;
         painter.setCompositionMode(op);
         painter.setRenderHint(QPainter::SmoothPixmapTransform,useDetail && op == QPainter::RasterOp_SourceAndDestination);
         // A one-unit layer expansion duplicates one source pixel. GDI
         // duplicates the far edge for a forward bitwise DIB stretch. With
         // a reflected, bottom-up DIB its X and Y midpoint tie breaks differ.
         if (!useDetail && physical == dest.size()
-            && (dest.width() == pixels->width() || dest.width() == pixels->width()+1)
-            && (dest.height() == pixels->height() || dest.height() == pixels->height()+1)) {
-            const int w=pixels->width(), h=pixels->height();
+            && (dest.width() == pixels.width() || dest.width() == pixels.width()+1)
+            && (dest.height() == pixels.height() || dest.height() == pixels.height()+1)) {
+            const int w=pixels.width(), h=pixels.height();
             const int cx=dest.width()>w && facingLeft ? (w+1)/2 : w;
             const int cy=dest.height()>h && facingLeft ? h/2+1 : h;
             auto copy=[&](int x,int y,int sx,int sy,int width,int height) {
                 if (width>0 && height>0)
-                    painter.drawImage(QRect(dest.x()+x,dest.y()+y,width,height),*pixels,QRect(sx,sy,width,height));
+                    painter.drawImage(QRect(dest.x()+x,dest.y()+y,width,height),pixels,QRect(sx,sy,width,height));
             };
             copy(0,0,0,0,cx,cy);
             copy(cx,0,cx-1,0,dest.width()-cx,cy);
             copy(0,cy,0,cy-1,cx,dest.height()-cy);
             copy(cx,cy,cx-1,cy-1,dest.width()-cx,dest.height()-cy);
         } else {
-            painter.drawImage(dest,*pixels);
+            painter.drawImage(dest,pixels);
         }
     };
     // The original MERGEPAINT underlays and SRCAND drawings operate on
@@ -1201,9 +1634,9 @@ void ClassicArt::drawBackdrop(QPainter& painter, const QString& name, QRect targ
     const QRect crop = backdropCrop(pose, target, camera);
     if (crop.isEmpty()) return;
     if (!pose.drawingHD.isEmpty()) {
-        if (const auto* detail=image(pose.drawingHD)) {
-            const int scale=detail->width()/pose.size.width;
-            if (scale>1 && detail->width()==scale*pose.size.width && detail->height()==scale*pose.size.height) {
+        if (const QImage detail=image(pose.drawingHD); !detail.isNull()) {
+            const int scale=detail.width()/pose.size.width;
+            if (scale>1 && detail.width()==scale*pose.size.width && detail.height()==scale*pose.size.height) {
                 const QRect srcRect(crop.x()*scale,crop.y()*scale,crop.width()*scale,crop.height()*scale);
                 const QTransform xform = painter.deviceTransform();
                 const QRectF physF = xform.mapRect(QRectF(target));
@@ -1217,27 +1650,31 @@ void ClassicArt::drawBackdrop(QPainter& painter, const QString& name, QRect targ
                                        qFuzzyCompare(physF.y(), std::round(physF.y()));
                 if (exactPhys) {
                     const QString key = backdropKeyFor(pose.drawingHD, srcRect, physSize);
-                    const QImage* cached = sprites_.object(key);
-                    if (!cached) {
-                        QImage tile = buildBackdropTile(*detail, srcRect, physSize);
-                        const int cost = int(tile.sizeInBytes() / 1024) + 1;
-                        if (sprites_.insert(key, new QImage(std::move(tile)), cost)) cached = sprites_.object(key);
+                    QImage tile;
+                    if (const QImage* cached = sprites_.object(key)) {
+                        tile = *cached;
+                    } else {
+                        tile = buildBackdropTile(detail, srcRect, physSize);
+                        if (!tile.isNull()) {
+                            const qsizetype cost = qsizetype(tile.sizeInBytes() / 1024) + 1;
+                            sprites_.insert(key, new QImage(tile), cost);
+                        }
                     }
-                    if (cached) {
+                    if (!tile.isNull()) {
                         painter.save();
                         painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
-                        painter.drawImage(target, *cached);
+                        painter.drawImage(target, tile);
                         painter.restore();
                         return;
                     }
                 }
                 painter.save();
                 painter.setRenderHint(QPainter::SmoothPixmapTransform);
-                painter.drawImage(target,*detail,srcRect);
+                painter.drawImage(target,detail,srcRect);
                 painter.restore();
                 return;
             }
         }
     }
-    if (const auto* base=image(pose.drawing)) painter.drawImage(target,*base,crop);
+    if (const QImage base=image(pose.drawing); !base.isNull()) painter.drawImage(target,base,crop);
 }

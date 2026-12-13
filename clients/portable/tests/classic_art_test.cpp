@@ -9,7 +9,10 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QSet>
+#include <QTimeZone>
 #include <cstdio>
+#include <cstdlib>
+#include <ctime>
 
 // Captured from BreakIntoLines on an x64 native MFC memory DC with Courier
 // New. Using character-cell widths isolates the original word-break policy
@@ -454,5 +457,202 @@ int main(int argc, char** argv) {
     }
     std::printf("%s: %d registered avatar renders, 21 backdrops, speaker grouping and widget redraw passed\n",
                 qPrintable(QGuiApplication::platformName()),poses);
+
+    // Test (b) / Finding 6: partial repaints at DPR 1.0, 1.25, 1.5 and 2.0 must
+    // produce pixels identical to a full repaint (both tiled and single sub-rect).
+    {
+        ComicCanvas dprCanvas;
+        const QString wantedTitle = dprCanvas.artwork().titles.front();
+        do { dprCanvas.beginChannel("Bolo"); } while (dprCanvas.documentTitle() != wantedTitle);
+        for (const char* who : {"Buck", "Anna", "Lynnea", "Denise", "Cro"}) dprCanvas.joinUser(who);
+        dprCanvas.setBackdrop("santorini");
+        dprCanvas.resize(721, 600);
+        dprCanvas.relayout();
+        const QDateTime fixedTime(QDate(2026, 12, 13), QTime(12, 0, 0), QTimeZone::utc());
+        const char* speakers[] = {"Bolo", "Buck", "Anna", "Lynnea", "Denise", "Cro"};
+        const char* lines[] = {"Hello!", "Look :)", "Really?!", "LOL!", "Oh no :(", "Wait!!!"};
+        for (int i = 0; i < 18; ++i)
+            dprCanvas.addMessage(speakers[i % 6], lines[(i * 5 + 1) % 6], fixedTime);
+        dprCanvas.resize(721, std::max(600, dprCanvas.minimumHeight()));
+        const QRect pageRect(0, 0, 721, 600);
+        const int xs[] = {0, 77, 193, 331, 517, 721};
+        const int ys[] = {0, 83, 197, 361, 600};
+        for (const qreal dpr : {1.0, 1.25, 1.5, 2.0}) {
+            const QSize phys = (QSizeF(pageRect.size()) * dpr).toSize();
+            QImage full(phys, QImage::Format_RGB32);
+            full.setDevicePixelRatio(dpr);
+            full.fill(Qt::magenta);
+            dprCanvas.render(&full, QPoint(0, 0), QRegion(pageRect));
+
+            QImage tiled(phys, QImage::Format_RGB32);
+            tiled.setDevicePixelRatio(dpr);
+            tiled.fill(Qt::magenta);
+            for (int yi = 0; yi < 4; ++yi) {
+                for (int xi = 0; xi < 5; ++xi) {
+                    const QRect tile(xs[xi], ys[yi], xs[xi + 1] - xs[xi], ys[yi + 1] - ys[yi]);
+                    dprCanvas.render(&tiled, tile.topLeft(), QRegion(tile));
+                }
+            }
+            if (tiled != full) {
+                std::fprintf(stderr, "Partial tiled repaint mismatch at dpr %.2f\n", dpr);
+                return 62;
+            }
+
+            // Single partial repaint cutting across the cover and first panel.
+            QImage partial = full;
+            const QRect dirty(77, 83, 254, 278);
+            {
+                QPainter wipe(&partial);
+                wipe.fillRect(dirty, Qt::magenta);
+            }
+            dprCanvas.render(&partial, dirty.topLeft(), QRegion(dirty));
+            if (partial != full) {
+                std::fprintf(stderr, "Single partial repaint mismatch at dpr %.2f\n", dpr);
+                return 63;
+            }
+        }
+    }
+
+    // Test (c) / Findings 2, 4, 5: shrunk caches causing mid-prefetch eviction and
+    // refused mask/image inserts must still render identically to an uncached render.
+    {
+        const QString wantedTitle = art.titles.front();
+        const QDateTime fixedTime(QDate(2026, 12, 13), QTime(12, 0, 0), QTimeZone::utc());
+        auto buildPage = [&](ComicCanvas& c) {
+            do { c.beginChannel("Bolo"); } while (c.documentTitle() != wantedTitle);
+            const char* cast[] = {"Bolo", "Buck", "Anna", "Lynnea", "Armando", "Denise", "Cro", "Dan", "Ginger", "Susan"};
+            for (int i = 1; i < 10; ++i) c.joinUser(cast[i]);
+            c.setBackdrop("santorini");
+            c.resize(1200, 720);
+            c.relayout();
+            const char* lines[] = {"Hi!", "Look :)", "Really?!", "LOL!", "Oh no :(", "Wait!!!", "See ya ;)", "Whoa!"};
+            for (int i = 0; i < 24; ++i) c.addMessage(cast[i % 10], lines[i % 8], fixedTime);
+            c.resize(1200, std::max(720, c.minimumHeight()));
+        };
+        const QRect area(0, 0, 1200, 720);
+        auto renderPage = [&](ComicCanvas& c) {
+            QImage img(area.size() * 2, QImage::Format_RGB32);
+            img.setDevicePixelRatio(2.0);
+            img.fill(Qt::white);
+            c.render(&img, QPoint(0, 0), QRegion(area));
+            return img;
+        };
+
+        ComicCanvas normalCanvas, uncachedCanvas, evictedCanvas;
+        buildPage(normalCanvas);
+        buildPage(uncachedCanvas);
+        buildPage(evictedCanvas);
+
+        const QImage refNormal = renderPage(normalCanvas);
+        // Zero-capacity caches: every insert is refused (uncached path).
+        uncachedCanvas.setArtCacheLimits(0, 0, 0);
+        const QImage refUncached = renderPage(uncachedCanvas);
+        if (refUncached != refNormal) {
+            std::fprintf(stderr, "Uncached (zero-limit) render differs from normal render\n");
+            return 64;
+        }
+
+        // Pre-warm panel 0 (without rendering the cover) so Bolo's face drawing is
+        // in images_ while portraits_ does not yet contain Bolo, then shrink caches
+        // so Wave 1 evicts it mid-prefetch (Findings 2 & 4).
+        const QRect p0 = evictedCanvas.panelRect(0);
+        {
+            QImage warm(area.size() * 2, QImage::Format_RGB32);
+            warm.setDevicePixelRatio(2.0);
+            warm.fill(Qt::white);
+            evictedCanvas.render(&warm, p0.topLeft(), QRegion(p0));
+        }
+        evictedCanvas.setArtCacheLimits(2048, 2048, 2048);
+        const QImage evictedFirst = renderPage(evictedCanvas);
+        if (evictedFirst != refUncached) {
+            std::fprintf(stderr, "Shrunk-cache mid-prefetch render differs from uncached render\n");
+            return 65;
+        }
+        // Re-render the cover after restoring larger caches to verify no null
+        // portrait was permanently cached in portraits_ due to eviction (Finding 4).
+        evictedCanvas.setArtCacheLimits(64 * 1024, 64 * 1024, 64 * 1024);
+        const QImage evictedSecond = renderPage(evictedCanvas);
+        if (evictedSecond != refUncached) {
+            std::fprintf(stderr, "Post-eviction portrait render differs (null portrait cached)\n");
+            return 66;
+        }
+
+        // Finding 5: mask too large for masks_ cache must behave identically
+        // whether drawActor runs synchronously or after prepare().
+        ClassicArt syncArt, prefArt, okArt;
+        syncArt.setCacheLimits(64 * 1024, 64, 64 * 1024);
+        prefArt.setCacheLimits(64 * 1024, 64, 64 * 1024);
+        const ArtActor aOk = okArt.select("anna", classicExpressions("LOL!"));
+        const ArtActor aSync = syncArt.select("anna", classicExpressions("LOL!"));
+        const ArtActor aPref = prefArt.select("anna", classicExpressions("LOL!"));
+        auto drawOne = [](ClassicArt& a, const ArtActor& actor, bool doPrepare) {
+            QImage img(520, 440, QImage::Format_RGB32);
+            img.setDevicePixelRatio(2.0);
+            img.fill(QColor(91, 137, 183));
+            if (doPrepare) {
+                ClassicArt::Prefetch pf;
+                pf.actors.push_back({actor, {0, 0, 260, 220}, 2.0});
+                a.prepare(pf);
+            }
+            QPainter p(&img);
+            a.drawActor(p, actor, {0, 0, 260, 220});
+            p.end();
+            return img;
+        };
+        const QImage imOk = drawOne(okArt, aOk, false);
+        const QImage imSync = drawOne(syncArt, aSync, false);
+        const QImage imPref = drawOne(prefArt, aPref, true);
+        if (imSync != imOk || imPref != imOk) {
+            std::fprintf(stderr, "Oversized mask draw mismatch (sync==ok: %d, pref==ok: %d)\n",
+                         int(imSync == imOk), int(imPref == imOk));
+            return 67;
+        }
+    }
+
+    // Finding 7: panel cache invalidates when system time zone changes and nameTime is on.
+#ifndef Q_OS_WIN
+    {
+        const QByteArray oldTz = qgetenv("TZ");
+        const bool hadTz = qEnvironmentVariableIsSet("TZ");
+        auto setTz = [](const char* tz) {
+            setenv("TZ", tz, 1);
+            tzset();
+        };
+        const QDateTime stamp(QDate(2026, 12, 13), QTime(12, 0, 0), QTimeZone::utc());
+        setTz("UTC0");
+        ComicCanvas tzCanvas;
+        tzCanvas.resize(720, 400);
+        tzCanvas.beginChannel("Bolo");
+        tzCanvas.setNames(0, true, true);
+        tzCanvas.addMessage("Bolo", "Time check", stamp);
+        const QRect p0 = tzCanvas.panelRect(0);
+        auto snap = [&](ComicCanvas& c) {
+            QImage img(c.size(), QImage::Format_RGB32);
+            img.fill(Qt::white);
+            c.render(&img, p0.topLeft(), QRegion(p0));
+            return img;
+        };
+        const QImage imgUtc = snap(tzCanvas);
+
+        setTz("UTC-5");
+        const QImage imgShifted = snap(tzCanvas);
+        ComicCanvas freshCanvas;
+        freshCanvas.resize(720, 400);
+        freshCanvas.beginChannel("Bolo");
+        freshCanvas.setNames(0, true, true);
+        freshCanvas.addMessage("Bolo", "Time check", stamp);
+        const QImage imgFreshShifted = snap(freshCanvas);
+
+        if (hadTz) setenv("TZ", oldTz.constData(), 1);
+        else unsetenv("TZ");
+        tzset();
+
+        if (imgUtc == imgShifted || imgShifted != imgFreshShifted) {
+            std::fprintf(stderr, "Panel cache did not invalidate on time-zone change (utc==shifted: %d, shifted==fresh: %d)\n",
+                         int(imgUtc == imgShifted), int(imgShifted == imgFreshShifted));
+            return 68;
+        }
+    }
+#endif
 }
 

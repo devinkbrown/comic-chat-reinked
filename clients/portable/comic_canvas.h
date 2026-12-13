@@ -18,6 +18,7 @@
 #include <QTextBoundaryFinder>
 #include <QTimer>
 #include <QDateTime>
+#include <QTimeZone>
 #include <QLinearGradient>
 #include <cmath>
 #include <QFontMetrics>
@@ -238,6 +239,12 @@ public:
     qsizetype messageCount() const { return messages.size(); }
     const QString& poseAt(qsizetype index) const { return messages.at(index).mood; }
     const ClassicArt& artwork() const { return art; }
+    // Bound artwork cache capacities (in KiB) and clear cached tiles, for tests.
+    void setArtCacheLimits(qsizetype imagesKiB, qsizetype masksKiB, qsizetype spritesKiB) {
+        art.setCacheLimits(imagesKiB, masksKiB, spritesKiB);
+        panelCache.clear();
+        cachedTitle = {};
+    }
     // A character or backdrop file added to the user's art folder and to
     // this page (ClassicArt::installArt); other pages pick it up with refreshArt.
     QString installArt(const QString& path, QString* error) {
@@ -384,6 +391,7 @@ public:
                 if (index>panels.size()) break;
                 const int pixels=qBound(1,qRound(side*std::min(300,dpi)/1440.),2048);
                 QImage tile(pixels,pixels,QImage::Format_RGB32);
+                if (tile.isNull()) continue;
                 tile.fill(Qt::white);
                 QPainter raster(&tile);
                 raster.scale(qreal(pixels)/cellSize,qreal(pixels)/cellSize);
@@ -531,9 +539,11 @@ protected:
             };
             titleNeedsDraw = cachedTitle.isNull() || titleStyle != cachedTitleStyle;
         }
+        const int tzOffset = nameTime ? QDateTime::currentDateTime().offsetFromUtc() : 0;
+        const QByteArray tzId = nameTime ? QTimeZone::systemTimeZoneId() : QByteArray{};
         const PanelStyle panelStyle{
             backdrop, font(), palette().color(QPalette::Highlight).rgb(),
-            namePlace, bubbles, cellSize, nameColour, nameTime, artRevision, dpr
+            namePlace, bubbles, cellSize, tzOffset, tzId, nameColour, nameTime, artRevision, dpr
         };
         if (panelStyle != cachedPanelStyle) {
             panelCache.clear();
@@ -566,46 +576,62 @@ protected:
             painter.save();
             painter.setCompositionMode(QPainter::CompositionMode_Source);
             painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+            painter.setClipRect(visible, Qt::IntersectClip);
             const QTransform xf = painter.deviceTransform();
-            const QPoint srcPos = (QPointF(visible.topLeft() - bounds.topLeft()) * dpr).toPoint();
-            const QSize srcSize = (QSizeF(visible.size()) * dpr).toSize();
-            const QRect srcRect(srcPos, srcSize);
             if (xf.type() <= QTransform::TxScale && xf.m11() > 0 && xf.m22() > 0 &&
                 qFuzzyCompare(xf.m11(), dpr) && qFuzzyCompare(xf.m22(), dpr) &&
-                tile.rect().contains(srcRect)) {
+                qFuzzyCompare(xf.dx(), std::round(xf.dx())) &&
+                qFuzzyCompare(xf.dy(), std::round(xf.dy()))) {
                 // Cancel the DPR scale so painter's deviceTransform becomes pure
                 // TxTranslate (1:1 physical pixels), hitting Qt's direct memcpy blit.
-                const QPoint dstPhys = (QPointF(visible.topLeft()) * dpr).toPoint();
+                // Blitting the whole tile at bounds's own physical origin with the
+                // painter clipped to visible guarantees identical placement on full
+                // and partial repaints at fractional device pixel ratios.
+                const QPoint dstPhys = (QPointF(bounds.topLeft()) * dpr).toPoint();
                 painter.scale(1.0 / dpr, 1.0 / dpr);
-                const uchar* start = tile.constBits() + qsizetype(srcRect.y()) * tile.bytesPerLine()
-                                   + qsizetype(srcRect.x()) * (tile.depth() / 8);
-                QImage view(start, srcRect.width(), srcRect.height(), tile.bytesPerLine(), tile.format());
+                QImage view(tile.constBits(), tile.width(), tile.height(), tile.bytesPerLine(), tile.format());
                 painter.drawImage(dstPhys, view);
-            } else if (visible == bounds) {
-                painter.drawImage(bounds.topLeft(), tile);
             } else {
-                painter.drawImage(QRectF(visible), tile, QRectF(srcRect));
+                painter.drawImage(bounds.topLeft(), tile);
             }
             painter.restore();
         };
         if (!titleVisible.isEmpty()) {
             if (titleNeedsDraw) {
                 const QPoint origin = titleBounds.topLeft();
-                const QSize paddedSize = (titleBounds.size() + QSize(origin.x(), origin.y())) * dpr;
-                QImage padded(paddedSize.expandedTo(QSize(1, 1)), QImage::Format_RGB32);
-                padded.setDevicePixelRatio(dpr);
-                QPainter raster(&padded);
-                raster.setFont(painter.font());
-                raster.setRenderHints(painter.renderHints());
-                raster.translate(origin);
-                drawTitle(raster);
-                raster.end();
-                const QRect crop((QPointF(origin) * dpr).toPoint(), (QSizeF(titleBounds.size()) * dpr).toSize());
-                cachedTitle = padded.copy(crop);
-                cachedTitle.setDevicePixelRatio(dpr);
-                cachedTitleStyle = std::move(titleStyle);
+                const QPoint cropOrigin = (QPointF(origin) * dpr).toPoint();
+                const QSize cropSize = (QSizeF(titleBounds.size()) * dpr).toSize().expandedTo(QSize(1, 1));
+                const QSize paddedSize(cropOrigin.x() + cropSize.width(), cropOrigin.y() + cropSize.height());
+                QImage padded(paddedSize, QImage::Format_RGB32);
+                if (!padded.isNull()) {
+                    padded.setDevicePixelRatio(dpr);
+                    QPainter raster(&padded);
+                    raster.setFont(painter.font());
+                    raster.setRenderHints(painter.renderHints());
+                    raster.translate(origin);
+                    drawTitle(raster);
+                    raster.end();
+                    QImage cropped = padded.copy(QRect(cropOrigin, cropSize));
+                    if (!cropped.isNull()) {
+                        cropped.setDevicePixelRatio(dpr);
+                        cachedTitle = std::move(cropped);
+                        cachedTitleStyle = std::move(titleStyle);
+                    } else {
+                        cachedTitle = {};
+                    }
+                } else {
+                    cachedTitle = {};
+                }
             }
-            blitTile(titleBounds, titleVisible, cachedTitle);
+            if (!cachedTitle.isNull()) {
+                blitTile(titleBounds, titleVisible, cachedTitle);
+            } else {
+                painter.save();
+                painter.setClipRect(titleVisible, Qt::IntersectClip);
+                painter.translate(titleBounds.topLeft());
+                drawTitle(painter);
+                painter.restore();
+            }
         }
         for (const auto& panel : panels) {
             const QRect bounds(panel.x,panel.y,panel.height,panel.height);
@@ -614,21 +640,32 @@ protected:
             const QImage* cached = panelCache.object(panel.id);
             QImage fallback;
             if (!cached) {
-                QImage image((bounds.size() * dpr).expandedTo(QSize(1,1)),QImage::Format_RGB32);
-                image.setDevicePixelRatio(dpr);
-                image.fill(Qt::white);
-                QPainter raster(&image);
-                drawPanel(raster,panel,bounds.size());
-                raster.end();
-                const int cost = int(image.sizeInBytes() / 1024) + 1;
-                if (panelCache.insert(panel.id, new QImage(image), cost)) {
-                    cached = panelCache.object(panel.id);
-                } else {
-                    fallback = std::move(image);
-                    cached = &fallback;
+                QImage image((QSizeF(bounds.size()) * dpr).toSize().expandedTo(QSize(1,1)),QImage::Format_RGB32);
+                if (!image.isNull()) {
+                    image.setDevicePixelRatio(dpr);
+                    image.fill(Qt::white);
+                    QPainter raster(&image);
+                    drawPanel(raster,panel,bounds.size());
+                    raster.end();
+                    const qsizetype cost = qsizetype(image.sizeInBytes() / 1024) + 1;
+                    if (panelCache.insert(panel.id, new QImage(image), cost)) {
+                        cached = panelCache.object(panel.id);
+                    } else {
+                        fallback = std::move(image);
+                        cached = &fallback;
+                    }
                 }
             }
-            blitTile(bounds, visible, *cached);
+            if (cached) {
+                blitTile(bounds, visible, *cached);
+            } else {
+                painter.save();
+                painter.setClipRect(visible, Qt::IntersectClip);
+                painter.translate(bounds.topLeft());
+                painter.fillRect(QRect(QPoint(0, 0), bounds.size()), Qt::white);
+                drawPanel(painter, panel, bounds.size());
+                painter.restore();
+            }
         }
     }
 
@@ -657,7 +694,8 @@ private:
         QString backdrop;
         QFont font;
         QRgb highlight{};
-        int namePlace{}, bubbles{}, cellSize{};
+        int namePlace{}, bubbles{}, cellSize{}, tzOffset{};
+        QByteArray tzId;
         bool nameColour{}, nameTime{};
         quint64 artRev{};
         qreal dpr{};
