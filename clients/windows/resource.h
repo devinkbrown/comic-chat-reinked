@@ -327,7 +327,6 @@
 #define IDC_SEC_SRVRPKGS                1153
 #define IDC_SEC_USERPKGS                1154
 #define IDC_EDIT_PKGS                   1155
-#define IDC_SERVERLIST                  1157
 #define IDC_SERVERS_LABEL               1158
 #define IDC_REMOVE                      1159
 #define IDC_USERNAME_LABEL              1160
@@ -423,8 +422,6 @@
 #define IDC_NOTIFCOUNT                  1285
 #define IDC_SRVGROUP_REMOVE             1285
 #define IDC_NOTIFTIME                   1286
-#define IDC_SERVER_ADD                  1296
-#define IDC_SERVER_REMOVE               1297
 #define IDC_SERVER_SECURITY             1298
 #define IDC_SERVER_PORT                 1304
 #define IDC_SERVER_PORT_LABEL           1305
