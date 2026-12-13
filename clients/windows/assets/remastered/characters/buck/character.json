@@ -1,0 +1,109 @@
+{
+  "name": "buck",
+  "file": "buck",
+  "template": "buck",
+  "copyright": "Comic Chat: Reinked 3.0",
+  "outline": 5,
+  "joints": {
+    "faces2_000.png": [
+      54,
+      83
+    ],
+    "faces2_001.png": [
+      50,
+      74
+    ],
+    "faces2_002.png": [
+      56,
+      83
+    ],
+    "faces2_003.png": [
+      51,
+      79
+    ],
+    "faces2_004.png": [
+      56,
+      69
+    ],
+    "faces2_005.png": [
+      56,
+      83
+    ],
+    "faces2_006.png": [
+      44,
+      77
+    ],
+    "faces2_007.png": [
+      57,
+      83
+    ],
+    "faces2_008.png": [
+      53,
+      69
+    ],
+    "faces2_009.png": [
+      54,
+      76
+    ],
+    "faces2_010.png": [
+      51,
+      78
+    ],
+    "faces2_011.png": [
+      58,
+      73
+    ],
+    "faces2_012.png": [
+      52,
+      85
+    ],
+    "faces2_013.png": [
+      55,
+      85
+    ],
+    "torsos2_000.png": [
+      58,
+      12
+    ],
+    "torsos2_001.png": [
+      62,
+      14
+    ],
+    "torsos2_002.png": [
+      62,
+      18
+    ],
+    "torsos2_004.png": [
+      84,
+      25
+    ],
+    "torsos2_005.png": [
+      74,
+      17
+    ],
+    "torsos2_006.png": [
+      61,
+      16
+    ],
+    "torsos2_008.png": [
+      61,
+      15
+    ],
+    "torsos2_009.png": [
+      50,
+      19
+    ],
+    "torsos2_010.png": [
+      74,
+      16
+    ],
+    "torsos2_011.png": [
+      60,
+      25
+    ],
+    "torsos2_012.png": [
+      44,
+      21
+    ]
+  }
+}

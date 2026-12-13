@@ -19,10 +19,11 @@ legacy_probe = None
 
 
 class RegisteredLayerTests(unittest.TestCase):
-    def test_anna_neck_meets_every_jaw(self):
+    def _neck_strips(self, name, bounds, include_skin=False):
         import io
         builder = runpy.run_path(str(ROOT / "clients/portable/scripts/build_art_resources.py"))
-        data, report, palette = art["read_avatar"](ROOT / "clients/windows/comicart/anna.avb")
+        data, report, palette = art["read_avatar"](ROOT / f"clients/windows/comicart/{name}.avb")
+        left, top, right, bottom = bounds
         # Sample a narrow strip at the torso joint, using the renderer's
         # head offset. Hair touching a collar alone can hide a missing neck.
         faces, torsos = {}, {}
@@ -39,12 +40,38 @@ class RegisteredLayerTests(unittest.TestCase):
             planes = builder["read_planes"](data, record, palette)
             strips = {}
             for suffix, scale in (("", 1), ("HD", 8)):
-                box = tuple(n * scale for n in (x - 3, y - 2, x + 3, y + 10))
-                def strip(name):
-                    with Image.open(io.BytesIO(planes[name + suffix])) as image:
+                box = tuple(n * scale for n in (x + left, y + top, x + right, y + bottom))
+
+                def strip(plane):
+                    with Image.open(io.BytesIO(planes[plane + suffix])) as image:
                         return image.crop(box)
-                strips[scale] = (strip("mask").convert("L"), None if face else strip("drawing").convert("RGB"))
+
+                drawing = strip("drawing").convert("RGB") if include_skin and not face else None
+                strips[scale] = (strip("mask").convert("L"), drawing)
             layers[key] = strips
+        return faces, torsos
+
+    def test_neck_overlap_in_every_pose(self):
+        expected = {
+            "buck": (14, 11),
+        }
+        for name, counts in expected.items():
+            faces, torsos = self._neck_strips(name, (-2, -2, 2, 2))
+            self.assertEqual((len(faces), len(torsos)), counts, name)
+            for face, head in faces.items():
+                for torso, body in torsos.items():
+                    for scale in (1, 8):
+                        with self.subTest(name=name, face=face, torso=torso, scale=scale):
+                            # Masks are white outside the drawing. The joint must be
+                            # covered throughout, with at least one row's worth of
+                            # actual overlap so touching edges alone cannot pass.
+                            a, b = head[scale][0], body[scale][0]
+                            self.assertIsNone(ImageChops.darker(a, b).getbbox())
+                            overlap = ImageChops.lighter(a, b).histogram()[0]
+                            self.assertGreaterEqual(overlap, 4 * scale * scale)
+
+    def test_anna_neck_meets_every_jaw(self):
+        faces, torsos = self._neck_strips("anna", (-3, -2, 3, 10), include_skin=True)
         self.assertEqual((len(faces), len(torsos)), (11, 10))
         for face, head in faces.items():
             for torso, body in torsos.items():
