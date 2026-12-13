@@ -74,7 +74,15 @@ jobs:
           cmake -G Ninja -S . -B ../../build/portable-cmake -DCMAKE_CXX_COMPILER=g++-14
           cmake --build ../../build/portable-cmake --parallel 2
           cmake --build ../../build/portable-cmake --target comic-chat-portable qt_irc_test onyx_call_test --parallel 2
-          QT_QPA_PLATFORM=offscreen ctest --test-dir ../../build/portable-cmake --output-on-failure -E '^onyx_vault$'
+          # On failure, also post the end of the test output as an annotation,
+          # which (unlike the raw log) is readable without repository rights.
+          if ! QT_QPA_PLATFORM=offscreen ctest --test-dir ../../build/portable-cmake --output-on-failure -E '^onyx_vault$' > "$RUNNER_TEMP/ctest.log" 2>&1; then
+            cat "$RUNNER_TEMP/ctest.log"
+            set +x
+            echo "::error title=ctest failures::$(tail -n 80 "$RUNNER_TEMP/ctest.log" | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/ctest.log"
           sh ../../.github/scripts/test-secret-service.sh ../../build/portable-cmake/onyx_vault_test
 
       - name: Run the GTK 4 interface against a scripted server
