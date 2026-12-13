@@ -1,0 +1,101 @@
+{
+  "name": "tiki",
+  "file": "tiki",
+  "template": "tiki",
+  "copyright": "Comic Chat: Reinked 3.0",
+  "outline": 5,
+  "joints": {
+    "faces2_000.png": [
+      77,
+      167
+    ],
+    "faces2_001.png": [
+      83,
+      182
+    ],
+    "faces2_003.png": [
+      112,
+      173
+    ],
+    "faces2_005.png": [
+      90,
+      191
+    ],
+    "faces2_006.png": [
+      73,
+      171
+    ],
+    "faces2_008.png": [
+      93,
+      180
+    ],
+    "faces2_010.png": [
+      73,
+      158
+    ],
+    "faces2_012.png": [
+      112,
+      173
+    ],
+    "faces2_013.png": [
+      75,
+      185
+    ],
+    "faces2_014.png": [
+      86,
+      201
+    ],
+    "faces2_015.png": [
+      81,
+      176
+    ],
+    "faces2_017.png": [
+      84,
+      183
+    ],
+    "faces2_018.png": [
+      87,
+      166
+    ],
+    "faces2_019.png": [
+      93,
+      165
+    ],
+    "torsos2_000.png": [
+      80,
+      16
+    ],
+    "torsos2_002.png": [
+      52,
+      12
+    ],
+    "torsos2_003.png": [
+      72,
+      24
+    ],
+    "torsos2_005.png": [
+      60,
+      17
+    ],
+    "torsos2_006.png": [
+      100,
+      16
+    ],
+    "torsos2_007.png": [
+      85,
+      22
+    ],
+    "torsos2_008.png": [
+      35,
+      15
+    ],
+    "torsos2_009.png": [
+      101,
+      12
+    ],
+    "torsos2_010.png": [
+      115,
+      42
+    ]
+  }
+}
