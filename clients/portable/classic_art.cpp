@@ -22,6 +22,7 @@
 #include <cstring>
 #include <limits>
 #include <numbers>
+#include <numeric>
 #include <thread>
 #include <vector>
 
@@ -1139,214 +1140,306 @@ struct PortraitResult {
     bool definitive{};
 };
 
-PortraitResult buildPortraitImage(const QImage& drawing, const QImage& maskIn, const QImage& auraIn,
+PortraitResult buildPortraitImage(const QImage& drawing, QImage mask, QImage aura,
                                   bool wholeBody, bool expectMask = false, bool expectAura = false) {
     if (drawing.isNull()) return {};
+    const int w = drawing.width(), h = drawing.height();
     if (wholeBody) {
-        QImage cut = drawing.convertToFormat(QImage::Format_ARGB32);
-        cut.detach();
-        if (cut.isNull()) return {};
-        const int w = cut.width(), h = cut.height();
+        std::vector<uint8_t> clear((size_t(w) * size_t(h) + 7) / 8, 0);
+        auto isClear = [&](int x, int y) {
+            const size_t i = size_t(y) * size_t(w) + size_t(x);
+            return (clear[i >> 3] & (1u << (i & 7))) != 0;
+        };
         std::vector<QPoint> todo;
-        for (int x = 0; x < w; ++x) todo.insert(todo.end(), {QPoint(x, 0), QPoint(x, h - 1)});
-        for (int y = 0; y < h; ++y) todo.insert(todo.end(), {QPoint(0, y), QPoint(w - 1, y)});
+        auto tryPush = [&](int x, int y) {
+            if (x < 0 || y < 0 || x >= w || y >= h || isClear(x, y)) return;
+            const QRgb px = reinterpret_cast<const QRgb*>(drawing.constScanLine(y))[x];
+            if (qMin(qRed(px), qMin(qGreen(px), qBlue(px))) < 235) return;
+            const size_t i = size_t(y) * size_t(w) + size_t(x);
+            clear[i >> 3] |= uint8_t(1u << (i & 7));
+            todo.emplace_back(x, y);
+        };
+        for (int x = 0; x < w; ++x) { tryPush(x, 0); tryPush(x, h - 1); }
+        for (int y = 0; y < h; ++y) { tryPush(0, y); tryPush(w - 1, y); }
         while (!todo.empty()) {
             const QPoint p = todo.back();
             todo.pop_back();
-            if (p.x() < 0 || p.y() < 0 || p.x() >= w || p.y() >= h) continue;
-            QRgb& px = reinterpret_cast<QRgb*>(cut.scanLine(p.y()))[p.x()];
-            if (!qAlpha(px) || qMin(qRed(px), qMin(qGreen(px), qBlue(px))) < 235) continue;
-            px = 0;
-            todo.insert(todo.end(), {p + QPoint(1, 0), p - QPoint(1, 0), p + QPoint(0, 1), p - QPoint(0, 1)});
+            tryPush(p.x() + 1, p.y());
+            tryPush(p.x() - 1, p.y());
+            tryPush(p.x(), p.y() + 1);
+            tryPush(p.x(), p.y() - 1);
         }
-        QRect inked;
+        int minX = w, minY = h, maxX = -1, maxY = -1;
         for (int y = 0; y < h; ++y)
             for (int x = 0; x < w; ++x)
-                if (qAlpha(cut.pixel(x, y))) inked |= QRect(x, y, 1, 1);
-        if (inked.isEmpty()) return {{}, true};
-        QImage cropped = cut.copy(inked);
-        const bool ok = !cropped.isNull();
-        return {std::move(cropped), ok};
+                if (!isClear(x, y)) {
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+        if (maxX < minX || maxY < minY) return {{}, true};
+        QImage cropped(maxX - minX + 1, maxY - minY + 1, QImage::Format_ARGB32);
+        if (cropped.isNull()) return {};
+        for (int y = minY; y <= maxY; ++y) {
+            const auto* src = reinterpret_cast<const QRgb*>(drawing.constScanLine(y));
+            auto* dst = reinterpret_cast<QRgb*>(cropped.scanLine(y - minY));
+            for (int x = minX; x <= maxX; ++x)
+                dst[x - minX] = isClear(x, y) ? 0 : (0xff000000u | (src[x] & 0x00ffffffu));
+        }
+        return {std::move(cropped), true};
+    }
+    if ((expectMask && mask.isNull()) || (expectAura && aura.isNull())) return {};
+    if (mask.isNull() && aura.isNull()) {
+        // Scan colour and tight non-white crop bounds in one pass so we allocate
+        // only the final cropped cutout (never three full-size images at once).
+        bool colour = false;
+        int minX = w, minY = h, maxX = -1, maxY = -1;
+        for (int y = 0; y < h; ++y) {
+            const auto* line = reinterpret_cast<const QRgb*>(drawing.constScanLine(y));
+            for (int x = 0; x < w; ++x) {
+                const QRgb px = line[x];
+                if (!colour && (qRed(px) != qGreen(px) || qGreen(px) != qBlue(px))) colour = true;
+                if (qGray(px) < 250) {
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+        }
+        if (!colour || maxX < minX || maxY < minY) return {{}, true};
+        QImage cropped(maxX - minX + 1, maxY - minY + 1, QImage::Format_ARGB32);
+        if (cropped.isNull()) return {};
+        for (int y = minY; y <= maxY; ++y) {
+            const auto* src = reinterpret_cast<const QRgb*>(drawing.constScanLine(y));
+            auto* dst = reinterpret_cast<QRgb*>(cropped.scanLine(y - minY));
+            for (int x = minX; x <= maxX; ++x)
+                dst[x - minX] = qGray(src[x]) < 250 ? (0xff000000u | (src[x] & 0x00ffffffu)) : 0;
+        }
+        return {std::move(cropped), true};
     }
     bool colour = false;
-    for (int y = 0; y < drawing.height() && !colour; ++y) {
+    for (int y = 0; y < h && !colour; ++y) {
         const auto* line = reinterpret_cast<const QRgb*>(drawing.constScanLine(y));
-        for (int x = 0; x < drawing.width(); ++x)
+        for (int x = 0; x < w; ++x)
             if (qRed(line[x]) != qGreen(line[x]) || qGreen(line[x]) != qBlue(line[x])) { colour = true; break; }
     }
     if (!colour) return {{}, true};
-    if ((expectMask && maskIn.isNull()) || (expectAura && auraIn.isNull())) return {};
-    auto prepPlane = [&](const QImage& raw) -> QImage {
-        if (raw.isNull()) return {};
-        if (raw.format() == QImage::Format_Mono || raw.format() == QImage::Format_RGB32) return raw;
-        return raw.convertToFormat(QImage::Format_RGB32);
+    auto prepPlane = [](QImage& img) {
+        if (!img.isNull() && img.format() != QImage::Format_Mono && img.format() != QImage::Format_RGB32)
+            img = img.convertToFormat(QImage::Format_RGB32);
     };
-    const QImage mask = prepPlane(maskIn), aura = prepPlane(auraIn);
+    prepPlane(mask);
+    prepPlane(aura);
     if ((expectMask && mask.isNull()) || (expectAura && aura.isNull())) return {};
-    const int w = drawing.width(), h = drawing.height();
-    QImage cut(drawing.size(), QImage::Format_ARGB32);
-    if (cut.isNull()) return {};
-    int minX = w, minY = h, maxX = -1, maxY = -1;
 
-    auto writePixel = [&](QRgb* target, const QRgb* line, int x, int y, uchar alpha) {
-        if (alpha) {
-            target[x] = (QRgb(alpha) << 24) | (line[x] & 0x00ffffffu);
+    const bool hasM = !mask.isNull(), hasA = !aura.isNull();
+    const bool mMono = hasM && mask.format() == QImage::Format_Mono;
+    const bool aMono = hasA && aura.format() == QImage::Format_Mono;
+    const bool mBit0 = mMono && qGray(mask.color(0)) < 128;
+    const bool mBit1 = mMono && qGray(mask.color(1)) < 128;
+    const bool aBit0 = aMono && qGray(aura.color(0)) < 128;
+    const bool aBit1 = aMono && qGray(aura.color(1)) < 128;
+    const bool sameMonoSize = (!hasM || mMono) && (!hasA || aMono) &&
+                              (!hasM || !hasA || mask.size() == aura.size());
+    const QSize monoSz = hasM ? mask.size() : aura.size();
+    const int kx = sameMonoSize && w > 0 && monoSz.width() % w == 0 ? monoSz.width() / w : 0;
+    const int ky = sameMonoSize && h > 0 && monoSz.height() % h == 0 ? monoSz.height() / h : 0;
+    const bool fastMonoBox = sameMonoSize && kx == ky && (kx == 1 || kx == 2 || kx == 4 || kx == 8);
+
+    QImage cov;
+    if (fastMonoBox) {
+        cov = QImage(w, h, QImage::Format_Grayscale8);
+        if (cov.isNull()) return {};
+        const bool allDark = (hasM && mBit0 && mBit1) || (hasA && aBit0 && aBit1);
+        const bool useM = hasM && (mBit0 != mBit1);
+        const bool useA = hasA && (aBit0 != aBit1);
+        const uchar mXor = mBit0 ? 0xffu : 0x00u;
+        const uchar aXor = aBit0 ? 0xffu : 0x00u;
+        static constexpr uchar pop4[16] = {0,1,1,2,1,2,2,3,1,2,2,3,2,3,3,4};
+        static constexpr uchar pop2[4]  = {0,1,1,2};
+        for (int y = 0; y < h; ++y) {
+            uchar* dst = cov.scanLine(y);
+            if (allDark) {
+                std::memset(dst, 255, size_t(w));
+                continue;
+            }
+            if (!useM && !useA) {
+                std::memset(dst, 0, size_t(w));
+                continue;
+            }
+            const uchar* mRows[8]{};
+            const uchar* aRows[8]{};
+            for (int dy = 0; dy < kx; ++dy) {
+                if (useM) mRows[dy] = mask.constScanLine(y * kx + dy);
+                if (useA) aRows[dy] = aura.constScanLine(y * kx + dy);
+            }
+            if (kx == 1) {
+                for (int x = 0; x < w; ++x) {
+                    const uchar bit = uchar(0x80u >> (x & 7));
+                    const bool hit = (useM && ((mRows[0][x >> 3] ^ mXor) & bit)) ||
+                                     (useA && ((aRows[0][x >> 3] ^ aXor) & bit));
+                    dst[x] = hit ? 255 : 0;
+                }
+            } else if (kx == 8) {
+                for (int x = 0; x < w; ++x) {
+                    int count = 0;
+                    for (int dy = 0; dy < 8; ++dy) {
+                        uchar bits = 0;
+                        if (useM) bits |= uchar(mRows[dy][x] ^ mXor);
+                        if (useA) bits |= uchar(aRows[dy][x] ^ aXor);
+                        count += std::popcount(bits);
+                    }
+                    dst[x] = count ? uchar(std::max(1, (count * 255 + 32) / 64)) : 0;
+                }
+            } else if (kx == 4) {
+                for (int x = 0; x < w; ++x) {
+                    const int byteIdx = x >> 1;
+                    const int shift = (x & 1) ? 0 : 4;
+                    int count = 0;
+                    for (int dy = 0; dy < 4; ++dy) {
+                        uchar bits = 0;
+                        if (useM) bits |= uchar(mRows[dy][byteIdx] ^ mXor);
+                        if (useA) bits |= uchar(aRows[dy][byteIdx] ^ aXor);
+                        count += pop4[(bits >> shift) & 15];
+                    }
+                    dst[x] = count ? uchar(std::max(1, (count * 255 + 8) / 16)) : 0;
+                }
+            } else { // kx == 2
+                for (int x = 0; x < w; ++x) {
+                    const int byteIdx = x >> 2;
+                    const int shift = 6 - 2 * (x & 3);
+                    int count = 0;
+                    for (int dy = 0; dy < 2; ++dy) {
+                        uchar bits = 0;
+                        if (useM) bits |= uchar(mRows[dy][byteIdx] ^ mXor);
+                        if (useA) bits |= uchar(aRows[dy][byteIdx] ^ aXor);
+                        count += pop2[(bits >> shift) & 3];
+                    }
+                    dst[x] = count ? uchar((count * 255 + 2) / 4) : 0;
+                }
+            }
+        }
+    } else if (hasM && hasA && mask.size() != aura.size()) {
+        // Exact 2D area-integrated coverage of (mask || aura) across arbitrary unequal
+        // plane dimensions via rational interval sweep (no nearest-neighbor distortion).
+        cov = QImage(w, h, QImage::Format_Grayscale8);
+        if (cov.isNull()) return {};
+        const int mw = mask.width(), mh = mask.height();
+        const int aw = aura.width(), ah = aura.height();
+        const qint64 rawXM = qint64(aw) * w, rawXA = qint64(mw) * w, rawXT = qint64(mw) * aw;
+        const qint64 gx = std::gcd(rawXM, std::gcd(rawXA, rawXT));
+        const qint64 stepXM = rawXM / gx, stepXA = rawXA / gx, stepXT = rawXT / gx;
+        const qint64 totalX = qint64(w) * stepXT;
+
+        const qint64 rawYM = qint64(ah) * h, rawYA = qint64(mh) * h, rawYT = qint64(mh) * ah;
+        const qint64 gy = std::gcd(rawYM, std::gcd(rawYA, rawYT));
+        const qint64 stepYM = rawYM / gy, stepYA = rawYA / gy, stepYT = rawYT / gy;
+        const double denom = double(stepXT) * double(stepYT);
+
+        std::vector<double> stripX(static_cast<size_t>(w)), rowAcc(static_cast<size_t>(w));
+        int lastMy = -1, lastAy = -1;
+        auto computeStrip = [&](int my, int ay) {
+            if (my == lastMy && ay == lastAy) return;
+            lastMy = my;
+            lastAy = ay;
+            const uchar* mb = mMono ? mask.constScanLine(my) : nullptr;
+            const uchar* ab = aMono ? aura.constScanLine(ay) : nullptr;
+            const auto* mr = !mMono ? reinterpret_cast<const QRgb*>(mask.constScanLine(my)) : nullptr;
+            const auto* ar = !aMono ? reinterpret_cast<const QRgb*>(aura.constScanLine(ay)) : nullptr;
+            auto mAt = [&](int x) { return mMono ? ((mb[x >> 3] & (0x80 >> (x & 7))) ? mBit1 : mBit0) : (qGray(mr[x]) < 128); };
+            auto aAt = [&](int x) { return aMono ? ((ab[x >> 3] & (0x80 >> (x & 7))) ? aBit1 : aBit0) : (qGray(ar[x]) < 128); };
+            qint64 xCur = 0, accX = 0;
+            int tx = 0, mx = 0, ax = 0;
+            qint64 nextXT = stepXT, nextXM = stepXM, nextXA = stepXA;
+            bool inM = mAt(0), inA = aAt(0);
+            while (xCur < totalX) {
+                const qint64 xNext = std::min({nextXT, nextXM, nextXA});
+                if (inM || inA) accX += (xNext - xCur);
+                xCur = xNext;
+                if (xCur == nextXT) {
+                    stripX[size_t(tx++)] = double(accX);
+                    accX = 0;
+                    nextXT += stepXT;
+                }
+                if (xCur == nextXM) {
+                    if (++mx < mw) inM = mAt(mx);
+                    nextXM += stepXM;
+                }
+                if (xCur == nextXA) {
+                    if (++ax < aw) inA = aAt(ax);
+                    nextXA += stepXA;
+                }
+            }
+        };
+        for (int ty = 0; ty < h; ++ty) {
+            std::fill(rowAcc.begin(), rowAcc.end(), 0.0);
+            qint64 yCur = qint64(ty) * stepYT;
+            const qint64 yEnd = yCur + stepYT;
+            int my = int(yCur / stepYM), ay = int(yCur / stepYA);
+            qint64 nextYM = qint64(my + 1) * stepYM, nextYA = qint64(ay + 1) * stepYA;
+            while (yCur < yEnd) {
+                const qint64 yNext = std::min({yEnd, nextYM, nextYA});
+                const double dy = double(yNext - yCur);
+                computeStrip(my, ay);
+                for (int x = 0; x < w; ++x) rowAcc[size_t(x)] += stripX[size_t(x)] * dy;
+                yCur = yNext;
+                if (yCur == nextYM) { ++my; nextYM += stepYM; }
+                if (yCur == nextYA) { ++ay; nextYA += stepYA; }
+            }
+            uchar* dst = cov.scanLine(ty);
+            for (int x = 0; x < w; ++x) {
+                const double acc = rowAcc[size_t(x)];
+                int iv = int((acc * 255.0) / denom + 0.5);
+                if (iv == 0 && acc > 0.0) iv = 1;
+                dst[x] = uchar(std::clamp(iv, 0, 255));
+            }
+        }
+    } else {
+        const QSize sz = hasM ? mask.size() : aura.size();
+        const int pw = sz.width(), ph = sz.height();
+        cov = resampleGraySeparable(pw, ph, QSize(w, h), true, [&](int sy, uchar* dst) -> const uchar* {
+            const uchar* mb = (hasM && mMono) ? mask.constScanLine(sy) : nullptr;
+            const uchar* ab = (hasA && aMono) ? aura.constScanLine(sy) : nullptr;
+            const auto* mr = (hasM && !mMono) ? reinterpret_cast<const QRgb*>(mask.constScanLine(sy)) : nullptr;
+            const auto* ar = (hasA && !aMono) ? reinterpret_cast<const QRgb*>(aura.constScanLine(sy)) : nullptr;
+            for (int x = 0; x < pw; ++x) {
+                const bool inM = hasM && (mMono ? ((mb[x >> 3] & (0x80 >> (x & 7))) ? mBit1 : mBit0) : (qGray(mr[x]) < 128));
+                const bool inA = hasA && (aMono ? ((ab[x >> 3] & (0x80 >> (x & 7))) ? aBit1 : aBit0) : (qGray(ar[x]) < 128));
+                dst[x] = (inM || inA) ? 255 : 0;
+            }
+            return dst;
+        });
+        if (cov.isNull()) return {};
+    }
+    mask = {};
+    aura = {};
+
+    int minX = w, minY = h, maxX = -1, maxY = -1;
+    for (int y = 0; y < h; ++y) {
+        const uchar* c = cov.constScanLine(y);
+        for (int x = 0; x < w; ++x) {
+            if (!c[x]) continue;
             if (x < minX) minX = x;
             if (x > maxX) maxX = x;
             if (y < minY) minY = y;
             if (y > maxY) maxY = y;
-        } else {
-            target[x] = 0;
-        }
-    };
-
-    if (mask.isNull() && aura.isNull()) {
-        for (int y = 0; y < h; ++y) {
-            const auto* line = reinterpret_cast<const QRgb*>(drawing.constScanLine(y));
-            auto* target = reinterpret_cast<QRgb*>(cut.scanLine(y));
-            for (int x = 0; x < w; ++x)
-                writePixel(target, line, x, y, qGray(line[x]) < 250 ? 255 : 0);
-        }
-    } else {
-        const bool hasM = !mask.isNull(), hasA = !aura.isNull();
-        const bool mMono = hasM && mask.format() == QImage::Format_Mono;
-        const bool aMono = hasA && aura.format() == QImage::Format_Mono;
-        const bool sameMonoSize = (!hasM || mMono) && (!hasA || aMono) &&
-                                  (!hasM || !hasA || mask.size() == aura.size());
-        const QSize monoSz = hasM ? mask.size() : aura.size();
-        const int kx = sameMonoSize && w > 0 && monoSz.width() % w == 0 ? monoSz.width() / w : 0;
-        const int ky = sameMonoSize && h > 0 && monoSz.height() % h == 0 ? monoSz.height() / h : 0;
-        const bool fastMonoBox = sameMonoSize && kx == ky && (kx == 1 || kx == 2 || kx == 4 || kx == 8);
-
-        if (fastMonoBox) {
-            const bool mBit0 = hasM && qGray(mask.color(0)) < 128;
-            const bool mBit1 = hasM && qGray(mask.color(1)) < 128;
-            const bool aBit0 = hasA && qGray(aura.color(0)) < 128;
-            const bool aBit1 = hasA && qGray(aura.color(1)) < 128;
-            const bool allDark = (hasM && mBit0 && mBit1) || (hasA && aBit0 && aBit1);
-            const bool useM = hasM && (mBit0 != mBit1);
-            const bool useA = hasA && (aBit0 != aBit1);
-            const uchar mXor = mBit0 ? 0xffu : 0x00u;
-            const uchar aXor = aBit0 ? 0xffu : 0x00u;
-            static constexpr uchar pop4[16] = {0,1,1,2,1,2,2,3,1,2,2,3,2,3,3,4};
-            static constexpr uchar pop2[4]  = {0,1,1,2};
-            for (int y = 0; y < h; ++y) {
-                const auto* line = reinterpret_cast<const QRgb*>(drawing.constScanLine(y));
-                auto* target = reinterpret_cast<QRgb*>(cut.scanLine(y));
-                if (allDark) {
-                    for (int x = 0; x < w; ++x) writePixel(target, line, x, y, 255);
-                    continue;
-                }
-                if (!useM && !useA) {
-                    std::memset(target, 0, size_t(w) * sizeof(QRgb));
-                    continue;
-                }
-                const uchar* mRows[8]{};
-                const uchar* aRows[8]{};
-                for (int dy = 0; dy < kx; ++dy) {
-                    if (useM) mRows[dy] = mask.constScanLine(y * kx + dy);
-                    if (useA) aRows[dy] = aura.constScanLine(y * kx + dy);
-                }
-                if (kx == 1) {
-                    for (int x = 0; x < w; ++x) {
-                        const uchar bit = uchar(0x80u >> (x & 7));
-                        const bool hit = (useM && ((mRows[0][x >> 3] ^ mXor) & bit)) ||
-                                         (useA && ((aRows[0][x >> 3] ^ aXor) & bit));
-                        writePixel(target, line, x, y, hit ? 255 : 0);
-                    }
-                } else if (kx == 8) {
-                    for (int x = 0; x < w; ++x) {
-                        int count = 0;
-                        for (int dy = 0; dy < 8; ++dy) {
-                            uchar bits = 0;
-                            if (useM) bits |= uchar(mRows[dy][x] ^ mXor);
-                            if (useA) bits |= uchar(aRows[dy][x] ^ aXor);
-                            count += std::popcount(bits);
-                        }
-                        const uchar alpha = count ? uchar(std::max(1, (count * 255 + 32) / 64)) : 0;
-                        writePixel(target, line, x, y, alpha);
-                    }
-                } else if (kx == 4) {
-                    for (int x = 0; x < w; ++x) {
-                        const int byteIdx = x >> 1;
-                        const int shift = (x & 1) ? 0 : 4;
-                        int count = 0;
-                        for (int dy = 0; dy < 4; ++dy) {
-                            uchar bits = 0;
-                            if (useM) bits |= uchar(mRows[dy][byteIdx] ^ mXor);
-                            if (useA) bits |= uchar(aRows[dy][byteIdx] ^ aXor);
-                            count += pop4[(bits >> shift) & 15];
-                        }
-                        const uchar alpha = count ? uchar(std::max(1, (count * 255 + 8) / 16)) : 0;
-                        writePixel(target, line, x, y, alpha);
-                    }
-                } else { // kx == 2
-                    for (int x = 0; x < w; ++x) {
-                        const int byteIdx = x >> 2;
-                        const int shift = 6 - 2 * (x & 3);
-                        int count = 0;
-                        for (int dy = 0; dy < 2; ++dy) {
-                            uchar bits = 0;
-                            if (useM) bits |= uchar(mRows[dy][byteIdx] ^ mXor);
-                            if (useA) bits |= uchar(aRows[dy][byteIdx] ^ aXor);
-                            count += pop2[(bits >> shift) & 3];
-                        }
-                        const uchar alpha = count ? uchar((count * 255 + 2) / 4) : 0;
-                        writePixel(target, line, x, y, alpha);
-                    }
-                }
-            }
-        } else {
-            // Exact area-averaged coverage for arbitrary plane dimensions or non-mono masks.
-            // Combine mask and aura at the larger source resolution before averaging so
-            // complementary sub-pixel halves union to full opacity.
-            const int mw = hasM ? mask.width() : 0, mh = hasM ? mask.height() : 0;
-            const int aw = hasA ? aura.width() : 0, ah = hasA ? aura.height() : 0;
-            const int pw = std::max(mw, aw), ph = std::max(mh, ah);
-            const bool mBit0 = mMono && qGray(mask.color(0)) < 128;
-            const bool mBit1 = mMono && qGray(mask.color(1)) < 128;
-            const bool aBit0 = aMono && qGray(aura.color(0)) < 128;
-            const bool aBit1 = aMono && qGray(aura.color(1)) < 128;
-            std::vector<int> mxMap, axMap;
-            if (hasM && mw != pw) {
-                mxMap.resize(size_t(pw));
-                for (int x = 0; x < pw; ++x) mxMap[size_t(x)] = int(((qint64(x) * 2 + 1) * mw) / (qint64(pw) * 2));
-            }
-            if (hasA && aw != pw) {
-                axMap.resize(size_t(pw));
-                for (int x = 0; x < pw; ++x) axMap[size_t(x)] = int(((qint64(x) * 2 + 1) * aw) / (qint64(pw) * 2));
-            }
-            const QImage cov = resampleGraySeparable(pw, ph, QSize(w, h), true, [&](int sy, uchar* dst) -> const uchar* {
-                const int my = hasM ? (mh == ph ? sy : int(((qint64(sy) * 2 + 1) * mh) / (qint64(ph) * 2))) : 0;
-                const int ay = hasA ? (ah == ph ? sy : int(((qint64(sy) * 2 + 1) * ah) / (qint64(ph) * 2))) : 0;
-                const uchar* mb = (hasM && mMono) ? mask.constScanLine(my) : nullptr;
-                const uchar* ab = (hasA && aMono) ? aura.constScanLine(ay) : nullptr;
-                const auto* mr = (hasM && !mMono) ? reinterpret_cast<const QRgb*>(mask.constScanLine(my)) : nullptr;
-                const auto* ar = (hasA && !aMono) ? reinterpret_cast<const QRgb*>(aura.constScanLine(ay)) : nullptr;
-                const int* mxs = mxMap.empty() ? nullptr : mxMap.data();
-                const int* axs = axMap.empty() ? nullptr : axMap.data();
-                for (int x = 0; x < pw; ++x) {
-                    const int mx = mxs ? mxs[x] : x;
-                    const int ax = axs ? axs[x] : x;
-                    const bool inM = hasM && (mMono ? ((mb[mx >> 3] & (0x80 >> (mx & 7))) ? mBit1 : mBit0) : (qGray(mr[mx]) < 128));
-                    const bool inA = hasA && (aMono ? ((ab[ax >> 3] & (0x80 >> (ax & 7))) ? aBit1 : aBit0) : (qGray(ar[ax]) < 128));
-                    dst[x] = (inM || inA) ? 255 : 0;
-                }
-                return dst;
-            });
-            if (cov.isNull()) return {};
-            for (int y = 0; y < h; ++y) {
-                const auto* line = reinterpret_cast<const QRgb*>(drawing.constScanLine(y));
-                const uchar* c = cov.constScanLine(y);
-                auto* target = reinterpret_cast<QRgb*>(cut.scanLine(y));
-                for (int x = 0; x < w; ++x) writePixel(target, line, x, y, c[x]);
-            }
         }
     }
     if (maxX < minX || maxY < minY) return {{}, true};
-    QImage cropped = cut.copy(QRect(minX, minY, maxX - minX + 1, maxY - minY + 1));
-    const bool ok = !cropped.isNull();
-    return {std::move(cropped), ok};
+    QImage cropped(maxX - minX + 1, maxY - minY + 1, QImage::Format_ARGB32);
+    if (cropped.isNull()) return {};
+    for (int y = minY; y <= maxY; ++y) {
+        const auto* src = reinterpret_cast<const QRgb*>(drawing.constScanLine(y));
+        const uchar* c = cov.constScanLine(y);
+        auto* dst = reinterpret_cast<QRgb*>(cropped.scanLine(y - minY));
+        for (int x = minX; x <= maxX; ++x) {
+            const uchar a = c[x];
+            dst[x - minX] = a ? ((QRgb(a) << 24) | (src[x] & 0x00ffffffu)) : 0;
+        }
+    }
+    return {std::move(cropped), true};
 }
 
 QImage buildBackdropTile(const QImage& detail, QRect srcRect, QSize physSize) {
@@ -1840,7 +1933,8 @@ void ClassicArt::prepare(const Prefetch& batch) {
         if (idx < 0) {
             if (portraits_.contains({avatar, 1}) || pack->icon.isEmpty()) continue;
             const QString drawKey = noteImage(pack->icon, {40, 40}, {}, 4);
-            portraitSpecs.push_back({avatar, drawKey, pack->icon, {}, {}, {}, true, imgSpecs.value(drawKey).estKiB});
+            const qsizetype drawKiB = imgSpecs.value(drawKey).estKiB;
+            portraitSpecs.push_back({avatar, drawKey, pack->icon, {}, {}, {}, true, drawKiB + (drawKiB + 31) / 32});
         } else {
             const ArtPose& face = pack->faces[idx];
             const bool detail = !face.drawingHD.isEmpty();
@@ -1855,15 +1949,27 @@ void ClassicArt::prepare(const Prefetch& batch) {
             const QString drawKey = noteImage(drawName, face.size, drawNeed, hint);
             const QString mName = detail && !face.maskHD.isEmpty() ? face.maskHD : face.mask;
             const QString aName = detail && !face.auraHD.isEmpty() ? face.auraHD : face.aura;
-            const auto monoKiB = [&](const QString& plane) -> qsizetype {
+            const auto planeKiB = [&](const QString& plane) -> qsizetype {
                 if (plane.isEmpty()) return 0;
-                const QResource res(QStringLiteral(":/classic/") + plane);
-                if (res.isValid() && res.uncompressedSize() > 0) return qsizetype(res.uncompressedSize() / 1024) + 1;
                 const QByteArray b = blobOf(plane);
-                return b.isEmpty() ? 64 : qsizetype(b.size() / 1024) + 1;
+                if (!b.isEmpty()) {
+                    const auto* d = reinterpret_cast<const uchar*>(b.constData());
+                    const BmpHeaderInfo bmp = peekBmpInfo(d, b.size());
+                    if (bmp.valid)
+                        return bmp.bitCount == 1 ? mono1KiB(bmp.width, bmp.height)
+                                                 : (bmp.bitCount == 32 ? rgb32KiB(bmp.width, bmp.height)
+                                                                       : rgb32KiB(bmp.width, bmp.height) * 2);
+                    const QSize sz = peekImageSize(d, b.size());
+                    return sz.isEmpty() ? qsizetype(b.size() / 1024) + 1 : rgb32KiB(sz);
+                }
+                const QResource res(QStringLiteral(":/classic/") + plane);
+                return res.isValid() && res.uncompressedSize() > 0 ? qsizetype(res.uncompressedSize() / 1024) + 1 : 64;
             };
-            portraitSpecs.push_back({avatar, drawKey, drawName, mName, aName, drawNeed, false,
-                                     monoKiB(mName) + monoKiB(aName) + imgSpecs.value(drawKey).estKiB});
+            const qsizetype drawKiB = imgSpecs.value(drawKey).estKiB;
+            const qsizetype extraKiB = (mName.isEmpty() && aName.isEmpty())
+                ? drawKiB
+                : ((drawKiB + 3) / 4 + 1) + std::max(planeKiB(mName) + planeKiB(aName), drawKiB);
+            portraitSpecs.push_back({avatar, drawKey, drawName, mName, aName, drawNeed, false, extraKiB});
         }
     }
 
@@ -2204,7 +2310,8 @@ void ClassicArt::prepare(const Prefetch& batch) {
                     } else {
                         QImage m = j.maskName.isEmpty() ? QImage{} : decodeRawData(j.maskName, rawResourceBytes(j.maskName, j.maskBlob));
                         QImage a = j.auraName.isEmpty() ? QImage{} : decodeRawData(j.auraName, rawResourceBytes(j.auraName, j.auraBlob));
-                        j.result = buildPortraitImage(j.drawing, m, a, false, !j.maskName.isEmpty(), !j.auraName.isEmpty());
+                        j.result = buildPortraitImage(j.drawing, std::move(m), std::move(a), false,
+                                                      !j.maskName.isEmpty(), !j.auraName.isEmpty());
                     }
                 }
                 j.drawing = {};

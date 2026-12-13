@@ -19,8 +19,19 @@
 #include <cstdlib>
 #include <ctime>
 #include <thread>
-#ifdef Q_OS_MACOS
+#if defined(Q_OS_MACOS)
 #include <malloc/malloc.h>
+#elif defined(Q_OS_LINUX)
+#include <unistd.h>
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33))
+#include <malloc.h>
+#endif
+#elif defined(Q_OS_FREEBSD)
+#include <malloc_np.h>
+#include <sys/sysctl.h>
+#include <sys/types.h>
+#include <sys/user.h>
+#include <unistd.h>
 #endif
 
 // Captured from BreakIntoLines on an x64 native MFC memory DC with Courier
@@ -1149,12 +1160,43 @@ static int run(int argc, char** argv) {
 
         int regressionFail = 0;
         const QByteArray tinyBodyBmp = makeMono1Bmp(16, 16, makeMono1Pixels(16, 16, [](int, int) { return true; }));
+#if defined(Q_OS_MACOS) || defined(Q_OS_LINUX) || defined(Q_OS_FREEBSD)
+        constexpr bool hasPeakMemoryCheck = true;
+#else
+        constexpr bool hasPeakMemoryCheck = false;
+#endif
         auto measurePeakDeltaBytes = [](auto&& fn) -> qint64 {
-#ifdef Q_OS_MACOS
+#if defined(Q_OS_MACOS) || defined(Q_OS_LINUX) || defined(Q_OS_FREEBSD)
             auto currentLiveBytes = []() -> qint64 {
+#if defined(Q_OS_MACOS)
                 malloc_statistics_t st{};
                 malloc_zone_statistics(nullptr, &st);
                 return qint64(st.size_in_use);
+#elif defined(Q_OS_LINUX)
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33))
+                const struct mallinfo2 mi = mallinfo2();
+                return qint64(mi.uordblks) + qint64(mi.hblkhd);
+#else
+                QFile f(QStringLiteral("/proc/self/statm"));
+                if (f.open(QIODevice::ReadOnly)) {
+                    const auto parts = f.readAll().split(' ');
+                    if (parts.size() >= 2) return parts[1].toLongLong() * qint64(sysconf(_SC_PAGESIZE));
+                }
+                return 0;
+#endif
+#elif defined(Q_OS_FREEBSD)
+                uint64_t epoch = 1;
+                size_t esz = sizeof(epoch), sz = sizeof(size_t), allocated = 0;
+                if (mallctl("epoch", &epoch, &esz, &epoch, esz) == 0 &&
+                    mallctl("stats.allocated", &allocated, &sz, nullptr, 0) == 0)
+                    return qint64(allocated);
+                int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, int(getpid())};
+                struct kinfo_proc kp{};
+                size_t ksz = sizeof(kp);
+                if (sysctl(mib, 4, &kp, &ksz, nullptr, 0) == 0)
+                    return qint64(kp.ki_rssize) * qint64(sysconf(_SC_PAGESIZE));
+                return 0;
+#endif
             };
             const qint64 beforeBytes = currentLiveBytes();
             std::atomic<bool> done{false};
@@ -1437,23 +1479,19 @@ static int run(int argc, char** argv) {
                 pf.actors.push_back({ArtActor{pack, -1, i}, {0, 0, 128, 128}, 1.0});
 
             const qint64 peakDeltaBytes = measurePeakDeltaBytes([&] { f4Art.prepare(pf); });
-#ifdef Q_OS_MACOS
             const double peakDeltaMiB = double(peakDeltaBytes) / (1024.0 * 1024.0);
-            if (peakDeltaBytes > 192LL * 1024 * 1024) {
+            const auto f4Stats = f4Art.cacheStats();
+            if ((hasPeakMemoryCheck && peakDeltaBytes > 192LL * 1024 * 1024) || f4Stats.masksKiB > 192 * 1024) {
                 std::fprintf(stderr,
                              "FAIL Finding 4 (prefetch 8x 2048x2048 base mask budget): "
-                             "peak footprint delta=%.1f MiB exceeded 192.0 MiB mask budget\n",
-                             peakDeltaMiB);
+                             "peak footprint delta=%.1f MiB, masksKiB=%lld (limit 192.0 MiB)\n",
+                             peakDeltaMiB, static_cast<long long>(f4Stats.masksKiB));
                 if (!regressionFail) regressionFail = 88;
             } else {
                 std::printf("PASS Finding 4 (prefetch 8x 2048x2048 base mask budget): "
-                            "peak footprint delta=%.1f MiB (<= 192.0 MiB)\n",
-                            peakDeltaMiB);
+                            "peak footprint delta=%.1f MiB (<= 192.0 MiB, masksKiB=%lld)\n",
+                            peakDeltaMiB, static_cast<long long>(f4Stats.masksKiB));
             }
-#else
-            (void)peakDeltaBytes;
-            std::printf("PASS Finding 4 (prefetch 8x 2048x2048 base mask budget): completed\n");
-#endif
             // Also verify rendered output matches directRender after prefetch.
             QImage imFast(128, 128, QImage::Format_RGB32), imDir(128, 128, QImage::Format_RGB32);
             imFast.fill(Qt::white);
@@ -1509,11 +1547,7 @@ static int run(int argc, char** argv) {
 
             const qint64 peakDeltaBytes = measurePeakDeltaBytes([&] { r2f1Art.prepare(pf); });
             const double peakDeltaMiB = double(peakDeltaBytes) / (1024.0 * 1024.0);
-#ifdef Q_OS_MACOS
-            const bool budgetOk = peakDeltaBytes <= 256LL * 1024 * 1024;
-#else
-            const bool budgetOk = true;
-#endif
+            const bool budgetOk = !hasPeakMemoryCheck || peakDeltaBytes <= 256LL * 1024 * 1024;
             const auto stats = r2f1Art.cacheStats();
             const qsizetype fullOneKiB = (4000LL * 4000 * 4) / 1024 + 1;
             const bool cachedFull = stats.imagesKiB >= fullOneKiB && stats.imagesKiB <= 256 * 1024;
@@ -1708,11 +1742,8 @@ static int run(int argc, char** argv) {
             const qint64 peakDeltaBytes = measurePeakDeltaBytes([&] { r2f4Art.prepare(pf); });
             const auto prepStats = r2f4Art.cacheStats();
             const double peakDeltaMiB = double(peakDeltaBytes) / (1024.0 * 1024.0);
-#ifdef Q_OS_MACOS
-            const bool budgetOk = peakDeltaBytes <= 48LL * 1024 * 1024;
-#else
-            const bool budgetOk = true;
-#endif
+            const bool budgetOk = (!hasPeakMemoryCheck || peakDeltaBytes <= 48LL * 1024 * 1024) &&
+                                  prepStats.masksKiB <= 48 * 1024;
             QImage imFast(128, 128, QImage::Format_RGB32), imDir(128, 128, QImage::Format_RGB32);
             imFast.fill(Qt::white);
             imDir.fill(Qt::white);
@@ -1732,6 +1763,115 @@ static int run(int argc, char** argv) {
                             static_cast<long long>(prepStats.masksKiB),
                             static_cast<long long>(prepStats.images),
                             static_cast<long long>(prepStats.sprites));
+            }
+        }
+
+        // Round 3 Finding 1 (High): A 4000x4000 maskless JPEG with a colored face
+        // filling the canvas, requested as a 100x100 icon under a 128 MiB image
+        // budget, must never hold three full-size images (~183 MiB) during cutout.
+        {
+            QByteArray avb;
+            {
+                QImage fullFace(4000, 4000, QImage::Format_RGB32);
+                fullFace.fill(qRgb(40, 180, 200));
+                QByteArray draw = makeMono1Bmp(500, 500, makeMono1Pixels(500, 500, [](int, int) { return false; }));
+                appendJ3Detail(draw, 8, 500, 500, encodeJpeg(fullFace, 75));
+                avb = buildAvb(0, {{draw, {}, {}}}, {{tinyBodyBmp, {}, {}}});
+            }
+            ClassicArt r3f1Art, r3f1Tight, r3f1Direct;
+            r3f1Direct.setDirectRender(true);
+            if (!installSynth(r3f1Art, QStringLiteral("reg_r3_f1_full"), avb) ||
+                !installSynth(r3f1Tight, QStringLiteral("reg_r3_f1_full"), avb) ||
+                !installSynth(r3f1Direct, QStringLiteral("reg_r3_f1_full"), avb)) {
+                cleanupFolder();
+                return 84;
+            }
+            avb.clear();
+            ClassicArt::Prefetch pf;
+            pf.portraits << QStringLiteral("reg_r3_f1_full");
+            pf.portraitSize = QSize(100, 100);
+            r3f1Art.setCacheLimits(128 * 1024, 192 * 1024, 128 * 1024);
+            r3f1Tight.setCacheLimits(120 * 1024, 192 * 1024, 128 * 1024);
+
+            const qint64 peakDeltaBytes = measurePeakDeltaBytes([&] { r3f1Art.prepare(pf); });
+            const double peakDeltaMiB = double(peakDeltaBytes) / (1024.0 * 1024.0);
+            const auto stats = r3f1Art.cacheStats();
+            r3f1Tight.prepare(pf);
+            const auto tightStats = r3f1Tight.cacheStats();
+            const qsizetype fullOneKiB = (4000LL * 4000 * 4) / 1024 + 1;
+            const bool budgetOk = !hasPeakMemoryCheck || peakDeltaBytes <= 128LL * 1024 * 1024;
+            const bool admittedOk = stats.imagesKiB >= fullOneKiB && stats.imagesKiB <= 128 * 1024 &&
+                                    tightStats.images == 0;
+
+            QImage iconFast(100, 100, QImage::Format_RGB32), iconDirect(100, 100, QImage::Format_RGB32);
+            iconFast.fill(Qt::white);
+            iconDirect.fill(Qt::white);
+            { QPainter p(&iconFast); r3f1Art.drawIcon(p, QStringLiteral("reg_r3_f1_full"), QRectF(0, 0, 100, 100)); }
+            { QPainter p(&iconDirect); r3f1Direct.drawIcon(p, QStringLiteral("reg_r3_f1_full"), QRectF(0, 0, 100, 100)); }
+            if (!budgetOk || !admittedOk || iconFast != iconDirect) {
+                std::fprintf(stderr,
+                             "FAIL R3 Finding 1 (full-canvas 4000x4000 maskless portrait 128 MiB budget): "
+                             "peakDelta=%.1f MiB (<= 128.0), imagesKiB=%lld, tightImgs=%lld, fast==direct=%d\n",
+                             peakDeltaMiB, static_cast<long long>(stats.imagesKiB),
+                             static_cast<long long>(tightStats.images), int(iconFast == iconDirect));
+                if (!regressionFail) regressionFail = 94;
+            } else {
+                std::printf("PASS R3 Finding 1 (full-canvas 4000x4000 maskless portrait 128 MiB budget): "
+                            "peakDelta=%.1f MiB, imagesKiB=%lld, tightImgs=%lld\n",
+                            peakDeltaMiB, static_cast<long long>(stats.imagesKiB),
+                            static_cast<long long>(tightStats.images));
+            }
+        }
+
+        // Round 3 Finding 2 (Medium): 128-wide drawing with a 256-wide mask
+        // alternating opaque/transparent columns and a completely transparent
+        // 384-wide aura must produce 50% coverage (alpha 128), not 85.
+        {
+            QImage redImg(128, 128, QImage::Format_RGB32);
+            redImg.fill(qRgb(255, 0, 0));
+            QByteArray draw;
+            {
+                QBuffer buf(&draw);
+                buf.open(QIODevice::WriteOnly);
+                redImg.save(&buf, "BMP");
+            }
+            const QByteArray mask = makeMono1Bmp(256, 256, makeMono1Pixels(256, 256, [](int x, int) {
+                return (x & 1) == 0;
+            }));
+            const QByteArray aura = makeMono1Bmp(384, 384, makeMono1Pixels(384, 384, [](int, int) {
+                return false;
+            }));
+            const QByteArray avb = buildAvb(0, {{draw, mask, aura}}, {{tinyBodyBmp, {}, {}}});
+
+            ClassicArt r3f2Art, r3f2Direct;
+            r3f2Direct.setDirectRender(true);
+            if (!installSynth(r3f2Art, QStringLiteral("reg_r3_f2_ratio"), avb) ||
+                !installSynth(r3f2Direct, QStringLiteral("reg_r3_f2_ratio"), avb)) {
+                cleanupFolder();
+                return 84;
+            }
+            auto renderOnBlack = [](ClassicArt& a) {
+                QImage out(128, 128, QImage::Format_RGB32);
+                out.fill(Qt::black);
+                QPainter p(&out);
+                a.drawIcon(p, QStringLiteral("reg_r3_f2_ratio"), QRectF(0, 0, 128, 128));
+                p.end();
+                return out;
+            };
+            const QImage imgFast = renderOnBlack(r3f2Art);
+            const QImage imgDir = renderOnBlack(r3f2Direct);
+            const QRgb center = imgFast.pixel(64, 64);
+            // Alpha 128 over black on pure red (255,0,0) produces red ~ 128 (85 on 9c3a446).
+            if (std::abs(qRed(center) - 128) > 2 || qGreen(center) > 2 || qBlue(center) > 2 || imgFast != imgDir) {
+                std::fprintf(stderr,
+                             "FAIL R3 Finding 2 (128 draw / 256 alt mask / 384 empty aura coverage): "
+                             "center RGB=(%d,%d,%d) expected ~(128,0,0), fast==direct=%d\n",
+                             qRed(center), qGreen(center), qBlue(center), int(imgFast == imgDir));
+                if (!regressionFail) regressionFail = 95;
+            } else {
+                std::printf("PASS R3 Finding 2 (128 draw / 256 alt mask / 384 empty aura coverage): "
+                            "center RGB=(%d,%d,%d)\n",
+                            qRed(center), qGreen(center), qBlue(center));
             }
         }
 
