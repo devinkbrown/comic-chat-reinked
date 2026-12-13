@@ -2,6 +2,7 @@
 //
 
 #include "stdafx.h"
+#include <algorithm>
 #include "chat.h"
 
 #include "userinfo.h"	// required by chatprot.h
@@ -375,6 +376,19 @@ BOOL CMainFrame::PreCreateWindow(CREATESTRUCT& cs)
 		cs.cx = rect.Width();
 		cs.cy = rect.Height();
 		// note: maximization setting happens in CChatApp.InitInstance
+	}
+	else {
+		// First run: the same window as the Qt, Mac and GTK clients, 1180 x 790
+		// at 100% scaling, centred in the work area and never larger than it.
+		CRect work;
+		if (!::SystemParametersInfo(SPI_GETWORKAREA, 0, &work, 0)) work.SetRect(0, 0, 1280, 800);
+		HDC screen = ::GetDC(NULL);
+		const int dpi = screen ? ::GetDeviceCaps(screen, LOGPIXELSX) : 96;
+		if (screen) ::ReleaseDC(NULL, screen);
+		cs.cx = (std::min)(MulDiv(1180, dpi, 96), work.Width());
+		cs.cy = (std::min)(MulDiv(790, dpi, 96), work.Height());
+		cs.x = work.left + (work.Width() - cs.cx) / 2;
+		cs.y = work.top + (work.Height() - cs.cy) / 2;
 	}
 
 	return CMDIFrameWnd::PreCreateWindow(cs);

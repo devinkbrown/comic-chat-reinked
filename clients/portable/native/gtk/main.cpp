@@ -547,7 +547,7 @@ public:
         window = gtk_application_window_new(app);
         gtk_application_window_set_show_menubar(GTK_APPLICATION_WINDOW(window), TRUE);
         gtk_window_set_title(GTK_WINDOW(window), "Comic Chat");
-        gtk_window_set_default_size(GTK_WINDOW(window), 1120, 740);
+        gtk_window_set_default_size(GTK_WINDOW(window), 1180, 790);  // as the Qt and Mac clients
         g_object_set_data(G_OBJECT(window), "chat", this);
         g_signal_connect(window, "destroy", G_CALLBACK(+[](GtkWidget*, gpointer self) {
             delete static_cast<ChatWindow*>(self);
