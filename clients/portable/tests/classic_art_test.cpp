@@ -3,6 +3,7 @@
 #include <QApplication>
 #include <QCryptographicHash>
 #include <QFile>
+#include <QImageReader>
 #include <QPdfWriter>
 #include <QBuffer>
 #include <QJsonDocument>
@@ -2037,7 +2038,12 @@ static int run(int argc, char** argv) {
 
         // Round 4 Finding 5 (Low): 1x1 drawing, 6002x6002 half-dark mask and
         // 6003x6003 empty aura must round exact 50% coverage to alpha 128, not 127.
+        // These planes are over Qt's default 128 MB image reader limit on some
+        // Qt versions; lift it for this check only, since it tests the arithmetic.
         {
+            const int savedLimit = QImageReader::allocationLimit();
+            QImageReader::setAllocationLimit(0);
+            struct RestoreLimit { int v; ~RestoreLimit() { QImageReader::setAllocationLimit(v); } } restoreLimit{savedLimit};
             QByteArray avb;
             {
                 const QByteArray draw = makeSolidRed1Bmp(1, 1);
