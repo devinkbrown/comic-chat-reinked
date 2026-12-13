@@ -32,6 +32,8 @@ jobs:
     name: Linux CMake and Meson
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    env:
+      BASH_ENV: ${{ github.workspace }}/.github/scripts/log-steps.sh
     steps:
       - name: Check out source
         uses: actions/checkout@v5
@@ -74,10 +76,7 @@ jobs:
           cmake -G Ninja -S . -B ../../build/portable-cmake -DCMAKE_CXX_COMPILER=g++-14
           cmake --build ../../build/portable-cmake --parallel 2
           cmake --build ../../build/portable-cmake --target comic-chat-portable qt_irc_test onyx_call_test --parallel 2
-          # On failure, also post the end of the test output as an annotation,
-          # which (unlike the raw log) is readable without repository rights.
-          if ! QT_QPA_PLATFORM=offscreen ctest --test-dir ../../build/portable-cmake --output-on-failure -E '^onyx_vault$' > "$RUNNER_TEMP/ctest.log" 2>&1; then
-            cat "$RUNNER_TEMP/ctest.log"
+          QT_QPA_PLATFORM=offscreen ctest --test-dir ../../build/portable-cmake --output-on-failure -E '^onyx_vault$'
             set +x
             echo "::error title=ctest failures::$(tail -n 80 "$RUNNER_TEMP/ctest.log" | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')"
             exit 1
@@ -116,6 +115,11 @@ jobs:
           "$RUNNER_TEMP/meson-venv/bin/meson" compile -C ../../build/portable-meson -j 2
           "$RUNNER_TEMP/meson-venv/bin/meson" compile -C ../../build/portable-meson -j 2 qt_irc_test onyx_call_test
           "$RUNNER_TEMP/meson-venv/bin/meson" test -C ../../build/portable-meson --print-errorlogs --no-suite keyring
+
+      - name: Post the failing step's output
+        if: failure()
+        run: |
+          echo "::error title=Last output before the failure::$(tail -n 60 "$RUNNER_TEMP/steps.log" | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')"
 
   freebsd:
     name: FreeBSD 15 CMake and Meson
