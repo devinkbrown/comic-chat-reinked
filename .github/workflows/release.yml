@@ -1,0 +1,58 @@
+name: Release
+
+# Push a tag such as v2026.12.25 to build every download from that commit,
+# test it, and publish it with a SHA256SUMS file. Nothing is built by hand.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    uses: ./.github/workflows/build-modern.yml
+    secrets: inherit
+
+  portable:
+    uses: ./.github/workflows/portable-client.yml
+    secrets: inherit
+
+  publish:
+    needs: [windows, portable]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Collect the builds
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Name the files and hash them
+        run: |
+          set -eux
+          mkdir release
+          tag="${GITHUB_REF_NAME}"
+          cp artifacts/comic-chat-macos/comic-chat-macos.dmg "release/ComicChat-${tag}-macOS.dmg"
+          for zip in artifacts/comic-chat-unofficial-modern-builds-*/*.zip; do
+            cp "$zip" "release/$(basename "$zip" .zip)-${tag}.zip"
+          done
+          cd release
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "Built and tested by GitHub Actions from commit ${GITHUB_SHA}."
+            echo
+            echo "Check a download with: sha256sum -c SHA256SUMS.txt --ignore-missing"
+            echo '```'
+            cat release/SHA256SUMS.txt
+            echo '```'
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" \
+            --title "Comic Chat Reinked $GITHUB_REF_NAME" --notes-file notes.md --verify-tag

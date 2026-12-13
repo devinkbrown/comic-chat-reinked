@@ -2,6 +2,7 @@ name: Build unofficial modern clients
 
 on:
   workflow_dispatch:
+  workflow_call:
   pull_request:
     paths:
       - ".github/workflows/build-modern.yml"

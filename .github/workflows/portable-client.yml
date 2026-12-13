@@ -2,6 +2,7 @@ name: Build portable client core
 
 on:
   workflow_dispatch:
+  workflow_call:
   pull_request:
     paths:
       - '.github/workflows/portable-client.yml'
@@ -188,7 +189,7 @@ jobs:
           security delete-keychain "$keychain"
           exit $status
 
-      - name: Package both apps
+      - name: Package the Mac app
         working-directory: build/portable-macos
         env:
           MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
@@ -215,7 +216,10 @@ jobs:
           sh "$GITHUB_WORKSPACE/.github/scripts/sign-macos.sh" "$GITHUB_WORKSPACE/clients/portable/macos/entitlements.plist" \
             "Comic Chat.app" "Comic Chat Qt.app"
           mkdir -p dmg
-          cp -R "Comic Chat.app" "Comic Chat Qt.app" dmg/
+          # One app per download: the native Mac app. The Qt app is the same
+          # client for Windows and Linux and would double the art on disk.
+          cp -R "Comic Chat.app" dmg/
+          ln -s /Applications dmg/Applications
           hdiutil create -volname "Comic Chat" -srcfolder dmg -ov -format UDZO comic-chat-macos.dmg
           sh "$GITHUB_WORKSPACE/.github/scripts/notarize-macos.sh" comic-chat-macos.dmg
 
