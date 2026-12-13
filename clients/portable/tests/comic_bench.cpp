@@ -97,8 +97,9 @@ int main(int argc, char** argv) {
             .toHex();
     };
 
-    QImage page(3840, 2160, QImage::Format_RGB32);
-    page.setDevicePixelRatio(2.0);
+    const double benchDpr = qEnvironmentVariableIsSet("BENCH_DPR") ? qEnvironmentVariable("BENCH_DPR").toDouble() : 2.0;
+    QImage page(qRound(1920 * benchDpr), qRound(1080 * benchDpr), QImage::Format_RGB32);
+    page.setDevicePixelRatio(benchDpr);
     page.fill(Qt::white);
 
     // Phase 1: cold render (empty ClassicArt caches).
@@ -125,6 +126,7 @@ int main(int argc, char** argv) {
     std::printf("cold: %.2f ms\n", coldMs);
     std::printf("warm: %.2f ms total (%d runs, %.2f ms/frame)\n", warmTotalMs, warmRuns, warmAvgMs);
     std::printf("sha256: %s\n", warmHash.constData());
+    if (qEnvironmentVariableIsSet("BENCH_SAVE")) page.save(qEnvironmentVariable("BENCH_SAVE"));
 
     if (coldHash != warmHash) {
         std::fprintf(stderr, "ERROR: cold hash (%s) != warm hash (%s)\n",

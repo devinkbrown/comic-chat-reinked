@@ -78,6 +78,9 @@ public:
     void prepare(const Prefetch& batch);
     // Bound cache capacities (in KiB), primarily for tests exercising eviction.
     void setCacheLimits(qsizetype imagesKiB, qsizetype masksKiB, qsizetype spritesKiB);
+    // Bypass all caches and fast paths (direct reference rendering), for tests.
+    void setDirectRender(bool enabled) { directRender_ = enabled; }
+    bool directRender() const { return directRender_; }
     struct CacheStats {
         qsizetype imagesKiB{}, masksKiB{}, spritesKiB{};
         qsizetype images{}, masks{}, sprites{};
@@ -105,6 +108,9 @@ private:
     std::map<QString,QImage> portraits_;
     // Drawings and white outlines scaled for the screen (enlarged poses).
     QCache<QString,QImage> sprites_{192 * 1024};
+    bool directRender_{false};
+    QImage directPortrait_;
+    QImage directCoverage(const QString& plane, int upscale, QSize size);
     QImage softMask(const QString& plane, int upscale);
     QImage outline(const QString& plane, int upscale, QSize size);
     QImage painting(const QString& name, QSize size, const QString& edge = {}, int upscale = 1);

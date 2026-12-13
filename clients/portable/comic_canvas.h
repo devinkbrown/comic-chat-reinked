@@ -23,6 +23,7 @@
 #include <cmath>
 #include <QFontMetrics>
 #include <QPainter>
+#include <QPaintEngine>
 #include <QPainterPath>
 #include <QPagedPaintDevice>
 #include <QRandomGenerator>
@@ -245,6 +246,14 @@ public:
         panelCache.clear();
         cachedTitle = {};
     }
+    // Bypass all caches and prefetch to paint directly like main, for tests.
+    void setDirectRender(bool enabled) {
+        directRender = enabled;
+        art.setDirectRender(enabled);
+        panelCache.clear();
+        cachedTitle = {};
+    }
+    bool directRenderEnabled() const { return directRender; }
     // A character or backdrop file added to the user's art folder and to
     // this page (ClassicArt::installArt); other pages pick it up with refreshArt.
     QString installArt(const QString& path, QString* error) {
@@ -516,18 +525,71 @@ protected:
             painter.drawText(rect(), Qt::AlignCenter | Qt::TextWordWrap, "The Comic Chat artwork bundle could not be opened.");
             return;
         }
-        // Use the paint target's own physical scale rather than max(widget, target)
-        // so tiles match the destination 1:1 even when widget DPR != target DPR
-        // (e.g. a 2x Retina widget rendering into a 1x or 1.5x QImage).
+        if (directRender) {
+            if (titleRect().intersects(event->rect())) {
+                painter.save();
+                painter.translate(titleRect().topLeft());
+                drawTitle(painter);
+                painter.restore();
+            }
+            for (const auto& panel : panels) {
+                const QRect bounds(panel.x, panel.y, panel.height, panel.height);
+                const QRect visible = bounds.intersected(event->rect());
+                if (visible.isEmpty()) continue;
+                const qreal dpr = std::max(devicePixelRatioF(), std::abs(painter.deviceTransform().m11()));
+                QImage image((visible.size() * dpr).expandedTo(QSize(1, 1)), QImage::Format_RGB32);
+                image.setDevicePixelRatio(dpr);
+                image.fill(Qt::white);
+                QPainter raster(&image);
+                raster.translate(bounds.topLeft() - visible.topLeft());
+                drawPanel(raster, panel, bounds.size());
+                raster.end();
+                painter.drawImage(visible.topLeft(), image);
+            }
+            return;
+        }
         const QTransform paintXf = painter.deviceTransform();
+        const bool axisAligned = paintXf.type() <= QTransform::TxScale && paintXf.m11() > 0 && paintXf.m22() > 0;
+        const bool integerOrigin = axisAligned &&
+                                   qFuzzyCompare(paintXf.dx(), std::round(paintXf.dx())) &&
+                                   qFuzzyCompare(paintXf.dy(), std::round(paintXf.dy()));
+        const bool uniformScale = axisAligned && qFuzzyCompare(paintXf.m11(), paintXf.m22());
         const qreal targetScale = std::max(std::hypot(paintXf.m11(), paintXf.m12()),
                                            std::hypot(paintXf.m21(), paintXf.m22()));
-        const qreal dpr = targetScale > 0 ? targetScale : devicePixelRatioF();
+        const qreal titleDpr = targetScale > 0 ? targetScale : devicePixelRatioF();
+        // Match main's panel rasterization scale: the larger of widget DPR and target DPR.
+        const qreal panelDpr = std::max(devicePixelRatioF(), std::abs(paintXf.m11()));
+        const bool canCacheTitle = uniformScale && integerOrigin;
+        auto roundedPhysRect = [](const QRectF& r) {
+            const int x0 = qRound(r.left()), y0 = qRound(r.top());
+            const int x1 = qRound(r.right()), y1 = qRound(r.bottom());
+            return QRect(x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0));
+        };
+        const QRect eventRect = event->rect();
+        const QRect eventPhys = axisAligned
+            ? roundedPhysRect(QRectF(eventRect.x() * paintXf.m11(), eventRect.y() * paintXf.m22(),
+                                     eventRect.width() * paintXf.m11(), eventRect.height() * paintXf.m22()))
+            : QRect();
+        auto panelIntersectsEvent = [&](const QRect& bounds) {
+            if (bounds.intersects(eventRect)) return true;
+            if (!axisAligned || !bounds.adjusted(0, 0, 1, 1).intersects(eventRect)) return false;
+            const QSize physSize = (QSizeF(bounds.size()) * panelDpr).toSize().expandedTo(QSize(1, 1));
+            QRect tilePhys;
+            if (qFuzzyCompare(paintXf.m11(), panelDpr) && qFuzzyCompare(paintXf.m22(), panelDpr)) {
+                tilePhys = QRect((QPointF(bounds.topLeft()) * panelDpr).toPoint(), physSize);
+            } else {
+                const QRectF mapped(bounds.x() * paintXf.m11(), bounds.y() * paintXf.m22(),
+                                    physSize.width() * paintXf.m11() / panelDpr,
+                                    physSize.height() * paintXf.m22() / panelDpr);
+                tilePhys = mapped.toAlignedRect();
+            }
+            return tilePhys.intersects(eventPhys);
+        };
         const QRect titleBounds = titleRect();
-        const QRect titleVisible = titleBounds.intersected(event->rect());
+        const bool titleVisible = titleBounds.intersects(eventRect);
         bool titleNeedsDraw = false;
         TitleStyle titleStyle;
-        if (!titleVisible.isEmpty()) {
+        if (titleVisible && canCacheTitle) {
             const QStringList everyone = castNames(int(roster.size()));
             const int shown = std::min<int>(9, int(everyone.size()));
             QStringList shownCast, shownAvatars;
@@ -539,15 +601,34 @@ protected:
             }
             titleStyle = {
                 title, backdrop, self, font(), std::move(shownCast), std::move(shownAvatars),
-                cellSize, int(everyone.size()), nameColour, artRevision, dpr
+                cellSize, int(everyone.size()), nameColour, artRevision, titleDpr
             };
             titleNeedsDraw = cachedTitle.isNull() || titleStyle != cachedTitleStyle;
         }
+        QRect deviceLogicalRect = rect();
+        if (axisAligned) {
+            const QPaintDevice* dev = painter.paintEngine() ? painter.paintEngine()->paintDevice() : painter.device();
+            if (dev) {
+                QSize devLogical;
+                if (dev->devType() == QInternal::Widget) {
+                    devLogical = QSize(dev->width(), dev->height());
+                } else {
+                    const qreal devDpr = dev->devicePixelRatioF() > 0 ? dev->devicePixelRatioF() : 1.0;
+                    devLogical = QSize(qRound(dev->width() / devDpr), qRound(dev->height() / devDpr));
+                }
+                deviceLogicalRect = QRect(qRound(-paintXf.dx() / paintXf.m11()),
+                                          qRound(-paintXf.dy() / paintXf.m22()),
+                                          devLogical.width(), devLogical.height());
+            }
+        }
+        const bool rescalePanels = integerOrigin && uniformScale && !qFuzzyCompare(paintXf.m11(), panelDpr);
+        const qreal panelBlitDpr = (integerOrigin && uniformScale) ? titleDpr : panelDpr;
         const int tzOffset = nameTime ? QDateTime::currentDateTime().offsetFromUtc() : 0;
         const QByteArray tzId = nameTime ? QTimeZone::systemTimeZoneId() : QByteArray{};
         const PanelStyle panelStyle{
             backdrop, font(), palette().color(QPalette::Highlight).rgb(),
-            namePlace, bubbles, cellSize, tzOffset, tzId, nameColour, nameTime, artRevision, dpr
+            namePlace, bubbles, cellSize, tzOffset, tzId, nameColour, nameTime, artRevision,
+            panelDpr, panelBlitDpr, rescalePanels ? deviceLogicalRect : QRect()
         };
         if (panelStyle != cachedPanelStyle) {
             panelCache.clear();
@@ -559,79 +640,93 @@ protected:
         if (titleNeedsDraw) {
             prefetch.portraits = titleStyle.castAvatars;
             prefetch.backdrops.push_back({backdrop, QRect(0, 0, cellSize, cellSize), {0, 1, false},
-                                          (QSizeF(cellSize, cellSize) * dpr).toSize()});
+                                          (QSizeF(cellSize, cellSize) * titleDpr).toSize()});
         }
         for (const auto& panel : panels) {
             const QRect bounds(panel.x, panel.y, panel.height, panel.height);
-            if (bounds.intersected(event->rect()).isEmpty()) continue;
+            if (!panelIntersectsEvent(bounds)) continue;
             if (panelCache.contains(panel.id)) continue;
             const auto [bodies, camera] = placedBodies(panel, bounds.size(), panel.speakers, panel.order);
             prefetch.backdrops.push_back({backdrop, QRect(QPoint(0, 0), bounds.size()), camera,
-                                          (QSizeF(bounds.size()) * dpr).toSize()});
+                                          (QSizeF(bounds.size()) * panelDpr).toSize()});
             for (int n : panel.order) {
                 const auto& b = bodies[n];
                 prefetch.actors.push_back({segments[panel.actors[n]].actor,
-                                           {b.x, -b.top, b.x + b.width, -b.top + b.height}, dpr});
+                                           {b.x, -b.top, b.x + b.width, -b.top + b.height}, panelDpr});
             }
         }
         if (!prefetch.portraits.isEmpty() || !prefetch.backdrops.empty() || !prefetch.actors.empty())
             art.prepare(prefetch);
-        auto blitTile = [&](const QRect& bounds, const QRect& visible, const QImage& tile) {
+        auto blitTile = [&](const QRect& bounds, const QImage& tile, qreal tileDpr, const QPoint* exactPhysOrigin = nullptr) {
             painter.save();
             painter.setCompositionMode(QPainter::CompositionMode_Source);
             painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
-            painter.setClipRect(visible, Qt::IntersectClip);
-            const QTransform xf = painter.deviceTransform();
-            if (xf.type() <= QTransform::TxScale && xf.m11() > 0 && xf.m22() > 0 &&
-                qFuzzyCompare(xf.m11(), dpr) && qFuzzyCompare(xf.m22(), dpr) &&
-                qFuzzyCompare(xf.dx(), std::round(xf.dx())) &&
-                qFuzzyCompare(xf.dy(), std::round(xf.dy()))) {
-                // Cancel the DPR scale so painter's deviceTransform becomes pure
-                // TxTranslate (1:1 physical pixels), hitting Qt's direct memcpy blit.
-                // Blitting the whole tile at bounds's own physical origin with the
-                // painter clipped to visible guarantees identical placement on full
-                // and partial repaints at fractional device pixel ratios.
-                const QPoint dstPhys = (QPointF(bounds.topLeft()) * dpr).toPoint();
-                painter.scale(1.0 / dpr, 1.0 / dpr);
+            // Rely on painter's existing paint-event clip rather than clipping to
+            // bounds: at fractional DPR (e.g. 1.5x) a tile whose origin and size
+            // both round up extends 1 physical pixel past bounds, matching main's
+            // unclipped painter.drawImage(visible.topLeft(), image).
+            if (integerOrigin && qFuzzyCompare(paintXf.m11(), tileDpr) && qFuzzyCompare(paintXf.m22(), tileDpr)) {
+                const QPoint dstPhys = exactPhysOrigin ? *exactPhysOrigin : (QPointF(bounds.topLeft()) * tileDpr).toPoint();
+                painter.scale(1.0 / tileDpr, 1.0 / tileDpr);
                 QImage view(tile.constBits(), tile.width(), tile.height(), tile.bytesPerLine(), tile.format());
                 painter.drawImage(dstPhys, view);
             } else {
-                painter.drawImage(bounds.topLeft(), tile);
+                const QRect clamped = axisAligned ? bounds.intersected(deviceLogicalRect) : bounds;
+                if (!clamped.isEmpty() && clamped != bounds) {
+                    const QPoint srcOff = (QPointF(clamped.topLeft() - bounds.topLeft()) * tileDpr).toPoint();
+                    const QSize srcSz = (clamped.size() * tileDpr).expandedTo(QSize(1, 1));
+                    const QRect srcRect = QRect(srcOff, srcSz).intersected(tile.rect());
+                    if (!srcRect.isEmpty()) {
+                        QImage sub(tile.constBits() + qsizetype(srcRect.y()) * tile.bytesPerLine() + qsizetype(srcRect.x()) * 4,
+                                   srcRect.width(), srcRect.height(), tile.bytesPerLine(), tile.format());
+                        sub.setDevicePixelRatio(tileDpr);
+                        painter.drawImage(clamped.topLeft(), sub);
+                    }
+                } else {
+                    painter.drawImage(bounds.topLeft(), tile);
+                }
             }
             painter.restore();
         };
-        if (!titleVisible.isEmpty()) {
-            if (titleNeedsDraw) {
-                const QPoint origin = titleBounds.topLeft();
-                const QPoint cropOrigin = (QPointF(origin) * dpr).toPoint();
-                const QSize cropSize = (QSizeF(titleBounds.size()) * dpr).toSize().expandedTo(QSize(1, 1));
-                const QSize paddedSize(cropOrigin.x() + cropSize.width(), cropOrigin.y() + cropSize.height());
-                QImage padded(paddedSize, QImage::Format_RGB32);
-                if (!padded.isNull()) {
-                    padded.setDevicePixelRatio(dpr);
-                    QPainter raster(&padded);
-                    raster.setFont(painter.font());
-                    raster.setRenderHints(painter.renderHints());
-                    raster.translate(origin);
-                    drawTitle(raster);
-                    raster.end();
-                    QImage cropped = padded.copy(QRect(cropOrigin, cropSize));
-                    if (!cropped.isNull()) {
-                        cropped.setDevicePixelRatio(dpr);
-                        cachedTitle = std::move(cropped);
-                        cachedTitleStyle = std::move(titleStyle);
+        if (titleVisible) {
+            if (canCacheTitle) {
+                if (titleNeedsDraw) {
+                    const QRect cropPhys = roundedPhysRect(QRectF(titleBounds.x() * titleDpr, titleBounds.y() * titleDpr,
+                                                                  titleBounds.width() * titleDpr, titleBounds.height() * titleDpr));
+                    const QSize paddedSize(cropPhys.right() + 1, cropPhys.bottom() + 1);
+                    QImage padded(paddedSize, QImage::Format_RGB32);
+                    if (!padded.isNull() && !cropPhys.isEmpty()) {
+                        padded.setDevicePixelRatio(titleDpr);
+                        padded.fill(palette().color(QPalette::Base));
+                        QPainter raster(&padded);
+                        raster.setFont(painter.font());
+                        raster.setRenderHints(painter.renderHints());
+                        raster.translate(titleBounds.topLeft());
+                        drawTitle(raster);
+                        raster.end();
+                        QImage cropped = padded.copy(cropPhys);
+                        if (!cropped.isNull()) {
+                            cropped.setDevicePixelRatio(titleDpr);
+                            cachedTitle = std::move(cropped);
+                            cachedTitlePhysOrigin = cropPhys.topLeft();
+                            cachedTitleStyle = std::move(titleStyle);
+                        } else {
+                            cachedTitle = {};
+                        }
                     } else {
                         cachedTitle = {};
                     }
-                } else {
-                    cachedTitle = {};
                 }
-            }
-            if (!cachedTitle.isNull()) {
-                blitTile(titleBounds, titleVisible, cachedTitle);
+                if (!cachedTitle.isNull()) {
+                    blitTile(titleBounds, cachedTitle, titleDpr, &cachedTitlePhysOrigin);
+                } else {
+                    painter.save();
+                    painter.translate(titleBounds.topLeft());
+                    drawTitle(painter);
+                    painter.restore();
+                }
             } else {
                 painter.save();
-                painter.setClipRect(titleVisible, Qt::IntersectClip);
                 painter.translate(titleBounds.topLeft());
                 drawTitle(painter);
                 painter.restore();
@@ -639,36 +734,90 @@ protected:
         }
         for (const auto& panel : panels) {
             const QRect bounds(panel.x,panel.y,panel.height,panel.height);
-            const QRect visible = bounds.intersected(event->rect());
-            if (visible.isEmpty()) continue;
-            const QImage* cached = panelCache.object(panel.id);
-            QImage fallback;
+            if (!panelIntersectsEvent(bounds)) continue;
+            const CachedTile* cached = panelCache.object(panel.id);
+            CachedTile fallback;
             if (!cached) {
-                QImage image((QSizeF(bounds.size()) * dpr).toSize().expandedTo(QSize(1,1)),QImage::Format_RGB32);
+                QImage image((bounds.size() * panelDpr).expandedTo(QSize(1,1)),QImage::Format_RGB32);
                 if (!image.isNull()) {
-                    image.setDevicePixelRatio(dpr);
+                    image.setDevicePixelRatio(panelDpr);
                     image.fill(Qt::white);
                     QPainter raster(&image);
                     drawPanel(raster,panel,bounds.size());
                     raster.end();
-                    const qsizetype cost = qsizetype(image.sizeInBytes() / 1024) + 1;
-                    if (panelCache.insert(panel.id, new QImage(image), cost)) {
-                        cached = panelCache.object(panel.id);
+                    CachedTile entry;
+                    auto mappedImageRect = [](qreal x, qreal y, int imgW, int imgH, qreal imgDpr, qreal dstDpr) {
+                        const qreal left = x * dstDpr, top = y * dstDpr;
+                        const qreal right = (x + imgW / imgDpr) * dstDpr;
+                        const qreal bottom = (y + imgH / imgDpr) * dstDpr;
+                        return QRectF(left, top, right - left, bottom - top);
+                    };
+                    const QRectF directMapped = (integerOrigin && uniformScale)
+                        ? mappedImageRect(bounds.x(), bounds.y(), image.width(), image.height(), panelDpr, panelBlitDpr)
+                        : QRectF();
+                    const bool needsPreRescale = integerOrigin && uniformScale &&
+                        (rescalePanels || roundedPhysRect(directMapped).size() != image.size());
+                    if (needsPreRescale) {
+                        // Pre-rescale unclipped onto the target DPR pixel grid so
+                        // partial repaints match full repaints bit-for-bit (avoiding
+                        // Qt's clip-dependent fixed-point step) and match main's
+                        // exact IEEE-754 mapped dimensions (including fractional DPR
+                        // cases where (x + w/dpr)*dpr rounds 1px narrower than w).
+                        const QRect clamped = rescalePanels ? bounds.intersected(deviceLogicalRect) : bounds;
+                        if (!clamped.isEmpty()) {
+                            const QPoint srcOff = (QPointF(clamped.topLeft() - bounds.topLeft()) * panelDpr).toPoint();
+                            const QSize srcSz = (clamped.size() * panelDpr).expandedTo(QSize(1, 1));
+                            const QRect srcRect = QRect(srcOff, srcSz).intersected(image.rect());
+                            if (!srcRect.isEmpty()) {
+                                QImage sub(image.constBits() + qsizetype(srcRect.y()) * image.bytesPerLine() + qsizetype(srcRect.x()) * 4,
+                                           srcRect.width(), srcRect.height(), image.bytesPerLine(), image.format());
+                                sub.setDevicePixelRatio(panelDpr);
+                                const QRectF dstF = mappedImageRect(clamped.x(), clamped.y(),
+                                                                    srcRect.width(), srcRect.height(), panelDpr, panelBlitDpr);
+                                const QRect dstPhys = roundedPhysRect(dstF);
+                                const QPoint padOrigin(qFloor(dstF.x()), qFloor(dstF.y()));
+                                const QPoint padOff = dstPhys.topLeft() - padOrigin;
+                                QImage tmp(dstPhys.width() + padOff.x(), dstPhys.height() + padOff.y(), QImage::Format_RGB32);
+                                if (!tmp.isNull() && !dstPhys.isEmpty()) {
+                                    tmp.fill(Qt::white);
+                                    QPainter rp(&tmp);
+                                    rp.drawImage(dstF.translated(-padOrigin), sub, QRectF(sub.rect()));
+                                    rp.end();
+                                    QImage cropped = padOff.isNull() ? std::move(tmp)
+                                                                     : tmp.copy(QRect(padOff, dstPhys.size()));
+                                    if (!cropped.isNull()) {
+                                        cropped.setDevicePixelRatio(panelBlitDpr);
+                                        entry = {std::move(cropped), dstPhys.topLeft(), true};
+                                    }
+                                }
+                            }
+                        }
                     } else {
-                        fallback = std::move(image);
-                        cached = &fallback;
+                        entry = {std::move(image), {}, false};
+                    }
+                    if (!entry.image.isNull()) {
+                        const qsizetype cost = qsizetype(entry.image.sizeInBytes() / 1024) + 1;
+                        if (panelCache.insert(panel.id, new CachedTile(entry), cost)) {
+                            cached = panelCache.object(panel.id);
+                        } else {
+                            fallback = std::move(entry);
+                            cached = &fallback;
+                        }
                     }
                 }
             }
             if (cached) {
-                blitTile(bounds, visible, *cached);
+                blitTile(bounds, cached->image, panelBlitDpr, cached->hasPhysOrigin ? &cached->physOrigin : nullptr);
             } else {
-                painter.save();
-                painter.setClipRect(visible, Qt::IntersectClip);
-                painter.translate(bounds.topLeft());
-                painter.fillRect(QRect(QPoint(0, 0), bounds.size()), Qt::white);
-                drawPanel(painter, panel, bounds.size());
-                painter.restore();
+                const QRect visible = bounds.intersected(eventRect);
+                if (!visible.isEmpty()) {
+                    painter.save();
+                    painter.setClipRect(visible, Qt::IntersectClip);
+                    painter.translate(bounds.topLeft());
+                    painter.fillRect(QRect(QPoint(0, 0), bounds.size()), Qt::white);
+                    drawPanel(painter, panel, bounds.size());
+                    painter.restore();
+                }
             }
         }
     }
@@ -702,8 +851,14 @@ private:
         QByteArray tzId;
         bool nameColour{}, nameTime{};
         quint64 artRev{};
-        qreal dpr{};
+        qreal dpr{}, blitDpr{};
+        QRect clampRect;
         bool operator==(const PanelStyle&) const = default;
+    };
+    struct CachedTile {
+        QImage image;
+        QPoint physOrigin;
+        bool hasPhysOrigin{};
     };
     struct TitleStyle {
         QString title, backdrop, self;
@@ -716,10 +871,12 @@ private:
         bool operator==(const TitleStyle&) const = default;
     };
     quint64 nextPanelId{1}, artRevision{0};
-    QCache<quint64, QImage> panelCache{128 * 1024};
+    QCache<quint64, CachedTile> panelCache{128 * 1024};
     PanelStyle cachedPanelStyle;
     QImage cachedTitle;
+    QPoint cachedTitlePhysOrigin;
     TitleStyle cachedTitleStyle;
+    bool directRender{false};
     int namePlace{0};
     bool nameColour{true},nameTime{false};
     static constexpr int twips = 15; // 1440 TWIPS / 96 Qt logical pixels per inch.

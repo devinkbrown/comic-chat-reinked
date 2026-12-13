@@ -804,5 +804,85 @@ int main(int argc, char** argv) {
         }
     }
 #endif
+
+    // Busy-page pixel-identity test across DPR 1, 1.25, 1.5, 2 and 3 (also runs
+    // under QT_SCALE_FACTOR=2 via classic_art_hidpi): cached/prefetched fast path
+    // (both cold and warm) must match uncached direct reference rendering bit-for-bit.
+    {
+        const QString wantedTitle = art.titles.front();
+        const QDateTime fixedTime(QDate(2026, 12, 13), QTime(12, 0, 0), QTimeZone::utc());
+        const QRect pageRect(0, 0, 1441, 810);
+        auto buildBusyPage = [&](ComicCanvas& c) {
+            do { c.beginChannel("Bolo"); } while (c.documentTitle() != wantedTitle);
+            const char* cast[] = {
+                "Bolo", "Buck", "Anna", "Lynnea", "Hugh", "Veronica",
+                "Denise", "Cro", "Dan", "Ginger", "Susan", "Mike",
+            };
+            for (int i = 1; i < 12; ++i) c.joinUser(cast[i]);
+            c.setBackdrop("santorini");
+            c.resize(pageRect.size());
+            c.relayout();
+            const char* lines[] = {
+                "Hi!", "Look :)", "Really?!", "LOL!", "I will!",
+                "Oh no :(", "Wait!!!", "See ya ;)", "You will?", "Whoa!",
+            };
+            int idx = 0;
+            for (int round = 0; round < 10; ++round) {
+                const int base = (round * 4) % 12;
+                for (int s = 0; s < 4; ++s) {
+                    const char* speaker = cast[(base + s) % 12];
+                    const char* line = lines[idx % 10];
+                    if (s == 3 && round % 2 == 0) {
+                        c.addWireMessage(speaker, "(#G10:E11:M1) <Chr>", fixedTime);
+                    } else if (idx % 11 == 3) {
+                        c.addWireMessage(speaker, std::string("(#M2) ") + line, fixedTime);
+                    } else if (idx % 11 == 7) {
+                        c.addWireMessage(speaker, std::string("(#M3) ") + line, fixedTime);
+                    } else if (round % 5 == 4 && s == 0) {
+                        c.addWireMessage(speaker, "\001ACTION waves from the cliff\001", fixedTime);
+                    } else {
+                        c.addMessage(speaker, line, fixedTime);
+                    }
+                    ++idx;
+                }
+            }
+            c.resize(pageRect.width(), std::max(pageRect.height(), c.minimumHeight()));
+        };
+
+        QWidget refViewport;
+        refViewport.resize(pageRect.size());
+        ComicCanvas refCanvas(&refViewport);
+        buildBusyPage(refCanvas);
+        refCanvas.setDirectRender(true);
+
+        for (const qreal dpr : {1.0, 1.25, 1.5, 2.0, 3.0}) {
+            QWidget fastViewport;
+            fastViewport.resize(pageRect.size());
+            ComicCanvas fastCanvas(&fastViewport);
+            buildBusyPage(fastCanvas);
+
+            const QSize phys(qRound(pageRect.width() * dpr), qRound(pageRect.height() * dpr));
+            auto renderAt = [&](ComicCanvas& c) {
+                QImage img(phys, QImage::Format_RGB32);
+                img.setDevicePixelRatio(dpr);
+                img.fill(Qt::white);
+                c.render(&img, QPoint(0, 0), QRegion(pageRect));
+                return img;
+            };
+            const QImage refImg = renderAt(refCanvas);
+            const QImage fastCold = renderAt(fastCanvas);
+            const QImage fastWarm = renderAt(fastCanvas);
+            if (fastCold != refImg) {
+                std::fprintf(stderr, "Busy-page fast (cold) != direct reference at dpr %.2f (widget dpr %.2f)\n",
+                             dpr, fastCanvas.devicePixelRatioF());
+                return 77;
+            }
+            if (fastWarm != refImg) {
+                std::fprintf(stderr, "Busy-page fast (warm) != direct reference at dpr %.2f (widget dpr %.2f)\n",
+                             dpr, fastCanvas.devicePixelRatioF());
+                return 78;
+            }
+        }
+    }
 }
 
