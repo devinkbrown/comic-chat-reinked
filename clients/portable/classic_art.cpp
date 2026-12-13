@@ -793,16 +793,22 @@ void runParallel(size_t count, Fn&& fn) {
         return;
     }
     std::atomic<size_t> next{0};
+    // Prefetch is only a head start: a job that throws (out of memory) leaves its
+    // result empty and the normal drawing path builds it later.
     auto worker = [&] {
         for (;;) {
             const size_t i = next.fetch_add(1, std::memory_order_relaxed);
             if (i >= count) break;
-            fn(i);
+            try { fn(i); } catch (...) {}
         }
     };
     std::vector<std::thread> pool;
-    pool.reserve(workers - 1);
-    for (size_t t = 1; t < workers; ++t) pool.emplace_back(worker);
+    try {
+        pool.reserve(workers - 1);
+        for (size_t t = 1; t < workers; ++t) pool.emplace_back(worker);
+    } catch (...) {
+        // No more threads to be had: the ones started and this one finish the work.
+    }
     worker();
     for (auto& th : pool) th.join();
 }
@@ -953,6 +959,7 @@ QImage ClassicArt::outline(const QString& plane, int upscale, QSize size) {
         const QImage cover = directCoverage(plane, upscale, size);
         if (cover.isNull()) return {};
         QImage white(size, QImage::Format_ARGB32_Premultiplied);
+        if (white.isNull()) return {};
         for (int y = 0; y < size.height(); ++y) {
             const uchar* in = cover.constScanLine(y);
             auto* out = reinterpret_cast<QRgb*>(white.scanLine(y));
@@ -977,6 +984,8 @@ QImage ClassicArt::painting(const QString& name, QSize size, const QString& edge
         if (source.isNull() || size.isEmpty()) return {};
         QImage scaled = source.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
                             .convertToFormat(QImage::Format_RGB32);
+        scaled.detach();  // may share the source's pixels; written below
+        if (scaled.isNull()) return {};
         const QImage cover = edge.isEmpty() ? QImage() : directCoverage(edge, upscale, size);
         if (!cover.isNull()) {
             for (int y = 0; y < size.height(); ++y) {
@@ -1019,6 +1028,7 @@ void ClassicArt::prepare(const Prefetch& batch) {
     struct PortraitSpec {
         QString avatar, drawName, maskName, auraName;
         bool wholeBody{};
+        qsizetype extraKiB{};  // the mask, aura and portrait a worker builds besides the drawing
     };
     struct PaintingSpec {
         QString key, drawName, outlineKey, maskKey, maskPlane;
@@ -1085,7 +1095,7 @@ void ClassicArt::prepare(const Prefetch& batch) {
         if (idx < 0) {
             if (pack->icon.isEmpty()) continue;
             noteImage(pack->icon, {40, 40}, 4);
-            portraitSpecs.push_back({avatar, pack->icon, {}, {}, true});
+            portraitSpecs.push_back({avatar, pack->icon, {}, {}, true, imgEstKiB.value(pack->icon, 4096)});
         } else {
             const ArtPose& face = pack->faces[idx];
             const bool detail = !face.drawingHD.isEmpty();
@@ -1095,7 +1105,11 @@ void ClassicArt::prepare(const Prefetch& batch) {
             noteImage(drawName, face.size, hint);
             const QString mName = detail && !face.maskHD.isEmpty() ? face.maskHD : face.mask;
             const QString aName = detail && !face.auraHD.isEmpty() ? face.auraHD : face.aura;
-            portraitSpecs.push_back({avatar, drawName, mName, aName, false});
+            const auto planeKiB = [&](const QString& plane) {
+                return plane.isEmpty() ? qsizetype(0) : estimatePlaneKiB(plane, blobOf(plane), nullptr, face.size, 1, false, hint);
+            };
+            portraitSpecs.push_back({avatar, drawName, mName, aName, false,
+                                     planeKiB(mName) + planeKiB(aName) + imgEstKiB.value(drawName, 4096)});
         }
     }
 
@@ -1527,6 +1541,7 @@ void ClassicArt::prepare(const Prefetch& batch) {
         };
         if (u.kind == UnitKind::Portrait) {
             addImg(portraitSpecs[u.index].drawName);
+            imgKiB += portraitSpecs[u.index].extraKiB;
         } else if (u.kind == UnitKind::Backdrop) {
             const auto& s = backdropSpecs[u.index];
             addImg(s.name);
