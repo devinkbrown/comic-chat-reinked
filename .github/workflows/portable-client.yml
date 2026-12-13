@@ -7,6 +7,8 @@ on:
     paths:
       - '.github/workflows/portable-client.yml'
       - '.github/scripts/test-secret-service.sh'
+      - '.github/scripts/freebsd-test.sh'
+      - '.github/scripts/log-steps.sh'
       - '.github/scripts/native-fixture-server.py'
       - 'clients/portable/**'
       - 'armortls/**'
@@ -18,6 +20,8 @@ on:
     paths:
       - '.github/workflows/portable-client.yml'
       - '.github/scripts/test-secret-service.sh'
+      - '.github/scripts/freebsd-test.sh'
+      - '.github/scripts/log-steps.sh'
       - '.github/scripts/native-fixture-server.py'
       - 'clients/portable/**'
       - 'armortls/**'

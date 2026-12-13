@@ -52,7 +52,7 @@ the tagged source. File names stay the same from release to release, so
 `https://github.com/devinkbrown/comic-chat-reinked/releases/latest/download/<name>`
 always fetches the newest build. Check a download with
 `sha256sum -c SHA256SUMS.txt --ignore-missing`
-(`shasum -a 256 -c` on a Mac).
+(`shasum -a 256 -c SHA256SUMS.txt --ignore-missing` on a Mac).
 
 To package the Windows builds locally, build all three executables and run
 `scripts/package-modern-builds.ps1` with `-ZigLicense` pointing at the Zig

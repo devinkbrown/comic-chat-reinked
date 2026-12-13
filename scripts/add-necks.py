@@ -89,8 +89,12 @@ def neck(name, lift):
     shade = tuple(int(c * 0.72) for c in colour)
     print(f"{name}: skin {colour}, head raised {lift} px")
     written = {}
+    previous = None
     for record in torsos:
         offset = record["image_offsets"][0]
+        if not offset:  # a ditto record reuses the previous torso's drawing
+            offset = previous
+        previous = offset
         if offset not in written:
             planes = BUILD["read_planes"](bytes(data), record, palette)
             drawing = ICONS["pixels"](planes["drawingHD"])
@@ -102,12 +106,12 @@ def neck(name, lift):
             # torso's topmost pixels in that column.
             mid = (record["anchors"][0] + under_chin) * K
             band = range(max(0, int(mid) - 2 * K), min(w, int(mid) + 2 * K))
-            collar = next(y for y in range(h) if any(mask[y][x] for x in band))
+            collar = next((y for y in range(h) if any(mask[y][x] for x in band)), h)
             x0, x1 = mid - width * K / 2, mid + width * K / 2
             # Where the collar under the chin is far below the torso's top (the
             # neck column misses the collar), the head already meets the torso.
             near = range(max(0, int(mid) - 24 * K), min(w, int(mid) + 24 * K))
-            highest = next(y for y in range(h) if any(mask[y][x] for x in near))
+            highest = next((y for y in range(h) if any(mask[y][x] for x in near)), collar)
             if collar - highest > 8 * K:
                 x1 = x0  # paint nothing
                 print(f"  torso {record['index']}: the collar is not under the chin; no neck painted")

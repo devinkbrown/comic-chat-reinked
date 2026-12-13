@@ -559,7 +559,8 @@ void ClassicArt::drawActor(QPainter& painter, const ArtActor& actor, classic_pan
     auto plane = [&](const ArtPose& pose, QRect dest, const QString& base, const QString& detail, QPainter::CompositionMode op) {
         const auto physical = painter.deviceTransform().mapRect(QRectF(dest)).size().toSize();
         const bool enlarged = physical.width() > pose.size.width || physical.height() > pose.size.height;
-        const bool useDetail = enlarged && !detail.isEmpty();
+        // A painted pose has no 1x drawing: it always draws from its painting.
+        const bool useDetail = (enlarged || base.isEmpty()) && !detail.isEmpty();
         const auto* pixels = image(useDetail ? detail : base);
         if (!pixels) return;
         painter.setCompositionMode(op);
