@@ -10,7 +10,8 @@ The release notes for the current version are in
 | Workflow | Artifact | Contents |
 |---|---|---|
 | **Build unofficial modern clients** (`build-modern.yml`) | `comic-chat-unofficial-modern-builds-<commit>` | The Windows ZIPs below and `SHA256SUMS.txt` |
-| **Build portable client core** (`portable-client.yml`) | `comic-chat-macos` | `comic-chat-macos.dmg`, holding `Comic Chat.app` and `Comic Chat Qt.app` |
+| **Build portable client core** (`portable-client.yml`) | `comic-chat-macos` | `comic-chat-macos.dmg`, holding `Comic Chat.app` |
+| **Release** (`release.yml`) | a GitHub release | Runs both workflows above on a pushed `v*` tag and publishes their builds with `SHA256SUMS.txt` |
 | **Build original MFC client with Meson** (`native-meson.yml`) | none | Builds and tests the x64 Windows client with Meson |
 
 The Windows artifact contains:
@@ -33,28 +34,33 @@ spaces, starts it from an unrelated working directory and checks that it keeps
 running. It also checks the executable's architecture and the expected art and
 license files.
 
-## Build the packages
+## Publish a release
 
-1. Open the repository's **Actions** tab.
-2. Run **Build unofficial modern clients** and **Build portable client core**
-   on the commit to release (both also run on every push that touches them).
-3. Download the Windows artifact and `comic-chat-macos` when the jobs finish.
+Tag the commit and push the tag:
+
+```
+git tag v3.0.1
+git push origin v3.0.1
+```
+
+The **Release** workflow builds and tests the Windows and portable clients from
+that commit. Only if every job passes does it publish a GitHub release named
+after the tag, holding the Windows ZIPs, `ComicChat-Reinked-macOS.dmg` and a
+`SHA256SUMS.txt` covering all of them; the hashes are also in the release
+description. Nothing is built or uploaded by hand, so every download matches
+the tagged source. File names stay the same from release to release, so
+`https://github.com/devinkbrown/comic-chat-reinked/releases/latest/download/<name>`
+always fetches the newest build. Check a download with
+`sha256sum -c SHA256SUMS.txt --ignore-missing`
+(`shasum -a 256 -c` on a Mac).
 
 To package the Windows builds locally, build all three executables and run
 `scripts/package-modern-builds.ps1` with `-ZigLicense` pointing at the Zig
 license. Package a clean checkout: the recorded commit URL
 cannot describe local changes.
 
-## Publish the GitHub release
-
-1. Draft a release with a version tag such as `v3.0`.
-2. Title it **Comic Chat: Reinked 3.0** (the version in
-   `clients/portable/version.h`).
-3. Use [`RELEASE-NOTES.md`](RELEASE-NOTES.md) as the description, keeping the
-   dedication at the top.
-4. Attach the three ZIPs, `SHA256SUMS.txt` and `comic-chat-macos.dmg`.
-5. Name the source commit and say that the builds are unsigned, so Windows
-   SmartScreen and macOS Gatekeeper may ask to confirm the first launch.
+Afterwards, edit the release to paste the new section of
+[`RELEASE-NOTES.md`](RELEASE-NOTES.md) above the hashes if you want it there.
 
 No installer or code-signing material is needed. Users should extract the whole
 ZIP before starting the client so `ComicArt` stays beside it.

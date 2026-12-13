@@ -134,9 +134,10 @@ ordinary IRC clients appear as characters too.
 
 - **Comic Chat: Reinked 3.0** builds are on this repository's
   [Releases](https://github.com/devinkbrown/comic-chat-reinked/releases) page.
-  Each comes with its source archive and SHA-256 hashes. Windows ZIPs are
-  portable: extract the whole folder and run `CChat.exe`. The macOS DMG holds
-  both `Comic Chat.app` and `Comic Chat Qt.app`.
+  Every file is built and tested by GitHub Actions from the tagged commit and
+  listed in the release's `SHA256SUMS.txt`. Windows ZIPs are portable: extract
+  the whole folder and run `CChat.exe`. On a Mac, open the DMG and drag
+  `Comic Chat.app` to Applications.
 - **The original Microsoft Comic Chat 2.5** is available from
   [Mermaid Elizabeth's Microsoft Chat Resources](https://mermeliz.com/).
 - **Microsoft's own unofficial modern builds** of 1.0 and 2.5 beta 1 are in the
