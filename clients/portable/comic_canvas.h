@@ -929,7 +929,7 @@ private:
             const int needed=std::min(qCeil(comic_text::longestWord(message.text,message.formats,font())),
                                       (free.right-free.left-200)/twips);
             if (const int least=needed*twips+200; estimate.right-estimate.left<least) {
-                estimate.left=std::clamp(estimate.left-(least-(estimate.right-estimate.left))/2,free.left,free.right-least);
+                estimate.left=std::max(free.left,std::min(estimate.left-(least-(estimate.right-estimate.left))/2,free.right-least));
                 estimate.right=estimate.left+least;
             }
             if (force) estimate={free.left,free.right};
@@ -1135,7 +1135,9 @@ private:
         const QPointF tip(qreal(caption.arrow)/twips,-qreal(speakerTop*twips+200)/twips);
         if (tip.y()<=body.bottom()+4) return shape;
         const qreal half=std::clamp(body.width()/8,4.0,9.0);
-        const qreal attach=std::clamp(tip.x(),body.left()+radius+half,body.right()-radius-half);
+        // A balloon too narrow for its corners attaches the tail at its middle.
+        const qreal attach=body.width()>2*(radius+half) ? std::clamp(tip.x(),body.left()+radius+half,body.right()-radius-half)
+                                                       : body.center().x();
         const qreal baseY=body.bottom()-std::min<qreal>(body.height()/2,4);
         QPainterPath tail;
         tail.moveTo(attach-half,baseY);
@@ -1207,7 +1209,9 @@ private:
                 if (label.left<right && label.left+label.width>left)
                     baseline=std::max(baseline,-caption.cloud.bottom/twips+metrics.ascent()+1);
             }
-            baseline=std::clamp(baseline,metrics.ascent()+margin,extent.height()-metrics.descent()-margin);
+            // (A panel too short for the name keeps it at the top margin.)
+            baseline=std::max<decltype(baseline)>(metrics.ascent()+margin,
+                std::min<decltype(baseline)>(baseline,extent.height()-metrics.descent()-margin));
             QPainterPath letters;
             letters.addText(QPointF(label.left,baseline),nameFont,label.text);
             painter.setPen(QPen(Qt::white,4,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
