@@ -43,6 +43,21 @@ jobs:
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.0
+      - name: Fetch libjxl 0.13.0 (rebuilds the JPEG XL paintings)
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'jxl-x64-windows.7z'
+          Invoke-WebRequest -Uri 'https://github.com/libjxl/libjxl/releases/download/v0.13.0/jxl-x64-windows.7z' -OutFile $archive
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
+          if ($hash -ne 'e5be5a7c4e187c1c6f7e3ca656dd79ca6895658b159c45565f00ae0465de1126') { throw "libjxl archive checksum mismatch: $hash" }
+          $unpacked = Join-Path $env:RUNNER_TEMP 'jxl'
+          7z x $archive "-o$unpacked" -y | Out-Null
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $include = Get-ChildItem -LiteralPath $unpacked -Recurse -Directory -Filter jxl | Where-Object { $_.Parent.Name -eq 'include' } | Select-Object -First 1
+          if (-not $include) { throw 'libjxl headers not found in the archive' }
+          $root = $include.Parent.Parent.FullName
+          Add-Content $env:GITHUB_ENV "JXL_ROOT=$root"
+          Add-Content $env:GITHUB_ENV "JXL_TOOLS=$root\bin"
       - name: Install MSVC Qt and Qt Multimedia for the protected bridge
         if: matrix.ui == 'protected'
         shell: pwsh
@@ -71,7 +86,7 @@ jobs:
           if not defined VSINSTALL exit /b 1
           call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat"
           if errorlevel 1 exit /b 1
-          meson setup native-build clients\windows "--prefix=%RUNNER_TEMP%\native-stage" -Donyx_ui=${{ matrix.ui }}
+          meson setup native-build clients\windows "--prefix=%RUNNER_TEMP%\native-stage" -Donyx_ui=${{ matrix.ui }} "-Djxl_root=%JXL_ROOT%"
           if errorlevel 1 exit /b 1
           if "${{ matrix.ui }}"=="protected" (
             meson configure native-build "-Donyx_server=%RUNNER_TEMP%\onyx-fixture\bin\onyx-server.exe"
@@ -84,6 +99,7 @@ jobs:
           meson install -C native-build
           if errorlevel 1 exit /b 1
           if not exist "%RUNNER_TEMP%\native-stage\bin\CChat.exe" exit /b 1
+          if not exist "%RUNNER_TEMP%\native-stage\bin\jxl.dll" exit /b 1
           if not exist "%RUNNER_TEMP%\native-stage\bin\icchat.tlb" exit /b 1
           if not exist "%RUNNER_TEMP%\native-stage\bin\Help\index.html" exit /b 1
           if not exist "%RUNNER_TEMP%\native-stage\bin\ComicArt\tux.avb" exit /b 1

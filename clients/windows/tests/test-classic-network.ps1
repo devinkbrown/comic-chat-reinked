@@ -111,6 +111,10 @@ try {
     $linkArgs += 'uuid.lib secur32.lib comctl32.lib ole32.lib oleaut32.lib oldnames.lib wsock32.lib shell32.lib winmm.lib imm32.lib winspool.lib comdlg32.lib oledlg.lib wininet.lib'.Split(' ')
     if (!$ArmorLibrary) { $ArmorLibrary = Join-Path $BuildDirectory 'comic_chat_armor.lib' }
     $linkArgs += @($ArmorLibrary, 'crypt32.lib', 'advapi32.lib', 'ntdll.lib')
+    # JPEG XL paintings (avbfile.cpp): chat.mak takes libjxl from JXL_ROOT and
+    # copies its DLLs beside CChat.exe; the test program gets them too.
+    $linkArgs += @((Join-Path $env:JXL_ROOT 'lib\jxl.lib'), 'delayimp.lib', '/DELAYLOAD:jxl.dll')
+    Get-ChildItem -LiteralPath $BuildDirectory -Filter '*.dll' | Copy-Item -Destination $run.FullName
     if ($ReviewLibrary) { $linkArgs += @($ReviewLibrary, $ReviewWidgetTestLibrary) }
     $response = Join-Path $run.FullName 'link.rsp'
     $linkArgs | ForEach-Object { '"' + $_ + '"' } | Set-Content -LiteralPath $response -Encoding ascii

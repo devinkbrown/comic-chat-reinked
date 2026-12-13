@@ -29,7 +29,7 @@ def sources(makefile, scripting=False):
         if stem in SCRIPTING:
             result.append(f"../portable/{stem}.cpp")
             continue
-        if stem in {"ircv3", "sysinfo", "floodguard"}:  # shared with the portable client
+        if stem in {"ircv3", "sysinfo", "floodguard", "jxl_jpeg"}:  # shared with the portable client
             result.append(f"../portable/{stem}.cpp")
             continue
         matches = [p for p in makefile.parent.glob(stem + ".*")

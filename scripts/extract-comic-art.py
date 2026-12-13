@@ -54,10 +54,35 @@ def checked(data: bytes, offset: int, size: int, what: str) -> bytes:
     return data[offset:offset + size]
 
 
-def decode_registered_detail(data: bytes, offset: int, end: int):
-    """Return (width, height, depth, pixels) or use the base BMP if optional detail is invalid."""
+def jpeg_from_jxl(jxl: bytes) -> bytes:
+    """The JPEG a "CCHAT-X3" plane was losslessly recompressed from, rebuilt by
+    libjxl's djxl (on PATH, or in the folder JXL_TOOLS names)."""
+    import os, shutil, subprocess, tempfile
+    folder = os.environ.get("JXL_TOOLS")
+    djxl = shutil.which("djxl", path=folder) if folder else shutil.which("djxl")
+    if not djxl:
+        raise ExtractionError("djxl (libjxl) is needed to read JPEG XL paintings; put it on PATH or set JXL_TOOLS")
+    with tempfile.TemporaryDirectory() as work:
+        src, out = os.path.join(work, "in.jxl"), os.path.join(work, "out.jpg")
+        with open(src, "wb") as f:
+            f.write(jxl)
+        subprocess.run([djxl, src, out, "--num_threads=1"], check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with open(out, "rb") as f:
+            return f.read()
+
+
+def is_jxl(data: bytes) -> bool:
+    return data[:2] == b"\xff\x0a" or data[:12] == b"\0\0\0\x0cJXL \r\n\x87\n"
+
+
+def decode_registered_detail(data: bytes, offset: int, end: int, keep_jxl: bool = False):
+    """Return (width, height, depth, pixels) or use the base BMP if optional detail is invalid.
+
+    A JPEG XL painting comes back as the JPEG it was recompressed from, or with
+    keep_jxl as the JPEG XL itself (depth "jxl")."""
     marker = data[end:end+8]
-    if marker not in (b"CCHAT-HD", b"CCHAT-M1", b"CCHAT-Z3", b"CCHAT-Z1", b"CCHAT-J3"):
+    if marker not in (b"CCHAT-HD", b"CCHAT-M1", b"CCHAT-Z3", b"CCHAT-Z1", b"CCHAT-J3", b"CCHAT-X3"):
         return None
     limit = 64 * 1024 * 1024  # 8x (4K) remastered planes reach ~46 MB
     try:
@@ -77,6 +102,18 @@ def decode_registered_detail(data: bytes, offset: int, end: int):
             if not 0 < stored <= limit:
                 return None
             jpeg = checked(data, end+20, stored, "JPEG detail")
+            return (width, height, "jpeg", jpeg) if jpeg[:3] == b"\xff\xd8\xff" else None
+        if marker == b"CCHAT-X3":
+            # The same JPEG painting, losslessly recompressed as JPEG XL.
+            stored, = struct.unpack_from("<I", data, end+16)
+            if not 0 < stored <= limit:
+                return None
+            jxl = checked(data, end+20, stored, "JPEG XL detail")
+            if not is_jxl(jxl):
+                return None
+            if keep_jxl:
+                return width, height, "jxl", jxl
+            jpeg = jpeg_from_jxl(jxl)
             return (width, height, "jpeg", jpeg) if jpeg[:3] == b"\xff\xd8\xff" else None
         if marker in (b"CCHAT-HD", b"CCHAT-M1"):
             pixels = checked(data, end+16, size, "registered detail")

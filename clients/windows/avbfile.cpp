@@ -10,6 +10,8 @@
 #include "avatario.h"
 #include "backdrop.h"
 #include <wincodec.h>
+#include <vector>
+#include "../portable/jxl_jpeg.h"
 
 // NOTE: Everything from here down should match with avbfile.cpp in the avtools
 // directory. The only thing different between the two files are the includes.
@@ -639,6 +641,23 @@ static bool DecodeJpegDetail(const BYTE* jpeg, DWORD size, int width, int height
 	return ok;
 }
 
+// A "CCHAT-X3" plane is the same JPEG losslessly recompressed as JPEG XL: rebuild
+// the original JPEG file and decode that. jxl.dll is delay-loaded, so a missing
+// DLL costs only the detail plane (the base drawing is drawn instead).
+static bool JpegFromJxlGuarded(const BYTE* jxl, DWORD size, std::vector<std::uint8_t>& jpeg) {
+	__try {
+		return comic_art::jpegFromJxl(jxl, size, classic_asset::maxPixelBytes, jpeg);
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		return false;
+	}
+}
+
+static bool DecodeJxlDetail(const BYTE* jxl, DWORD size, int width, int height, BYTE* out, DWORD bytes) {
+	std::vector<std::uint8_t> jpeg;
+	return JpegFromJxlGuarded(jxl, size, jpeg) &&
+		DecodeJpegDetail(jpeg.data(), static_cast<DWORD>(jpeg.size()), width, height, out, bytes);
+}
+
 // A registered drawing may have a higher resolution companion after its native
 // BMP. Legacy clients stop at bfSize. Retain the base DIB for all geometry and
 // only substitute the denser pixel plane when the destination is enlarged.
@@ -659,7 +678,8 @@ public:
 			const bool packedMask = memcmp(signature, "CCHAT-Z1", 8) == 0;
 			const bool rawMask = memcmp(signature, "CCHAT-M1", 8) == 0;
 			m_jpeg = memcmp(signature, "CCHAT-J3", 8) == 0;
-			const bool compressed = packedRGB || packedMask || m_jpeg;
+			m_jxl = memcmp(signature, "CCHAT-X3", 8) == 0;
+			const bool compressed = packedRGB || packedMask || m_jpeg || m_jxl;
 			AVBINT32 scale, bytes, stored;
 			if ((compressed || rawMask || memcmp(signature, "CCHAT-HD", 8) == 0) &&
 					stream->Read32(&scale) && stream->Read32(&bytes) &&
@@ -715,6 +735,7 @@ private:
 	BYTE* m_source = nullptr;
 	bool m_compressed = false;
 	bool m_jpeg = false;  // the compressed detail is JPEG rather than zlib
+	bool m_jxl = false;   // ... or JPEG XL rebuilding a JPEG
 	DWORD m_stored = 0;
 
 	// Decoded companions are shared by all views of this pose. Only the MFC
@@ -766,8 +787,10 @@ private:
 		BYTE* pixels = static_cast<BYTE*>(malloc(bytes));
 		if (!pixels) return false;
 		ULONG decoded = bytes;
-		if (m_jpeg ? !DecodeJpegDetail(m_source, m_stored, m_info.header.biWidth, m_info.header.biHeight, pixels, bytes)
-		           : (ZLIB::uncompress(pixels, &decoded, m_source, m_stored) || decoded != bytes)) {
+		const LONG w = m_info.header.biWidth, h = m_info.header.biHeight;
+		if (m_jxl ? !DecodeJxlDetail(m_source, m_stored, w, h, pixels, bytes)
+		    : m_jpeg ? !DecodeJpegDetail(m_source, m_stored, w, h, pixels, bytes)
+		             : (ZLIB::uncompress(pixels, &decoded, m_source, m_stored) || decoded != bytes)) {
 			free(pixels);
 			free(m_source);
 			m_source = nullptr;

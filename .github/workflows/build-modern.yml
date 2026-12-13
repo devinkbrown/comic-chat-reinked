@@ -15,6 +15,7 @@ on:
       - "armortls/**"
       - "clients/portable/ircv3.cpp"
       - "clients/portable/ircv3.h"
+      - "clients/portable/jxl_jpeg.*"
       - "clients/portable/tests/tls_fixture.h"
       - "original/inc/**"
       - "original/lib/i386/zlib.lib"
@@ -31,6 +32,7 @@ on:
       - "armortls/**"
       - "clients/portable/ircv3.cpp"
       - "clients/portable/ircv3.h"
+      - "clients/portable/jxl_jpeg.*"
       - "clients/portable/tests/tls_fixture.h"
       - "original/inc/**"
       - "original/lib/i386/zlib.lib"
@@ -57,6 +59,22 @@ jobs:
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.0
+
+      - name: Fetch libjxl 0.13.0 (rebuilds the JPEG XL paintings)
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'jxl-x64-windows.7z'
+          Invoke-WebRequest -Uri 'https://github.com/libjxl/libjxl/releases/download/v0.13.0/jxl-x64-windows.7z' -OutFile $archive
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
+          if ($hash -ne 'e5be5a7c4e187c1c6f7e3ca656dd79ca6895658b159c45565f00ae0465de1126') { throw "libjxl archive checksum mismatch: $hash" }
+          $unpacked = Join-Path $env:RUNNER_TEMP 'jxl'
+          7z x $archive "-o$unpacked" -y | Out-Null
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $include = Get-ChildItem -LiteralPath $unpacked -Recurse -Directory -Filter jxl | Where-Object { $_.Parent.Name -eq 'include' } | Select-Object -First 1
+          if (-not $include) { throw 'libjxl headers not found in the archive' }
+          $root = $include.Parent.Parent.FullName
+          Add-Content $env:GITHUB_ENV "JXL_ROOT=$root"
+          Add-Content $env:GITHUB_ENV "JXL_TOOLS=$root\bin"
 
       - name: Verify original-format art and remastered UI resources
         shell: pwsh
@@ -158,7 +176,7 @@ jobs:
         run: |
           $zigExe = (Get-Command zig -ErrorAction Stop).Source
           $zigLicense = Join-Path (Split-Path $zigExe) 'LICENSE'
-          ./scripts/package-modern-builds.ps1 -SourceRepositoryUrl "${{ github.server_url }}/${{ github.repository }}" -ZigLicense $zigLicense
+          ./scripts/package-modern-builds.ps1 -SourceRepositoryUrl "${{ github.server_url }}/${{ github.repository }}" -ZigLicense $zigLicense -JxlRoot $env:JXL_ROOT
 
       - name: Smoke test from random folders
         shell: pwsh

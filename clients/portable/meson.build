@@ -131,8 +131,18 @@ if not qt_app.disabled()
     )
     # art_import.cpp reads users' own .avb and .bgb files at run time; ArmorTLS
     # inflates their zlib planes (armortls/inflate.zig), so no separate zlib.
-    art_lib = static_library('comic_chat_art', 'classic_art.cpp', 'art_import.cpp', link_with: woodring,
-      dependencies: [qt6_widgets, armor_dep])
+    # The 8x paintings are JPEGs losslessly recompressed as JPEG XL; libjxl
+    # rebuilds the original JPEG (jxl_jpeg.cpp). On Windows, -Djxl_root names
+    # an unpacked libjxl release instead.
+    jxl_root = get_option('jxl_root')
+    if jxl_root != ''
+      jxl_dep = declare_dependency(dependencies: meson.get_compiler('cpp').find_library('jxl', dirs: jxl_root / 'lib'),
+        include_directories: include_directories(jxl_root / 'include'))
+    else
+      jxl_dep = dependency('libjxl')
+    endif
+    art_lib = static_library('comic_chat_art', 'classic_art.cpp', 'art_import.cpp', 'jxl_jpeg.cpp', link_with: woodring,
+      dependencies: [qt6_widgets, armor_dep, jxl_dep])
     qt_print = dependency('qt6', modules: ['PrintSupport'], required: false)
     qt_media = dependency('qt6', modules: ['Multimedia'], version: '>=6.4', required: false)
     media_args = qt_media.found() ? ['-DCOMIC_CHAT_MULTIMEDIA'] : []

@@ -109,6 +109,32 @@ class RegisteredLayerTests(unittest.TestCase):
         self.assertIsNone(decode(resource(jpeg)[:-10], 0, 70))
         self.assertIsNone(decode(resource(b"\x89PNG" + jpeg[4:]), 0, 70))
 
+    def test_jpeg_xl_detail_plane_rebuilds_the_jpeg(self):
+        # The same painting losslessly recompressed as JPEG XL ("CCHAT-X3"):
+        # the reader hands back the original JPEG byte for byte, or with
+        # keep_jxl the JPEG XL itself; it refuses a plane that is not JPEG XL.
+        import io, os, shutil
+        folder = os.environ.get("JXL_TOOLS")
+        cjxl = shutil.which("cjxl", path=folder) if folder else shutil.which("cjxl")
+        if not cjxl:
+            self.skipTest("cjxl (libjxl) is not available")
+        base = struct.pack("<2sIHHI", b"BM", 70, 0, 0, 54) + struct.pack("<IiiHHIIiiII", 40, 2, 2, 1, 24, 0, 16, 0, 0, 0, 0)
+        base += bytes(16)
+        buffer = io.BytesIO()
+        Image.new("RGB", (16, 16), (200, 30, 60)).save(buffer, "JPEG")
+        jpeg = buffer.getvalue()
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "in.jpg").write_bytes(jpeg)
+            subprocess.run([cjxl, str(Path(tmp, "in.jpg")), str(Path(tmp, "out.jxl")), "--lossless_jpeg=1"],
+                           check=True, capture_output=True)
+            jxl = Path(tmp, "out.jxl").read_bytes()
+        def resource(body):
+            return base + b"CCHAT-X3" + struct.pack("<III", 8, 48 * 16, len(body)) + body
+        decode = art["codec"]["decode_registered_detail"]
+        self.assertEqual(decode(resource(jxl), 0, 70), (16, 16, "jpeg", jpeg))
+        self.assertEqual(decode(resource(jxl), 0, 70, keep_jxl=True), (16, 16, "jxl", jxl))
+        self.assertIsNone(decode(resource(jpeg), 0, 70))
+
     def test_backdrop_keeps_camera_crop_and_legacy_fallback(self):
         source = ROOT / "clients/windows/assets/original/comicart/yellow.bgb"
         original, old_record, base = art["read_backdrop"](source)

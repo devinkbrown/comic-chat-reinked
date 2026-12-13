@@ -5,6 +5,7 @@
 // file byte-for-byte in step with them. Where they would raise or crash on a
 // malformed file, the file is refused here.
 #include "art_import.h"
+#include "jxl_jpeg.h"
 
 #include <QCryptographicHash>
 #include <QJsonArray>
@@ -280,14 +281,17 @@ Dib decodeZlibResource(const Reader& r, qint64 offset, int paletteType, const st
 
 // decode_registered_detail: the optional dense plane after a native BMP.
 // A "CCHAT-J3" plane is an 8x painting stored as JPEG: it comes back as the JPEG
-// itself (jpeg set), which the art bundle and the renderer take as it is.
+// itself (jpeg set), which the art bundle and the renderer take as it is. A
+// "CCHAT-X3" plane is that JPEG losslessly recompressed as JPEG XL: it comes back
+// as the JPEG XL (jpeg set, as for the bundle's), which the renderer rebuilds
+// into the original JPEG when it draws it.
 struct Detail { qint32 width, height; quint16 depth; QByteArray pixels; bool jpeg = false; };
 std::optional<Detail> decodeRegisteredDetail(const Reader& r, qint64 offset, qint64 end) {
     if (end < 0 || end > r.size() || r.size() - end < 8) return std::nullopt;
     const QByteArray marker = r.data().mid(end, 8);
     const bool hd = marker == "CCHAT-HD", m1 = marker == "CCHAT-M1", z3 = marker == "CCHAT-Z3", z1 = marker == "CCHAT-Z1",
-               j3 = marker == "CCHAT-J3";
-    if (!hd && !m1 && !z3 && !z1 && !j3) return std::nullopt;
+               j3 = marker == "CCHAT-J3", x3 = marker == "CCHAT-X3";
+    if (!hd && !m1 && !z3 && !z1 && !j3 && !x3) return std::nullopt;
     try {
         const quint32 scale = r.u32(end + 8, "detail"), size = r.u32(end + 12, "detail");
         qint64 width = r.i32(offset + 18, "detail"), height = r.i32(offset + 22, "detail");
@@ -303,6 +307,15 @@ std::optional<Detail> decodeRegisteredDetail(const Reader& r, qint64 offset, qin
             pixels = r.bytes(end + 20, stored, "JPEG detail");
             if (!pixels.startsWith("\xff\xd8\xff")) return std::nullopt;
             return Detail{qint32(width), qint32(height), depth, pixels, true};
+        }
+        if (x3) {
+            const quint32 stored = r.u32(end + 16, "detail");
+            if (!(0 < stored && stored <= maxDetailBytes)) return std::nullopt;
+            const uchar* jxl = r.need(end + 20, stored, "JPEG XL detail");
+            std::uint32_t jxlWidth = 0, jxlHeight = 0;
+            if (!comic_art::jxlSize(jxl, stored, jxlWidth, jxlHeight) || qint64(jxlWidth) != width || qint64(jxlHeight) != height)
+                return std::nullopt;
+            return Detail{qint32(width), qint32(height), depth, r.bytes(end + 20, stored, "JPEG XL detail"), true};
         }
         if (hd || m1) {
             pixels = r.bytes(end + 16, size, "registered detail");

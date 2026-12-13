@@ -39,7 +39,7 @@ def split_mask(dib, palette, bit):
     return bitmap(width, height, 1, pixels, WHITE_BLACK)
 
 
-def read_planes(data, record, palette):
+def read_planes(data, record, palette, keep_jxl=False):
     result = {}
     for slot, offset in enumerate(record["image_offsets"]):
         if not offset:
@@ -63,10 +63,10 @@ def read_planes(data, record, palette):
                 raise ValueError("missing legacy BMP")
             size, = struct.unpack_from("<I", data, offset+2)
             result[key] = codec["checked"](data, offset, size, "native bitmap")
-            detail = codec["decode_registered_detail"](data, offset, offset+size)
+            detail = codec["decode_registered_detail"](data, offset, offset+size, keep_jxl)
             if detail:
                 width, height, depth, pixels = detail
-                result[key+"HD"] = pixels if depth == "jpeg" else bitmap(width, height, depth, pixels, bytes.fromhex("00000000ffffff00") if depth == 1 else b"")
+                result[key+"HD"] = pixels if depth in ("jpeg", "jxl") else bitmap(width, height, depth, pixels, bytes.fromhex("00000000ffffff00") if depth == 1 else b"")
         else:
             raise ValueError(f"unsupported art resource format {fmt}")
     return result
@@ -118,7 +118,9 @@ def main():
                 entry["icon"] = hashlib.sha256(plane).hexdigest() + ".bmp"
                 add(entry["icon"], plane)
             for record in report["pose_records"]:
-                planes = read_planes(data, record, meta.get("global_palette_rgb"))
+                # JPEG XL paintings go into the bundle as they are: the app rebuilds
+                # the JPEG they were recompressed from (classic_art.cpp).
+                planes = read_planes(data, record, meta.get("global_palette_rgb"), keep_jxl=True)
                 item = {k:record[k] for k in ("emotion", "intensity", "anchors") if k in record}
                 item["table"] = record["table"]
                 for key, blob in planes.items():
@@ -129,8 +131,8 @@ def main():
                     name = hashlib.sha256(blob).hexdigest()
                     if key == "drawingHD":
                         name += ".jpg"
-                        if name not in seen and blob[:3] == b"\xff\xd8\xff":
-                            add(name, blob)  # already JPEG (an 8x painting)
+                        if name not in seen and (blob[:3] == b"\xff\xd8\xff" or codec["is_jxl"](blob)):
+                            add(name, blob)  # already JPEG, or JPEG XL rebuilt to it (an 8x painting)
                             seen.add(name)
                         elif name not in seen:
                             paintings.append((blob, name))

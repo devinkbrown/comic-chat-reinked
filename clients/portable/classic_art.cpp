@@ -1,7 +1,9 @@
 #include "classic_art.h"
 #include "art_import.h"
+#include "jxl_jpeg.h"
 #include "../windows/pose_selector.h"
 #include <QBuffer>
+#include <QCache>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -10,6 +12,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMutex>
 #include <QPainter>
 #include <QRegularExpression>
 #include <QResource>
@@ -331,13 +334,45 @@ uint32_t readLE32(const uchar* p) {
 }
 int32_t readLES32(const uchar* p) { return static_cast<int32_t>(readLE32(p)); }
 
-QByteArray rawResourceBytes(const QString& name, const QByteArray& customBlob) {
-    if (!customBlob.isEmpty()) return customBlob;
-    const QResource res(QStringLiteral(":/classic/") + name);
-    return res.isValid() ? res.uncompressedData() : QByteArray{};
+bool isJxlBytes(const QByteArray& data) {
+    return comic_art::isJxl(reinterpret_cast<const std::uint8_t*>(data.constData()), std::size_t(data.size()));
 }
 
+// 8x paintings may be JPEGs losslessly recompressed as JPEG XL: hand on the
+// original JPEG, rebuilt byte for byte, so every decode below sees JPEG. Named
+// paintings are rebuilt once and kept while the cache has room (decodes run on
+// worker threads, hence the lock).
+QByteArray jpegFromJxlBytes(const QString& cacheName, const QByteArray& jxl) {
+    static QMutex lock;
+    static QCache<QString, QByteArray> rebuilt(96 * 1024);  // KiB
+    if (!cacheName.isEmpty()) {
+        const QMutexLocker locked(&lock);
+        if (const QByteArray* hit = rebuilt.object(cacheName)) return *hit;
+    }
+    std::vector<std::uint8_t> jpeg;
+    if (!comic_art::jpegFromJxl(reinterpret_cast<const std::uint8_t*>(jxl.constData()), std::size_t(jxl.size()),
+                                64u * 1024 * 1024, jpeg))
+        return {};
+    QByteArray result(reinterpret_cast<const char*>(jpeg.data()), qsizetype(jpeg.size()));
+    if (!cacheName.isEmpty()) {
+        const QMutexLocker locked(&lock);
+        rebuilt.insert(cacheName, new QByteArray(result), qsizetype(result.size() / 1024) + 1);
+    }
+    return result;
+}
+
+QByteArray rawResourceBytes(const QString& name, const QByteArray& customBlob) {
+    // Imported planes are named by the hash of their bytes, so the name keys the cache too.
+    if (!customBlob.isEmpty()) return isJxlBytes(customBlob) ? jpegFromJxlBytes(name, customBlob) : customBlob;
+    const QResource res(QStringLiteral(":/classic/") + name);
+    if (!res.isValid()) return {};
+    QByteArray bytes = res.uncompressedData();
+    return isJxlBytes(bytes) ? jpegFromJxlBytes(name, bytes) : bytes;
+}
+
+// JPEG, or JPEG XL that rawResourceBytes rebuilds into JPEG.
 bool isJpegBytes(const QByteArray& data) {
+    if (isJxlBytes(data)) return true;
     if (data.size() < 3) return false;
     const auto* b = reinterpret_cast<const uchar*>(data.constData());
     return b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff;
@@ -754,6 +789,12 @@ QImage resampleGraySeparable(int sw, int sh, QSize dstSize, bool keepTinyPositiv
 }
 
 QSize peekImageSize(const uchar* data, qsizetype len) {
+    if (data && comic_art::isJxl(data, std::size_t(std::max<qsizetype>(len, 0)))) {
+        std::uint32_t w = 0, h = 0;
+        if (comic_art::jxlSize(data, std::size_t(len), w, h) && w <= std::uint32_t(maxDim) && h <= std::uint32_t(maxDim))
+            return QSize(int(w), int(h));
+        return {};
+    }
     if (!data || len < 26) return {};
     if (data[0] == 'B' && data[1] == 'M') {
         const int32_t w = readLES32(data + 18);

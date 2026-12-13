@@ -6,3 +6,4 @@ option(
 )
 option('armor_zig', type: 'string', value: 'zig', description: 'Zig 0.17.0 executable for ArmorTLS')
 option('armor_target', type: 'string', value: '', description: 'Zig target triple for cross-compiling ArmorTLS')
+option('jxl_root', type: 'string', value: '', description: 'Unpacked libjxl release (include, lib, bin) when pkg-config cannot find libjxl')

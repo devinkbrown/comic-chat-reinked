@@ -2,6 +2,7 @@
 // scripts/build_art_resources.py bundles, and installed art must appear,
 // survive a restart and never crash on a damaged file.
 #include "../art_import.h"
+#include "../jxl_jpeg.h"
 #include "../classic_art.h"
 #include <QApplication>
 #include <QCoreApplication>
@@ -105,7 +106,10 @@ void compare(const QJsonObject& catalog, const QString& file, const QString& key
         const QString hash = QString::fromLatin1(QCryptographicHash::hash(it.value(), QCryptographicHash::Sha256).toHex()) + ".bmp";
         if (hash != it.key()) return failed(file + ": plane " + it.key() + " hashes to " + hash);
         const QString painting = ":/classic/" + it.key().chopped(4) + ".jpg";
-        if (QFile::exists(painting) ? !closeTo(it.value(), painting) : readAll(":/classic/" + it.key()) != it.value())
+        // An 8x painting (JPEG or JPEG XL) is the bundle's byte for byte; a 4x one
+        // the bundle made JPEG from its bitmap only matches it closely.
+        if (QFile::exists(painting) ? readAll(painting) != it.value() && !closeTo(it.value(), painting)
+                                    : readAll(":/classic/" + it.key()) != it.value())
             return failed(file + ": plane " + it.key() + " differs from the bundle");
     }
     std::printf("ok: %s matches %s (%lld records, %lld planes)\n", qUtf8Printable(file), qUtf8Printable(key),
@@ -139,9 +143,10 @@ void appendLE32(QByteArray& b, quint32 v) {
     for (int i = 0; i < 4; ++i) b.append(char((v >> (8 * i)) & 0xff));
 }
 
-// Rewrites an AVB's CCHAT-Z3 detail paintings into CCHAT-J3 (raw JPEG bytes)
-// using the bundled JPEGs so the imported character stores JPEG bytes under
-// a .bmp plane name and must draw identically to the bundled character.
+// Rewrites an AVB's CCHAT-Z3 detail paintings (using the bundled JPEGs) and its
+// CCHAT-X3 ones (rebuilding the JPEG each recompresses) into CCHAT-J3 raw JPEG
+// planes, so the imported character stores JPEG bytes under a .bmp plane name
+// and must draw identically to the bundled character.
 QByteArray convertZ3ToJ3(QByteArray copy, const ArtPack& bundled, int& replaced) {
     replaced = 0;
     qsizetype pos = 6;
@@ -183,10 +188,20 @@ QByteArray convertZ3ToJ3(QByteArray copy, const ArtPack& bundled, int& replaced)
                     if (off + 6 <= copy.size() && copy.mid(off, 2) == "BM") {
                         const quint32 legacySize = readLE32(copy, off + 2);
                         const qsizetype detailAt = off + legacySize;
-                        if (detailAt + 20 <= copy.size() && copy.mid(detailAt, 8) == "CCHAT-Z3") {
+                        const QByteArray marker = detailAt + 20 <= copy.size() ? copy.mid(detailAt, 8) : QByteArray{};
+                        if (marker == "CCHAT-Z3" || marker == "CCHAT-X3") {
                             const auto& poses = isFace ? bundled.faces : bundled.bodies;
-                            if (idx < poses.size() && !poses[idx].drawingHD.isEmpty()) {
-                                const QByteArray jpeg = readAll(":/classic/" + poses[idx].drawingHD);
+                            if (marker == "CCHAT-X3" || (idx < poses.size() && !poses[idx].drawingHD.isEmpty())) {
+                                QByteArray jpeg;
+                                if (marker == "CCHAT-X3") {
+                                    const QByteArray jxl = copy.mid(detailAt + 20, readLE32(copy, detailAt + 16));
+                                    std::vector<std::uint8_t> rebuilt;
+                                    if (comic_art::jpegFromJxl(reinterpret_cast<const std::uint8_t*>(jxl.constData()),
+                                                               std::size_t(jxl.size()), 64u << 20, rebuilt))
+                                        jpeg = QByteArray(reinterpret_cast<const char*>(rebuilt.data()), qsizetype(rebuilt.size()));
+                                } else {
+                                    jpeg = readAll(":/classic/" + poses[idx].drawingHD);
+                                }
                                 if (jpeg.startsWith("\xff\xd8\xff")) {
                                     const qsizetype newOff = copy.size();
                                     copy.append(copy.mid(off, legacySize));
@@ -245,73 +260,79 @@ int main(int argc, char** argv) {
     if (!inks(art, "customanna")) failed("the installed character's icon draws nothing");
     if (art.select("customanna", {}).body < 0) failed("the installed character has no pose");
 
-    // Finding 1 / Test (a): an imported character with CCHAT-J3 JPEG paintings
-    // stored under .bmp plane names must decode by content and draw identically
+    // Finding 1 / Test (a): imported characters with 8x JPEG paintings, stored
+    // as CCHAT-J3 (raw JPEG) or as shipped in CCHAT-X3 (JPEG XL rebuilding the
+    // JPEG), must decode to JPEG bytes under .bmp plane names and draw identically
     // to the bundled character (both synchronously and via prepare()).
     {
         const ArtPack* bundledAnna = art.avatarPack("anna");
         int replaced = 0;
-        QByteArray j3Bytes = bundledAnna ? convertZ3ToJ3(anna, *bundledAnna, replaced) : QByteArray{};
-        if (bundledAnna && replaced == 0 && anna.count("CCHAT-J3") >= 2) {
-            j3Bytes = anna;  // her paintings are 8x JPEG already: import the file as it is
-            replaced = int(anna.count("CCHAT-J3"));
-        }
-        if (!bundledAnna || replaced < 2) {
-            failed("could not construct CCHAT-J3 test copy of anna.avb");
-        } else {
+        const QByteArray j3Bytes = bundledAnna ? convertZ3ToJ3(anna, *bundledAnna, replaced) : QByteArray{};
+        if (!bundledAnna || replaced < 2) failed("could not construct CCHAT-J3 test copy of anna.avb");
+        if (anna.count("CCHAT-X3") < 2) failed("anna.avb has no CCHAT-X3 paintings to import as shipped");
+        if (j3Bytes.count("CCHAT-X3") != 0 && j3Bytes.count("CCHAT-J3") < 2) failed("the CCHAT-J3 copy kept JPEG XL planes");
+        const std::pair<QString, QByteArray> variants[] = {{QStringLiteral("j3anna"), j3Bytes}, {QStringLiteral("x3anna"), anna}};
+        for (const auto& [variant, variantBytes] : variants) {
+            if (variantBytes.isEmpty()) continue;
+            const QString label = variant == "j3anna" ? QStringLiteral("CCHAT-J3") : QStringLiteral("CCHAT-X3");
             QString decodeErr;
-            const auto j3Decoded = art_import::decode(j3Bytes, "j3anna", &decodeErr);
-            if (!j3Decoded) {
-                failed("art_import::decode failed on CCHAT-J3 copy: " + decodeErr);
+            const auto decoded = art_import::decode(variantBytes, variant, &decodeErr);
+            if (!decoded) {
+                failed("art_import::decode failed on " + label + " copy: " + decodeErr);
             } else {
+                // As shipped, the painting stays JPEG XL until it is drawn.
+                const auto painting = [&](const QByteArray& b) {
+                    return variant == "j3anna" ? b.startsWith("\xff\xd8\xff")
+                                               : comic_art::isJxl(reinterpret_cast<const std::uint8_t*>(b.constData()), std::size_t(b.size()));
+                };
                 bool foundJpegUnderBmp = false;
-                for (auto it = j3Decoded->blobs.cbegin(); it != j3Decoded->blobs.cend(); ++it) {
-                    if (it.key().endsWith(".bmp") && it.value().startsWith("\xff\xd8\xff")) {
+                for (auto it = decoded->blobs.cbegin(); it != decoded->blobs.cend(); ++it) {
+                    if (it.key().endsWith(".bmp") && painting(it.value())) {
                         foundJpegUnderBmp = true;
                         break;
                     }
                 }
-                if (!foundJpegUnderBmp) failed("CCHAT-J3 copy did not store JPEG bytes under a .bmp plane name");
+                if (!foundJpegUnderBmp) failed(label + " copy did not store its painting under a .bmp plane name");
             }
-            const QString j3Path = temp.filePath("j3anna.avb");
-            if (!write(j3Path, j3Bytes)) failed("could not write j3anna.avb");
-            const QString j3Name = art.installArt(j3Path, &error);
-            if (j3Name != "j3anna") {
-                failed("installArt(j3anna.avb) failed: " + error);
-            } else {
-                auto renderActor = [&](ClassicArt& a, const QString& who, const char* expr, bool usePrepare) {
-                    const ArtActor actor = a.select(who, classicExpressions(expr));
-                    QImage img(520, 440, QImage::Format_RGB32);
-                    img.setDevicePixelRatio(2.0);
-                    img.fill(QColor(91, 137, 183));
-                    if (usePrepare) {
-                        ClassicArt::Prefetch pf;
-                        pf.portraits << who;
-                        pf.actors.push_back({actor, {0, 0, 260, 220}, 2.0});
-                        a.prepare(pf);
-                    }
-                    QPainter p(&img);
-                    a.drawActor(p, actor, {0, 0, 260, 220});
-                    p.end();
-                    return img;
-                };
-                for (const bool usePrepare : {false, true}) {
-                    ClassicArt fresh;
-                    for (const char* expr : {"", ":-)", ":(", "!!!"}) {
-                        const QImage bundledImg = renderActor(fresh, "anna", expr, usePrepare);
-                        const QImage importedImg = renderActor(fresh, "j3anna", expr, usePrepare);
-                        if (bundledImg != importedImg)
-                            failed(QStringLiteral("CCHAT-J3 imported character differs from bundled anna (expr='%1', prepare=%2)")
-                                       .arg(expr).arg(usePrepare ? 1 : 0));
-                    }
-                    QImage bIcon(128, 128, QImage::Format_RGB32), jIcon(128, 128, QImage::Format_RGB32);
-                    bIcon.fill(Qt::black); jIcon.fill(Qt::black);
-                    { QPainter p(&bIcon); fresh.drawIcon(p, "anna", QRectF(0, 0, 128, 128)); }
-                    { QPainter p(&jIcon); fresh.drawIcon(p, "j3anna", QRectF(0, 0, 128, 128)); }
-                    if (bIcon != jIcon)
-                        failed(QStringLiteral("CCHAT-J3 imported portrait differs from bundled anna (prepare=%1)")
-                                   .arg(usePrepare ? 1 : 0));
+            const QString path = temp.filePath(variant + ".avb");
+            if (!write(path, variantBytes)) failed("could not write " + variant + ".avb");
+            const QString installed = art.installArt(path, &error);
+            if (installed != variant) {
+                failed("installArt(" + variant + ".avb) failed: " + error);
+                continue;
+            }
+            auto renderActor = [&](ClassicArt& a, const QString& who, const char* expr, bool usePrepare) {
+                const ArtActor actor = a.select(who, classicExpressions(expr));
+                QImage img(520, 440, QImage::Format_RGB32);
+                img.setDevicePixelRatio(2.0);
+                img.fill(QColor(91, 137, 183));
+                if (usePrepare) {
+                    ClassicArt::Prefetch pf;
+                    pf.portraits << who;
+                    pf.actors.push_back({actor, {0, 0, 260, 220}, 2.0});
+                    a.prepare(pf);
                 }
+                QPainter p(&img);
+                a.drawActor(p, actor, {0, 0, 260, 220});
+                p.end();
+                return img;
+            };
+            for (const bool usePrepare : {false, true}) {
+                ClassicArt fresh;
+                for (const char* expr : {"", ":-)", ":(", "!!!"}) {
+                    const QImage bundledImg = renderActor(fresh, "anna", expr, usePrepare);
+                    const QImage importedImg = renderActor(fresh, variant, expr, usePrepare);
+                    if (bundledImg != importedImg)
+                        failed(QStringLiteral("%1 imported character differs from bundled anna (expr='%2', prepare=%3)")
+                                   .arg(label, expr).arg(usePrepare ? 1 : 0));
+                }
+                QImage bIcon(128, 128, QImage::Format_RGB32), jIcon(128, 128, QImage::Format_RGB32);
+                bIcon.fill(Qt::black); jIcon.fill(Qt::black);
+                { QPainter p(&bIcon); fresh.drawIcon(p, "anna", QRectF(0, 0, 128, 128)); }
+                { QPainter p(&jIcon); fresh.drawIcon(p, variant, QRectF(0, 0, 128, 128)); }
+                if (bIcon != jIcon)
+                    failed(QStringLiteral("%1 imported portrait differs from bundled anna (prepare=%2)")
+                               .arg(label).arg(usePrepare ? 1 : 0));
             }
         }
     }

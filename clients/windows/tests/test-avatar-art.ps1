@@ -15,6 +15,12 @@ try {
     $libs = 'uuid.lib secur32.lib comctl32.lib ole32.lib oleaut32.lib oldnames.lib wsock32.lib shell32.lib winmm.lib imm32.lib winspool.lib comdlg32.lib oledlg.lib wininet.lib iphlpapi.lib crypt32.lib advapi32.lib ntdll.lib'.Split(' ')
     # The art's zlib decompression comes from ArmorTLS (armortls/inflate.zig).
     $libs += 'x64\Release\comic_chat_armor.lib'
+    # The 8x paintings are JPEG XL rebuilding JPEG: chat.mak takes libjxl from
+    # JXL_ROOT and copies its DLLs to x64\Release. Without them the probe would
+    # quietly draw the base art, so put them beside it.
+    if (!$env:JXL_ROOT) { throw 'Set JXL_ROOT to an unpacked libjxl x64 Windows release.' }
+    $libs += @((Join-Path $env:JXL_ROOT 'lib\jxl.lib'), 'delayimp.lib', '/DELAYLOAD:jxl.dll')
+    Get-ChildItem x64\Release\*.dll | Copy-Item -Destination $run.FullName
     $linkArgs = @('/nologo', '/subsystem:console', '/machine:AMD64', '/force:multiple', '/incremental:no',
         '/nodefaultlib:libc', "/libpath:$($env:VCToolsInstallDir)ATLMFC\lib\spectre\x64", "/out:$probe", $obj)
     $linkArgs += @(Get-ChildItem x64\Release\*.obj | ForEach-Object FullName)

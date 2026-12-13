@@ -43,13 +43,29 @@ JPEG's byte count and the JPEG. At 8x a JPEG is about a fifth of the zlib plane.
 Qt clients bundle it as it is; the Windows renderer decodes it with the Windows
 Imaging Component.
 
+The shipped 8x paintings use marker `CCHAT-X3` instead: the same header, then that
+JPEG losslessly recompressed as JPEG XL (`cjxl --lossless_jpeg=1`), about a fifth
+smaller again. Every client rebuilds the original JPEG, byte for byte, with libjxl
+(`clients/portable/jxl_jpeg.cpp`) and decodes it as before, so the pictures are
+exactly the JPEG paintings. The Windows client delay-loads `jxl.dll` and draws the
+base BMP if it is missing. Building needs libjxl: pkg-config's `libjxl`, or on
+Windows an unpacked libjxl release named by `JXL_ROOT` (nmake), `-Djxl_root`
+(Meson) or `-DJXL_ROOT` (CMake). The Python art scripts read X3 planes back as
+the JPEG with libjxl's `djxl`, on `PATH` or in the folder `JXL_TOOLS` names.
+
+`scripts/recompress-art.py` turns `CCHAT-J3` planes into `CCHAT-X3`, keeping a
+plane only if `djxl` gives back the identical JPEG and checking every pose of the
+rewritten file against the original. Run it after a tool writes new J3 planes;
+planes already in X3 are left alone.
+
 Pixels are in bottom-up rows padded to four bytes. Mask bit 0 is black and bit 1 is white. Use `--raw-detail` to reproduce the uncompressed format for earlier HD-capable builds.
 
 ## 8x paintings
 
 `scripts/redraw-8x.py` redraws every 4x painting at 8x with Codex's astra
 model, in tiles that add only fine detail to the existing painting, and writes
-them back as `CCHAT-J3` planes with 8x masks; see its help for the steps.
+them back as `CCHAT-J3` planes with 8x masks; see its help for the steps. Run
+`scripts/recompress-art.py` afterwards to store them as `CCHAT-X3`.
 Rebuilding a character from `assets/remastered` brings it back to 4x.
 
 The 8x white outline is redrawn at an even width around the figure, as wide

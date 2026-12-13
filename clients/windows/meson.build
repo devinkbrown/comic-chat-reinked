@@ -48,6 +48,15 @@ foreach name : ['crypt32', 'advapi32', 'ntdll']
   armor_system += cpp.find_library(name)
 endforeach
 libs = armor_system
+# The 8x paintings are JPEGs losslessly recompressed as JPEG XL; jxl.dll is
+# delay-loaded so a missing DLL costs only the detail planes.
+jxl_root = get_option('jxl_root')
+if jxl_root == '' or not fs.is_dir(jxl_root / 'include/jxl')
+  error('Set -Djxl_root to an unpacked libjxl x64 Windows release (jxl-x64-windows.zip).')
+endif
+jxl_dlls = ['jxl.dll', 'jxl_cms.dll', 'brotlicommon.dll', 'brotlidec.dll', 'brotlienc.dll']
+libs += [cpp.find_library('jxl', dirs: jxl_root / 'lib'), cpp.find_library('delayimp')]
+includes_jxl = include_directories(jxl_root / 'include')
 bridge_link = []
 if ui != 'base'
   qt = dependency('qt6', modules: ['Core', 'Gui', 'Widgets', 'Network'], version: '>=6.2')
@@ -104,8 +113,8 @@ scripting = static_library('comic_mfc_script',
   run_command(python, inputs, 'scripting', files('chat.mak'), check: true).stdout().strip().split('\n'),
   cpp_args: flags + ['/EHsc'])
 link_targets += scripting
-native_deps = declare_dependency(include_directories: includes, dependencies: libs, link_with: link_targets,
-  link_args: ['/FORCE:MULTIPLE', '/NODEFAULTLIB:libc', '/LIBPATH:' + mfc_lib] + bridge_link + optimize_link)
+native_deps = declare_dependency(include_directories: [includes, includes_jxl], dependencies: libs, link_with: link_targets,
+  link_args: ['/FORCE:MULTIPLE', '/NODEFAULTLIB:libc', '/LIBPATH:' + mfc_lib, '/DELAYLOAD:jxl.dll'] + bridge_link + optimize_link)
 app = executable('CChat', sources, midl[0], midl[1], resources, dependencies: native_deps,
   c_args: flags, cpp_args: cpp_flags, link_depends: manifest,
   link_args: ['/MANIFEST:EMBED', '/MANIFESTINPUT:' + manifest[0].full_path()], win_subsystem: 'windows', install: true)
@@ -151,3 +160,9 @@ install_subdir('artpack1', install_dir: get_option('bindir') / 'ArtPack1',
 license_dir = get_option('datadir') / 'licenses/comic-chat-mfc'
 install_data('../../LICENSE', install_dir: license_dir)
 install_data('../../armortls/onyx/LICENSE', install_dir: license_dir, rename: 'Onyx-LICENSE.txt')
+foreach dll : jxl_dlls
+  install_data(jxl_root / 'bin' / dll, install_dir: get_option('bindir'))
+endforeach
+foreach name : ['libjxl', 'brotli', 'highway', 'skcms']
+  install_data(jxl_root / 'licenses/LICENSE.' + name, install_dir: license_dir, rename: name + '-LICENSE.txt')
+endforeach

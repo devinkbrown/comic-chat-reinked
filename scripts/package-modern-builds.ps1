@@ -3,7 +3,9 @@ param(
     [string]$OutputDirectory,
     [string]$SourceRevision,
     [string]$SourceRepositoryUrl,
-    [Parameter(Mandatory = $true)][string]$ZigLicense
+    [Parameter(Mandatory = $true)][string]$ZigLicense,
+    # Unpacked libjxl x64 Windows release: CChat.exe rebuilds its JPEG XL paintings with jxl.dll.
+    [Parameter(Mandatory = $true)][string]$JxlRoot
 )
 
 Set-StrictMode -Version Latest
@@ -37,7 +39,14 @@ if (-not $SourceRepositoryUrl) {
     }
 }
 $SourceRepositoryUrl = $SourceRepositoryUrl.TrimEnd('/')
-foreach ($thirdPartyLicense in @($ZigLicense)) {
+$jxlDlls = @('jxl.dll', 'jxl_cms.dll', 'brotlicommon.dll', 'brotlidec.dll', 'brotlienc.dll')
+$jxlLicenses = @('libjxl', 'brotli', 'highway', 'skcms')
+foreach ($dll in $jxlDlls) {
+    if (-not (Test-Path -LiteralPath (Join-Path $JxlRoot "bin\$dll") -PathType Leaf)) {
+        throw "libjxl runtime is missing: $(Join-Path $JxlRoot "bin\$dll")"
+    }
+}
+foreach ($thirdPartyLicense in @($ZigLicense) + @($jxlLicenses | ForEach-Object { Join-Path $JxlRoot "licenses\LICENSE.$_" })) {
     if (-not (Test-Path -LiteralPath $thirdPartyLicense -PathType Leaf)) {
         throw "Required dependency license is missing: $thirdPartyLicense"
     }
@@ -119,6 +128,11 @@ foreach ($package in $packages) {
         Copy-Item -LiteralPath (Join-Path $repoRoot 'armortls') -Destination (Join-Path $packageDirectory 'ArmorTLS-source') -Recurse
         Copy-Item -LiteralPath (Join-Path $repoRoot 'armortls\onyx\LICENSE') -Destination (Join-Path $packageDirectory 'ArmorTLS-AGPL.txt')
         Copy-Item -LiteralPath $ZigLicense -Destination (Join-Path $packageDirectory 'Zig-LICENSE.txt')
+        # The 8x paintings are JPEGs losslessly recompressed as JPEG XL.
+        foreach ($dll in $jxlDlls) { Copy-Item -LiteralPath (Join-Path $JxlRoot "bin\$dll") -Destination $packageDirectory }
+        foreach ($name in $jxlLicenses) {
+            Copy-Item -LiteralPath (Join-Path $JxlRoot "licenses\LICENSE.$name") -Destination (Join-Path $packageDirectory "$name-LICENSE.txt")
+        }
     }
     foreach ($runtimeFile in $package.RuntimeFiles) {
         $runtimePath = Join-Path $repoRoot $runtimeFile

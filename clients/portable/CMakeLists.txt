@@ -162,8 +162,26 @@ if(COMIC_CHAT_BUILD_QT_APP)
         add_custom_target(build_classic_art DEPENDS "${art_bundle}")
         # art_import.cpp reads users' own .avb and .bgb files at run time; ArmorTLS
         # inflates their zlib planes (armortls/inflate.zig), so no separate zlib.
-        add_library(comic_chat_art STATIC classic_art.cpp art_import.cpp)
+        # The 8x paintings are JPEGs losslessly recompressed as JPEG XL; libjxl
+        # rebuilds the original JPEG (jxl_jpeg.cpp). pkg-config finds libjxl,
+        # or on Windows JXL_ROOT names an unpacked libjxl release.
+        set(JXL_ROOT "" CACHE PATH "Unpacked libjxl release (include, lib, bin) when pkg-config cannot find libjxl")
+        if(JXL_ROOT)
+            add_library(comic_chat_jxl SHARED IMPORTED)
+            set_target_properties(comic_chat_jxl PROPERTIES
+                IMPORTED_IMPLIB "${JXL_ROOT}/lib/jxl.lib" IMPORTED_LOCATION "${JXL_ROOT}/bin/jxl.dll"
+                INTERFACE_INCLUDE_DIRECTORIES "${JXL_ROOT}/include")
+            # The app and tests run from the build directory.
+            file(GLOB jxl_runtime "${JXL_ROOT}/bin/jxl.dll" "${JXL_ROOT}/bin/jxl_cms.dll" "${JXL_ROOT}/bin/brotli*.dll")
+            file(COPY ${jxl_runtime} DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
+        else()
+            find_package(PkgConfig REQUIRED)
+            pkg_check_modules(JXL REQUIRED IMPORTED_TARGET libjxl)
+            add_library(comic_chat_jxl ALIAS PkgConfig::JXL)
+        endif()
+        add_library(comic_chat_art STATIC classic_art.cpp art_import.cpp jxl_jpeg.cpp)
         target_link_libraries(comic_chat_art PUBLIC comic_chat_woodring comic_chat_armor Threads::Threads)
+        target_link_libraries(comic_chat_art PRIVATE comic_chat_jxl)
         add_dependencies(comic_chat_art build_classic_art)
         target_link_libraries(comic_chat_art PUBLIC comic_chat_textpose Qt6::Gui)
         add_executable(comic-chat-portable main.cpp qt_dialogs.cpp protected_room.cpp fast_connect.cpp)

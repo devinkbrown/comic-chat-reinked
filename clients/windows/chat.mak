@@ -56,6 +56,14 @@ PYTHON=python
 ARMOR_ZIG=zig
 ARMORTLS_LIB=$(OUTDIR)\comic_chat_armor.lib
 
+# The 8x paintings are JPEGs losslessly recompressed as JPEG XL. JXL_ROOT is an
+# unpacked libjxl Windows release (include, lib, bin); jxl.dll is delay-loaded.
+!IF !DEFINED(JXL_ROOT)
+!ERROR Set JXL_ROOT to an unpacked libjxl x64 Windows release (jxl-x64-windows.zip).
+!ENDIF
+JXL_LINK="$(JXL_ROOT)\lib\jxl.lib" delayimp.lib /DELAYLOAD:jxl.dll
+JXL_DLLS=jxl.dll jxl_cms.dll brotlicommon.dll brotlidec.dll brotlienc.dll
+
 # Optional account-bound device review extension. Use its import library only in
 # a separate x64 output directory. The default MFC build has no Qt dependency.
 NATIVE_VARIANT=base
@@ -197,6 +205,7 @@ OBJS= $(VIEW_OBJ) $(NAV_OBJ) $(PAIR_OBJ) \
 	"$(INTDIR)\ircv3.obj" \
 	"$(INTDIR)\sysinfo.obj" \
 	"$(INTDIR)\floodguard.obj" \
+	"$(INTDIR)\jxl_jpeg.obj" \
 	"$(INTDIR)\scripting.obj" \
 	"$(INTDIR)\msl.obj" \
 	"$(INTDIR)\hashing.obj" \
@@ -351,6 +360,11 @@ icchat_i.c icchat.h : base\icchat.idl
 "$(INTDIR)\floodguard.obj" : ..\portable\floodguard.cpp ..\portable\floodguard.h
 	$(CPP) $(CPP_PROJ) ..\portable\floodguard.cpp
 
+"$(INTDIR)\jxl_jpeg.obj" : ..\portable\jxl_jpeg.cpp ..\portable\jxl_jpeg.h
+	$(CPP) $(SCRIPT_PROJ) /I "$(JXL_ROOT)\include" ..\portable\jxl_jpeg.cpp
+
+"$(INTDIR)\avbfile.obj" : ..\portable\jxl_jpeg.h
+
 "$(INTDIR)\scripting.obj" : ..\portable\scripting.cpp ..\portable\scripting.h ..\portable\msl.h ..\portable\script_api.h ..\portable\script_process.h ..\portable\ircv3.h
 	$(CPP) $(SCRIPT_PROJ) ..\portable\scripting.cpp
 
@@ -372,8 +386,9 @@ icchat_i.c icchat.h : base\icchat.idl
 
 "$(OUTDIR)\CChat.exe" : "$(INTDIR)" chat.mak chat-dpi.manifest icchat.h $(OBJS) $(ARMORTLS_DEP)
 	$(LINK32) @<<
-$(LINK32_FLAGS) $(OBJS) $(ARMORTLS_INPUT) $(REVIEW_LINK)
+$(LINK32_FLAGS) $(OBJS) $(ARMORTLS_INPUT) $(REVIEW_LINK) $(JXL_LINK)
 <<
+	for %%D in ($(JXL_DLLS)) do copy /y "$(JXL_ROOT)\bin\%%D" "$(OUTDIR)" >nul
 
 # ---- Static ArmorTLS adapter (Zig 0.17.0) ----
 # Always rebuild so edits anywhere in the vendored Zig sources are picked up.

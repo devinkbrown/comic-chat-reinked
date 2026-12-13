@@ -1,4 +1,5 @@
 #include "../comic_canvas.h"
+#include "../jxl_jpeg.h"
 #include <algorithm>
 #include <QApplication>
 #include <QCryptographicHash>
@@ -144,8 +145,19 @@ static int run(int argc, char** argv) {
             if (record.contains("drawing")) return 46;
             ++detailedBackdrops;
             const QString hdPath = ":/classic/" + record.value("drawingHD").toString();
+            // Bundled paintings may be JPEG XL that rebuilds the original JPEG.
+            QByteArray hdBytes;
+            if (QFile hdFile(hdPath); hdFile.open(QIODevice::ReadOnly)) hdBytes = hdFile.readAll();
+            if (comic_art::isJxl(reinterpret_cast<const std::uint8_t*>(hdBytes.constData()), std::size_t(hdBytes.size()))) {
+                std::vector<std::uint8_t> jpeg;
+                if (!comic_art::jpegFromJxl(reinterpret_cast<const std::uint8_t*>(hdBytes.constData()),
+                                            std::size_t(hdBytes.size()), 64u << 20, jpeg)) return 47;
+                hdBytes = QByteArray(reinterpret_cast<const char*>(jpeg.data()), qsizetype(jpeg.size()));
+            }
             const auto readAt = [&](QSize needed) -> QImage {
-                QImageReader reader(hdPath);
+                QBuffer hdBuffer(&hdBytes);
+                hdBuffer.open(QIODevice::ReadOnly);
+                QImageReader reader(&hdBuffer, "JPG");
                 const QSize full = reader.size();
                 if (full.isEmpty()) return {};
                 int denom = 1;
@@ -161,7 +173,9 @@ static int run(int argc, char** argv) {
                     reader.setScaledSize(QSize(std::max(1, full.width() / denom), std::max(1, full.height() / denom)));
                 return reader.read().convertToFormat(QImage::Format_RGB32);
             };
-            const QSize fullDetail = QImageReader(hdPath).size();
+            QBuffer hdBuffer(&hdBytes);
+            hdBuffer.open(QIODevice::ReadOnly);
+            const QSize fullDetail = QImageReader(&hdBuffer, "JPG").size();
             const int scale = fullDetail.width() / base.width();
             if (scale < 2 || fullDetail.height() != scale * base.height()) return 47;
             QImage nativeSize(base, QImage::Format_RGB32);
