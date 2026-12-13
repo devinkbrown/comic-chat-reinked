@@ -209,6 +209,17 @@ int main(int argc, char** argv) {
             coloured+=std::abs(qRed(p)-qGreen(p))>12 || std::abs(qGreen(p)-qBlue(p))>12;
         }
         if (coloured>40) ++remasteredHeads;
+        // On a dark list no head sits on a white box. Heads are outlined in
+        // white (up to 369 of 1600 pixels); a white box behind a whole-body
+        // character was 514 to 1289.
+        {
+            QImage dark(40,40,QImage::Format_RGB32); dark.fill(Qt::black);
+            QPainter d(&dark); art.drawIcon(d,name,dark.rect()); d.end();
+            int white=0;
+            for (int y=0;y<dark.height();++y) for (int x=0;x<dark.width();++x)
+                white+=std::min({qRed(dark.pixel(x,y)),qGreen(dark.pixel(x,y)),qBlue(dark.pixel(x,y))})>235;
+            if (white>440) { std::printf("%s head on a white box (%d white pixels)\n",qPrintable(name),white); return 29; }
+        }
         for (const auto* line : {"", "Hello!", "i will", "LOL", ":-)", ":(", ";)", "!!!", "You will"}) {
             const auto actor=art.select(name,classicExpressions(line),last);
             if (!actor.pack || actor.body<0) return 7;

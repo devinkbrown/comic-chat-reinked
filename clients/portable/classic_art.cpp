@@ -14,6 +14,7 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <numbers>
+#include <vector>
 
 namespace {
 float fileEmotion(int code) {
@@ -330,7 +331,33 @@ const QImage* ClassicArt::portrait(const QString& avatar, const ArtPack& pack) {
     if (auto it = portraits_.find(avatar); it != portraits_.end()) return it->second.isNull() ? nullptr : &it->second;
     QImage& out = portraits_[avatar];
     const int index = neutral(pack.faces, -1);
-    if (index < 0) return nullptr;
+    if (index < 0) {
+        // Whole-body characters have no separate head: cut their icon out of
+        // its white surround, as the 1996 list did by drawing it on white.
+        const QImage* icon = image(pack.icon);
+        if (!icon) return nullptr;
+        QImage cut = icon->convertToFormat(QImage::Format_ARGB32);
+        const int w = cut.width(), h = cut.height();
+        std::vector<QPoint> todo;
+        for (int x = 0; x < w; ++x) todo.insert(todo.end(), {QPoint(x, 0), QPoint(x, h - 1)});
+        for (int y = 0; y < h; ++y) todo.insert(todo.end(), {QPoint(0, y), QPoint(w - 1, y)});
+        while (!todo.empty()) {
+            const QPoint p = todo.back();
+            todo.pop_back();
+            if (p.x() < 0 || p.y() < 0 || p.x() >= w || p.y() >= h) continue;
+            QRgb& px = reinterpret_cast<QRgb*>(cut.scanLine(p.y()))[p.x()];
+            if (!qAlpha(px) || qMin(qRed(px), qMin(qGreen(px), qBlue(px))) < 235) continue;
+            px = 0;
+            todo.insert(todo.end(), {p + QPoint(1, 0), p - QPoint(1, 0), p + QPoint(0, 1), p - QPoint(0, 1)});
+        }
+        QRect inked;
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+                if (qAlpha(cut.pixel(x, y))) inked |= QRect(x, y, 1, 1);
+        if (inked.isEmpty()) return nullptr;
+        out = cut.copy(inked);
+        return &out;
+    }
     const ArtPose& face = pack.faces[index];
     const bool detail = !face.drawingHD.isEmpty();
     const QImage* drawing = image(detail ? face.drawingHD : face.drawing);
