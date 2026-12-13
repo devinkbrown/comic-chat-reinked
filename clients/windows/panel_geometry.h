@@ -186,13 +186,23 @@ struct Parts { Rect full, head, torso; };
 struct Dimensions { int width, height; };
 
 // CBodySingle::GetBodyBox bottom-aligns and truncates its scaled dimensions.
+// Every character stands the full height of its slot, whatever its pose: a
+// wide pose (an arm out, a wave) may spill sideways to this multiple of the
+// slot's width before it is shrunk. The 1996 client fitted the pose inside
+// the slot, so wide poses made a character shorter than the rest.
+constexpr double sideSpill = 1.25;
+
+inline double fullHeightScale(double width, double height, double artWidth, double artHeight) {
+    return (std::min)(height / artHeight, sideSpill * width / artWidth);
+}
+
 inline Rect bodyBox(Dimensions art, Rect target) {
     const int width = target.right - target.left;
     const int sign = target.bottom > target.top ? 1 : -1;
     const int height = sign * (target.bottom - target.top);
-    const double sx = double(width) / art.width, sy = double(height) / art.height;
-    const int fullWidth = sx <= sy ? width : int(sy * art.width);
-    const int fullHeight = sx <= sy ? int(sx * art.height) : height;
+    const double scale = fullHeightScale(width, height, art.width, art.height);
+    const int fullWidth = int(scale * art.width);
+    const int fullHeight = int(scale * art.height);
     const int x = target.left + (width-fullWidth)/2, y = target.top + height-fullHeight;
     return {x, y, x+fullWidth, y+sign*fullHeight};
 }
@@ -210,7 +220,7 @@ inline Parts bodyBox(Dimensions head, Dimensions torso, int offsetX, int offsetY
     const int sign = target.bottom > target.top ? 1 : -1;
     const int height = sign * (target.bottom - target.top);
     const int bw = bits.right - bits.left, bh = bits.bottom - bits.top;
-    const double scale = (std::min)(static_cast<double>(width) / bw, static_cast<double>(height) / bh);
+    const double scale = fullHeightScale(width, height, bw, bh);
     const int fw = rounded(scale * bw), fh = rounded(scale * bh);
     Parts out{};
     auto& full = out.full;
