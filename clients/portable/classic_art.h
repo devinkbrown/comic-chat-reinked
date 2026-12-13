@@ -59,6 +59,23 @@ public:
     // Loads files added to (or replaced in) customArtFolder() since this art
     // was read, such as another window's installArt. True when any were.
     bool refreshCustomArt();
+    struct Prefetch {
+        QStringList portraits;
+        struct Backdrop {
+            QString name;
+            QRect target;
+            classic_panel::Camera camera;
+            QSize physicalSize;
+        };
+        std::vector<Backdrop> backdrops;
+        struct Actor {
+            ArtActor actor;
+            classic_panel::Rect target;
+            qreal dpr{1.0};
+        };
+        std::vector<Actor> actors;
+    };
+    void prepare(const Prefetch& batch);
     ArtActor directed(const QString& avatar, const classic_wire::Display& display, bool matchingAvatar, ArtActor previous) const;
     void drawActor(QPainter& painter, const ArtActor& actor, classic_panel::Rect target, bool facingLeft = false);
     void drawBackdrop(QPainter& painter, const QString& name, QRect target, classic_panel::Camera camera);
@@ -76,12 +93,15 @@ private:
     QString loadCustomFile(const QString& file, QString* error);
     // Decoded planes, in KiB: an 8x (4K) plane alone is up to ~50 MB.
     QCache<QString,QImage> images_{768 * 1024};
+    // Pre-softened coverage masks (size-independent stage), in KiB.
+    QCache<QString,QImage> masks_{384 * 1024};
     std::map<QString,QImage> portraits_;
     // Drawings and white outlines scaled for the screen (enlarged poses).
     QCache<QString,QImage> sprites_{192 * 1024};
-    QImage coverage(const QString& plane, int upscale, QSize size);
+    const QImage* softMask(const QString& plane, int upscale);
     const QImage* outline(const QString& plane, int upscale, QSize size);
     const QImage* painting(const QString& name, QSize size, const QString& edge = {}, int upscale = 1);
+    QImage loadRaw(const QString& name) const;
     // Draws a pose with smooth edges; false when it is shown at original size
     // or has no remastered painting, which keep the 1996 raster operations.
     bool drawSmoothActor(QPainter& painter, const ArtActor& actor, QRect head, QRect body);

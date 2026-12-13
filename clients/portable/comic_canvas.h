@@ -240,8 +240,16 @@ public:
     const ClassicArt& artwork() const { return art; }
     // A character or backdrop file added to the user's art folder and to
     // this page (ClassicArt::installArt); other pages pick it up with refreshArt.
-    QString installArt(const QString& path, QString* error) { return art.installArt(path, error); }
-    bool refreshArt() { return art.refreshCustomArt(); }
+    QString installArt(const QString& path, QString* error) {
+        const QString name = art.installArt(path, error);
+        if (!name.isEmpty()) ++artRevision;
+        return name;
+    }
+    bool refreshArt() {
+        const bool changed = art.refreshCustomArt();
+        if (changed) ++artRevision;
+        return changed;
+    }
     // Called when someone arrives, leaves or is renamed.
     std::function<void()> castChanged;
     // The people in the room, in the order they arrived.
@@ -500,27 +508,127 @@ protected:
             painter.drawText(rect(), Qt::AlignCenter | Qt::TextWordWrap, "The Comic Chat artwork bundle could not be opened.");
             return;
         }
-        if (titleRect().intersects(event->rect())) {
+        // The target's own scale: a hidden canvas rendered into a high
+        // density image (the native apps) reports 1 for itself.
+        const qreal dpr = std::max(devicePixelRatioF(), std::abs(painter.deviceTransform().m11()));
+        const QRect titleBounds = titleRect();
+        const QRect titleVisible = titleBounds.intersected(event->rect());
+        bool titleNeedsDraw = false;
+        TitleStyle titleStyle;
+        if (!titleVisible.isEmpty()) {
+            const QStringList everyone = castNames(int(roster.size()));
+            const int shown = std::min<int>(9, int(everyone.size()));
+            QStringList shownCast, shownAvatars;
+            shownCast.reserve(shown);
+            shownAvatars.reserve(shown);
+            for (int i = 0; i < shown; ++i) {
+                shownCast.append(everyone.at(i));
+                shownAvatars.append(starAvatar(everyone.at(i).toCaseFolded()));
+            }
+            titleStyle = {
+                title, backdrop, self, font(), std::move(shownCast), std::move(shownAvatars),
+                cellSize, int(everyone.size()), nameColour, artRevision, dpr
+            };
+            titleNeedsDraw = cachedTitle.isNull() || titleStyle != cachedTitleStyle;
+        }
+        const PanelStyle panelStyle{
+            backdrop, font(), palette().color(QPalette::Highlight).rgb(),
+            namePlace, bubbles, cellSize, nameColour, nameTime, artRevision, dpr
+        };
+        if (panelStyle != cachedPanelStyle) {
+            panelCache.clear();
+            cachedPanelStyle = panelStyle;
+        }
+        // Batch-prefetch missing images/masks/sprites across CPU cores for any
+        // uncached visible panels or cover before rasterizing them.
+        ClassicArt::Prefetch prefetch;
+        if (titleNeedsDraw) {
+            prefetch.portraits = titleStyle.castAvatars;
+            prefetch.backdrops.push_back({backdrop, QRect(0, 0, cellSize, cellSize), {0, 1, false},
+                                          (QSizeF(cellSize, cellSize) * dpr).toSize()});
+        }
+        for (const auto& panel : panels) {
+            const QRect bounds(panel.x, panel.y, panel.height, panel.height);
+            if (bounds.intersected(event->rect()).isEmpty()) continue;
+            if (panelCache.contains(panel.id)) continue;
+            const auto [bodies, camera] = placedBodies(panel, bounds.size(), panel.speakers, panel.order);
+            prefetch.backdrops.push_back({backdrop, QRect(QPoint(0, 0), bounds.size()), camera,
+                                          (QSizeF(bounds.size()) * dpr).toSize()});
+            for (int n : panel.order) {
+                const auto& b = bodies[n];
+                prefetch.actors.push_back({segments[panel.actors[n]].actor,
+                                           {b.x, -b.top, b.x + b.width, -b.top + b.height}, dpr});
+            }
+        }
+        if (!prefetch.portraits.isEmpty() || !prefetch.backdrops.empty() || !prefetch.actors.empty())
+            art.prepare(prefetch);
+        auto blitTile = [&](const QRect& bounds, const QRect& visible, const QImage& tile) {
             painter.save();
-            painter.translate(titleRect().topLeft());
-            drawTitle(painter);
+            painter.setCompositionMode(QPainter::CompositionMode_Source);
+            painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+            const QTransform xf = painter.deviceTransform();
+            const QPoint srcPos = (QPointF(visible.topLeft() - bounds.topLeft()) * dpr).toPoint();
+            const QSize srcSize = (QSizeF(visible.size()) * dpr).toSize();
+            const QRect srcRect(srcPos, srcSize);
+            if (xf.type() <= QTransform::TxScale && xf.m11() > 0 && xf.m22() > 0 &&
+                qFuzzyCompare(xf.m11(), dpr) && qFuzzyCompare(xf.m22(), dpr) &&
+                tile.rect().contains(srcRect)) {
+                // Cancel the DPR scale so painter's deviceTransform becomes pure
+                // TxTranslate (1:1 physical pixels), hitting Qt's direct memcpy blit.
+                const QPoint dstPhys = (QPointF(visible.topLeft()) * dpr).toPoint();
+                painter.scale(1.0 / dpr, 1.0 / dpr);
+                const uchar* start = tile.constBits() + qsizetype(srcRect.y()) * tile.bytesPerLine()
+                                   + qsizetype(srcRect.x()) * (tile.depth() / 8);
+                QImage view(start, srcRect.width(), srcRect.height(), tile.bytesPerLine(), tile.format());
+                painter.drawImage(dstPhys, view);
+            } else if (visible == bounds) {
+                painter.drawImage(bounds.topLeft(), tile);
+            } else {
+                painter.drawImage(QRectF(visible), tile, QRectF(srcRect));
+            }
             painter.restore();
+        };
+        if (!titleVisible.isEmpty()) {
+            if (titleNeedsDraw) {
+                const QPoint origin = titleBounds.topLeft();
+                const QSize paddedSize = (titleBounds.size() + QSize(origin.x(), origin.y())) * dpr;
+                QImage padded(paddedSize.expandedTo(QSize(1, 1)), QImage::Format_RGB32);
+                padded.setDevicePixelRatio(dpr);
+                QPainter raster(&padded);
+                raster.setFont(painter.font());
+                raster.setRenderHints(painter.renderHints());
+                raster.translate(origin);
+                drawTitle(raster);
+                raster.end();
+                const QRect crop((QPointF(origin) * dpr).toPoint(), (QSizeF(titleBounds.size()) * dpr).toSize());
+                cachedTitle = padded.copy(crop);
+                cachedTitle.setDevicePixelRatio(dpr);
+                cachedTitleStyle = std::move(titleStyle);
+            }
+            blitTile(titleBounds, titleVisible, cachedTitle);
         }
         for (const auto& panel : panels) {
             const QRect bounds(panel.x,panel.y,panel.height,panel.height);
             const QRect visible = bounds.intersected(event->rect());
             if (visible.isEmpty()) continue;
-            // The target's own scale: a hidden canvas rendered into a high
-            // density image (the native apps) reports 1 for itself.
-            const qreal dpr = std::max(devicePixelRatioF(), std::abs(painter.deviceTransform().m11()));
-            QImage image((visible.size() * dpr).expandedTo(QSize(1,1)),QImage::Format_RGB32);
-            image.setDevicePixelRatio(dpr);
-            image.fill(Qt::white);
-            QPainter raster(&image);
-            raster.translate(bounds.topLeft()-visible.topLeft());
-            drawPanel(raster,panel,bounds.size());
-            raster.end();
-            painter.drawImage(visible.topLeft(),image);
+            const QImage* cached = panelCache.object(panel.id);
+            QImage fallback;
+            if (!cached) {
+                QImage image((bounds.size() * dpr).expandedTo(QSize(1,1)),QImage::Format_RGB32);
+                image.setDevicePixelRatio(dpr);
+                image.fill(Qt::white);
+                QPainter raster(&image);
+                drawPanel(raster,panel,bounds.size());
+                raster.end();
+                const int cost = int(image.sizeInBytes() / 1024) + 1;
+                if (panelCache.insert(panel.id, new QImage(image), cost)) {
+                    cached = panelCache.object(panel.id);
+                } else {
+                    fallback = std::move(image);
+                    cached = &fallback;
+                }
+            }
+            blitTile(bounds, visible, *cached);
         }
     }
 
@@ -538,12 +646,38 @@ private:
         int arrow{}, labelBottom{};
     };
     struct Panel {
+        quint64 id{};
         int first{}, count{}, x{}, y{}, height{};
         QVector<int> actors;
         QVector<Caption> captions;
         std::vector<classic_panel::Speaker> speakers;
         std::vector<int> order;
     };
+    struct PanelStyle {
+        QString backdrop;
+        QFont font;
+        QRgb highlight{};
+        int namePlace{}, bubbles{}, cellSize{};
+        bool nameColour{}, nameTime{};
+        quint64 artRev{};
+        qreal dpr{};
+        bool operator==(const PanelStyle&) const = default;
+    };
+    struct TitleStyle {
+        QString title, backdrop, self;
+        QFont font;
+        QStringList cast, castAvatars;
+        int cellSize{}, totalCast{};
+        bool nameColour{};
+        quint64 artRev{};
+        qreal dpr{};
+        bool operator==(const TitleStyle&) const = default;
+    };
+    quint64 nextPanelId{1}, artRevision{0};
+    QCache<quint64, QImage> panelCache{128 * 1024};
+    PanelStyle cachedPanelStyle;
+    QImage cachedTitle;
+    TitleStyle cachedTitleStyle;
     int namePlace{0};
     bool nameColour{true},nameTime{false};
     static constexpr int twips = 15; // 1440 TWIPS / 96 Qt logical pixels per inch.
@@ -1055,9 +1189,11 @@ private:
         if (appended && !panels.empty()) {
             start=panels.back().first;
             for (const auto& speaker:panels.back().speakers) neighbors.insert(speaker.avatar,speaker.last);
+            panelCache.remove(panels.back().id);
             panels.pop_back();
             appendSegments(messages.back(),w);
         } else {
+            panelCache.clear();
             panels.clear(); neighbors.clear(); segments.clear();
             for (const auto& message:messages) appendSegments(message,w);
         }
@@ -1076,13 +1212,18 @@ private:
                 if (!fresh) {
                     ++panel.count;
                     auto tentative=panel;
-                    if (fit(tentative,w,false)) panel=std::move(tentative);
+                    if (fit(tentative,w,false)) {
+                        panelCache.remove(panel.id);
+                        tentative.id = nextPanelId++;
+                        panel=std::move(tentative);
+                    }
                     else {--panel.count;fresh=true;}
                 }
             }
             if (fresh) {
                 if (!panels.empty()) rememberPanel(panels.back());
                 Panel panel;
+                panel.id = nextPanelId++;
                 panel.first=i;panel.count=1;panel.height=w;
                 const int index=int(panels.size())+1;
                 panel.x=18+(index%columns)*(w+gap);
