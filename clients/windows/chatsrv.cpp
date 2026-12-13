@@ -1963,6 +1963,11 @@ CAsyncSocket* pOtherSocket)
 	m_hSocket = INVALID_SOCKET;
 	pOtherSocket->m_hSocket = hSocket;
 	AttachHandle (hSocket, pOtherSocket, FALSE);
+	// When this was the thread's only socket, DetachHandle destroyed MFC's
+	// notification window and AttachHandle made a new one, but WinSock still
+	// posts this socket's events to the old window: the reply to MODE ISIRCX
+	// would never be read. Point the socket at the current window.
+	pOtherSocket->AsyncSelect (FD_READ | FD_WRITE | FD_OOB | FD_CLOSE);
 	#endif
 }
 
