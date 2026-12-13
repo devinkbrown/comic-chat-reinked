@@ -491,11 +491,11 @@ bool planeDarkBounds(const QString& name, const QByteArray& customBlob, QRectF& 
         const uint16_t bitCount = readLE16(b + 28);
         const uint32_t compression = readLE32(b + 30);
         if (biSize == 40 && planes == 1 && bitCount == 1 && compression == 0 &&
-            w > 0 && rawH != 0 && w <= maxDim && std::abs(qint64(rawH)) <= maxDim) {
+            w > 0 && rawH != 0 && rawH != std::numeric_limits<int32_t>::min()) {
             const bool bottomUp = rawH > 0;
             const int h = bottomUp ? rawH : -rawH;
-            const qsizetype stride = ((qsizetype(w) + 31) / 32) * 4;
-            if (qsizetype(offBits) + stride * h <= bytes.size()) {
+            const qint64 stride = ((qint64(w) + 31) / 32) * 4;
+            if (qint64(offBits) <= bytes.size() && stride <= (bytes.size() - qint64(offBits)) / h) {
                 outPlaneSize = QSize(w, h);
                 const bool bit0Dark = qGray(b[56], b[55], b[54]) < 128;
                 const bool bit1Dark = qGray(b[60], b[59], b[58]) < 128;
@@ -1135,6 +1135,38 @@ QImage buildPaintingImage(const QImage& source, QSize size, const QImage& cached
     return scaled;
 }
 
+struct U128 {
+    uint64_t hi{}, lo{};
+    static U128 mul64(uint64_t a, uint64_t b) {
+        const uint64_t a0 = a & 0xffffffffu, a1 = a >> 32;
+        const uint64_t b0 = b & 0xffffffffu, b1 = b >> 32;
+        const uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+        const uint64_t mid = (p00 >> 32) + (p01 & 0xffffffffu) + (p10 & 0xffffffffu);
+        return {p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32), (p00 & 0xffffffffu) | (mid << 32)};
+    }
+    void add(U128 v) { lo += v.lo; hi += v.hi + (lo < v.lo ? 1u : 0u); }
+    void sub(U128 v) { hi -= v.hi + (lo < v.lo ? 1u : 0u); lo -= v.lo; }
+    bool ge(U128 v) const { return hi > v.hi || (hi == v.hi && lo >= v.lo); }
+    bool isZero() const { return hi == 0 && lo == 0; }
+};
+
+uchar roundCoverageByte(U128 acc, U128 denom) {
+    if (acc.isZero()) return 0;
+    if (acc.ge(denom)) return 255;
+    // Exact half-up rounding of acc * 255 / denom; denom < 2^124 so 2*rem + acc < 3*denom < 2^126.
+    int q = 0;
+    U128 rem{};
+    for (int bit = 0; bit < 8; ++bit) {
+        rem.add(rem);
+        rem.add(acc);
+        q <<= 1;
+        while (rem.ge(denom)) { rem.sub(denom); ++q; }
+    }
+    rem.add(rem);
+    if (rem.ge(denom)) ++q;
+    return uchar(q == 0 ? 1 : q);
+}
+
 struct PortraitResult {
     QImage image;
     bool definitive{};
@@ -1323,25 +1355,41 @@ PortraitResult buildPortraitImage(const QImage& drawing, QImage mask, QImage aur
         }
     } else if (hasM && hasA && mask.size() != aura.size()) {
         // Exact 2D area-integrated coverage of (mask || aura) across arbitrary unequal
-        // plane dimensions via rational interval sweep (no nearest-neighbor distortion).
+        // plane dimensions using overflow-free integer boundary walks (no LCM, no float).
         cov = QImage(w, h, QImage::Format_Grayscale8);
         if (cov.isNull()) return {};
         const int mw = mask.width(), mh = mask.height();
         const int aw = aura.width(), ah = aura.height();
-        const qint64 rawXM = qint64(aw) * w, rawXA = qint64(mw) * w, rawXT = qint64(mw) * aw;
-        const qint64 gx = std::gcd(rawXM, std::gcd(rawXA, rawXT));
-        const qint64 stepXM = rawXM / gx, stepXA = rawXA / gx, stepXT = rawXT / gx;
-        const qint64 totalX = qint64(w) * stepXT;
+        const uint64_t pixEndX = uint64_t(mw) * uint64_t(aw);
+        const uint64_t stepXM  = uint64_t(w)  * uint64_t(aw);
+        const uint64_t stepXA  = uint64_t(w)  * uint64_t(mw);
+        const uint64_t pixEndY = uint64_t(mh) * uint64_t(ah);
+        const uint64_t stepYM  = uint64_t(h)  * uint64_t(ah);
+        const uint64_t stepYA  = uint64_t(h)  * uint64_t(mh);
+        const U128 denom = U128::mul64(pixEndX, pixEndY);
 
-        const qint64 rawYM = qint64(ah) * h, rawYA = qint64(mh) * h, rawYT = qint64(mh) * ah;
-        const qint64 gy = std::gcd(rawYM, std::gcd(rawYA, rawYT));
-        const qint64 stepYM = rawYM / gy, stepYA = rawYA / gy, stepYT = rawYT / gy;
-        const double denom = double(stepXT) * double(stepYT);
-
-        std::vector<double> stripX(static_cast<size_t>(w)), rowAcc(static_cast<size_t>(w));
+        std::vector<uint64_t> stripX(static_cast<size_t>(w));
+        std::vector<U128> rowAcc(static_cast<size_t>(w));
         int lastMy = -1, lastAy = -1;
+        auto rowEqual = [](const QImage& img, bool mono, int y0, int y1) {
+            if (y0 == y1) return true;
+            if (y0 < 0) return false;
+            const uchar* a = img.constScanLine(y0);
+            const uchar* b = img.constScanLine(y1);
+            const int pw = img.width();
+            if (mono) {
+                const int full = pw >> 3, tail = pw & 7;
+                if (full && std::memcmp(a, b, size_t(full)) != 0) return false;
+                return !tail || (((a[full] ^ b[full]) & uchar(0xffu << (8 - tail))) == 0);
+            }
+            return std::memcmp(a, b, size_t(pw) * sizeof(QRgb)) == 0;
+        };
         auto computeStrip = [&](int my, int ay) {
-            if (my == lastMy && ay == lastAy) return;
+            if (rowEqual(mask, mMono, lastMy, my) && rowEqual(aura, aMono, lastAy, ay)) {
+                lastMy = my;
+                lastAy = ay;
+                return;
+            }
             lastMy = my;
             lastAy = ay;
             const uchar* mb = mMono ? mask.constScanLine(my) : nullptr;
@@ -1350,51 +1398,50 @@ PortraitResult buildPortraitImage(const QImage& drawing, QImage mask, QImage aur
             const auto* ar = !aMono ? reinterpret_cast<const QRgb*>(aura.constScanLine(ay)) : nullptr;
             auto mAt = [&](int x) { return mMono ? ((mb[x >> 3] & (0x80 >> (x & 7))) ? mBit1 : mBit0) : (qGray(mr[x]) < 128); };
             auto aAt = [&](int x) { return aMono ? ((ab[x >> 3] & (0x80 >> (x & 7))) ? aBit1 : aBit0) : (qGray(ar[x]) < 128); };
-            qint64 xCur = 0, accX = 0;
-            int tx = 0, mx = 0, ax = 0;
-            qint64 nextXT = stepXT, nextXM = stepXM, nextXA = stepXA;
+            int mx = 0, ax = 0;
+            uint64_t nextXM = stepXM, nextXA = stepXA;
             bool inM = mAt(0), inA = aAt(0);
-            while (xCur < totalX) {
-                const qint64 xNext = std::min({nextXT, nextXM, nextXA});
-                if (inM || inA) accX += (xNext - xCur);
-                xCur = xNext;
-                if (xCur == nextXT) {
-                    stripX[size_t(tx++)] = double(accX);
-                    accX = 0;
-                    nextXT += stepXT;
+            for (int tx = 0; tx < w; ++tx) {
+                uint64_t xCur = 0, accX = 0;
+                while (xCur < pixEndX) {
+                    const uint64_t xNext = std::min({pixEndX, nextXM, nextXA});
+                    if (inM || inA) accX += xNext - xCur;
+                    xCur = xNext;
+                    if (xCur < pixEndX) {
+                        if (xCur == nextXM) { if (++mx < mw) inM = mAt(mx); nextXM += stepXM; }
+                        if (xCur == nextXA) { if (++ax < aw) inA = aAt(ax); nextXA += stepXA; }
+                    }
                 }
-                if (xCur == nextXM) {
-                    if (++mx < mw) inM = mAt(mx);
-                    nextXM += stepXM;
-                }
-                if (xCur == nextXA) {
-                    if (++ax < aw) inA = aAt(ax);
-                    nextXA += stepXA;
-                }
+                stripX[size_t(tx)] = accX;
+                if (nextXM == pixEndX) { if (++mx < mw) inM = mAt(mx); nextXM = stepXM; }
+                else nextXM -= pixEndX;
+                if (nextXA == pixEndX) { if (++ax < aw) inA = aAt(ax); nextXA = stepXA; }
+                else nextXA -= pixEndX;
             }
         };
+        int my = 0, ay = 0;
+        uint64_t nextYM = stepYM, nextYA = stepYA;
         for (int ty = 0; ty < h; ++ty) {
-            std::fill(rowAcc.begin(), rowAcc.end(), 0.0);
-            qint64 yCur = qint64(ty) * stepYT;
-            const qint64 yEnd = yCur + stepYT;
-            int my = int(yCur / stepYM), ay = int(yCur / stepYA);
-            qint64 nextYM = qint64(my + 1) * stepYM, nextYA = qint64(ay + 1) * stepYA;
-            while (yCur < yEnd) {
-                const qint64 yNext = std::min({yEnd, nextYM, nextYA});
-                const double dy = double(yNext - yCur);
+            std::fill(rowAcc.begin(), rowAcc.end(), U128{});
+            uint64_t yCur = 0;
+            while (yCur < pixEndY) {
+                const uint64_t yNext = std::min({pixEndY, nextYM, nextYA});
+                const uint64_t dy = yNext - yCur;
                 computeStrip(my, ay);
-                for (int x = 0; x < w; ++x) rowAcc[size_t(x)] += stripX[size_t(x)] * dy;
+                for (int x = 0; x < w; ++x)
+                    if (const uint64_t sx = stripX[size_t(x)]) rowAcc[size_t(x)].add(U128::mul64(sx, dy));
                 yCur = yNext;
-                if (yCur == nextYM) { ++my; nextYM += stepYM; }
-                if (yCur == nextYA) { ++ay; nextYA += stepYA; }
+                if (yCur < pixEndY) {
+                    if (yCur == nextYM) { ++my; nextYM += stepYM; }
+                    if (yCur == nextYA) { ++ay; nextYA += stepYA; }
+                }
             }
+            if (nextYM == pixEndY) { ++my; nextYM = stepYM; }
+            else nextYM -= pixEndY;
+            if (nextYA == pixEndY) { ++ay; nextYA = stepYA; }
+            else nextYA -= pixEndY;
             uchar* dst = cov.scanLine(ty);
-            for (int x = 0; x < w; ++x) {
-                const double acc = rowAcc[size_t(x)];
-                int iv = int((acc * 255.0) / denom + 0.5);
-                if (iv == 0 && acc > 0.0) iv = 1;
-                dst[x] = uchar(std::clamp(iv, 0, 255));
-            }
+            for (int x = 0; x < w; ++x) dst[x] = roundCoverageByte(rowAcc[size_t(x)], denom);
         }
     } else {
         const QSize sz = hasM ? mask.size() : aura.size();
@@ -1949,26 +1996,37 @@ void ClassicArt::prepare(const Prefetch& batch) {
             const QString drawKey = noteImage(drawName, face.size, drawNeed, hint);
             const QString mName = detail && !face.maskHD.isEmpty() ? face.maskHD : face.mask;
             const QString aName = detail && !face.auraHD.isEmpty() ? face.auraHD : face.aura;
-            const auto planeKiB = [&](const QString& plane) -> qsizetype {
-                if (plane.isEmpty()) return 0;
+            const auto planeMeta = [&](const QString& plane) -> std::pair<qsizetype, QSize> {
+                if (plane.isEmpty()) return {0, {}};
                 const QByteArray b = blobOf(plane);
                 if (!b.isEmpty()) {
                     const auto* d = reinterpret_cast<const uchar*>(b.constData());
                     const BmpHeaderInfo bmp = peekBmpInfo(d, b.size());
                     if (bmp.valid)
-                        return bmp.bitCount == 1 ? mono1KiB(bmp.width, bmp.height)
-                                                 : (bmp.bitCount == 32 ? rgb32KiB(bmp.width, bmp.height)
-                                                                       : rgb32KiB(bmp.width, bmp.height) * 2);
+                        return {bmp.bitCount == 1 ? mono1KiB(bmp.width, bmp.height)
+                                                  : (bmp.bitCount == 32 ? rgb32KiB(bmp.width, bmp.height)
+                                                                        : rgb32KiB(bmp.width, bmp.height) * 2),
+                                QSize(bmp.width, bmp.height)};
                     const QSize sz = peekImageSize(d, b.size());
-                    return sz.isEmpty() ? qsizetype(b.size() / 1024) + 1 : rgb32KiB(sz);
+                    return {sz.isEmpty() ? qsizetype(b.size() / 1024) + 1 : rgb32KiB(sz), sz};
                 }
                 const QResource res(QStringLiteral(":/classic/") + plane);
-                return res.isValid() && res.uncompressedSize() > 0 ? qsizetype(res.uncompressedSize() / 1024) + 1 : 64;
+                return {res.isValid() && res.uncompressedSize() > 0 ? qsizetype(res.uncompressedSize() / 1024) + 1 : 64, {}};
             };
+            const auto [mKiB, mSz] = planeMeta(mName);
+            const auto [aKiB, aSz] = planeMeta(aName);
             const qsizetype drawKiB = imgSpecs.value(drawKey).estKiB;
+            qint64 drawW = qint64(face.size.width) * std::max(1, hint);
+            if (const auto info = planeInfo_.constFind(drawName); info != planeInfo_.cend() && !info->size.isEmpty())
+                drawW = info->jpeg ? jpegDecodedSize(info->size, jpegDecodeDenom(info->size, drawNeed)).width() : info->size.width();
+            else if (const QImage* cached = images_.object(drawKey))
+                drawW = cached->width();
+            qsizetype sweepKiB = 0;
+            if (!mName.isEmpty() && !aName.isEmpty() && (mSz.isEmpty() || aSz.isEmpty() || mSz != aSz))
+                sweepKiB = qsizetype((drawW * qint64(sizeof(uint64_t) + sizeof(U128))) / 1024 + 1);
             const qsizetype extraKiB = (mName.isEmpty() && aName.isEmpty())
                 ? drawKiB
-                : ((drawKiB + 3) / 4 + 1) + std::max(planeKiB(mName) + planeKiB(aName), drawKiB);
+                : ((drawKiB + 3) / 4 + 1) + std::max(mKiB + aKiB + sweepKiB, drawKiB);
             portraitSpecs.push_back({avatar, drawKey, drawName, mName, aName, drawNeed, false, extraKiB});
         }
     }
