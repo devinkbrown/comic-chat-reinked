@@ -329,6 +329,8 @@ if(BUILD_TESTING)
         target_link_libraries(classic_art_test PRIVATE comic_chat_art Qt6::Widgets)
         add_test(NAME classic_art COMMAND classic_art_test)
         set_tests_properties(classic_art PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+        add_test(NAME classic_art_hidpi COMMAND classic_art_test)
+        set_tests_properties(classic_art_hidpi PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=2")
         # 4K comic page render benchmark, run by hand: not part of ctest.
         add_executable(comic_bench tests/comic_bench.cpp)
         target_link_libraries(comic_bench PRIVATE comic_chat_art Qt6::Widgets)

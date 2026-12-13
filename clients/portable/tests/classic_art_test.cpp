@@ -477,7 +477,7 @@ int main(int argc, char** argv) {
         const QRect pageRect(0, 0, 721, 600);
         const int xs[] = {0, 77, 193, 331, 517, 721};
         const int ys[] = {0, 83, 197, 361, 600};
-        for (const qreal dpr : {1.0, 1.25, 1.5, 2.0}) {
+        for (const qreal dpr : {0.75, 1.0, 1.25, 1.5, 2.0}) {
             const QSize phys = (QSizeF(pageRect.size()) * dpr).toSize();
             QImage full(phys, QImage::Format_RGB32);
             full.setDevicePixelRatio(dpr);
@@ -577,35 +577,185 @@ int main(int argc, char** argv) {
             return 66;
         }
 
-        // Finding 5: mask too large for masks_ cache must behave identically
-        // whether drawActor runs synchronously or after prepare().
+        // Finding 3 / 5: mask too large for prefetch mask budget must be skipped in
+        // prepare() and left to the synchronous path, producing identical output.
         ClassicArt syncArt, prefArt, okArt;
         syncArt.setCacheLimits(64 * 1024, 64, 64 * 1024);
         prefArt.setCacheLimits(64 * 1024, 64, 64 * 1024);
         const ArtActor aOk = okArt.select("anna", classicExpressions("LOL!"));
         const ArtActor aSync = syncArt.select("anna", classicExpressions("LOL!"));
         const ArtActor aPref = prefArt.select("anna", classicExpressions("LOL!"));
-        auto drawOne = [](ClassicArt& a, const ArtActor& actor, bool doPrepare) {
-            QImage img(520, 440, QImage::Format_RGB32);
+        auto drawOne = [](ClassicArt& a, const ArtActor& actor, bool doPrepare, classic_panel::Rect rect = {0, 0, 260, 220}) {
+            QImage img(rect.right * 2, rect.bottom * 2, QImage::Format_RGB32);
             img.setDevicePixelRatio(2.0);
             img.fill(QColor(91, 137, 183));
             if (doPrepare) {
                 ClassicArt::Prefetch pf;
-                pf.actors.push_back({actor, {0, 0, 260, 220}, 2.0});
+                pf.actors.push_back({actor, rect, 2.0});
                 a.prepare(pf);
             }
             QPainter p(&img);
-            a.drawActor(p, actor, {0, 0, 260, 220});
+            a.drawActor(p, actor, rect);
             p.end();
             return img;
         };
+        {
+            ClassicArt::Prefetch pf;
+            pf.actors.push_back({aPref, {0, 0, 260, 220}, 2.0});
+            prefArt.prepare(pf);
+            const auto stats = prefArt.cacheStats();
+            if (stats.masks != 0 || stats.sprites != 0) {
+                std::fprintf(stderr, "Oversized mask was built in prefetch (masks=%lld, sprites=%lld)\n",
+                             static_cast<long long>(stats.masks), static_cast<long long>(stats.sprites));
+                return 67;
+            }
+        }
         const QImage imOk = drawOne(okArt, aOk, false);
         const QImage imSync = drawOne(syncArt, aSync, false);
-        const QImage imPref = drawOne(prefArt, aPref, true);
+        const QImage imPref = drawOne(prefArt, aPref, false);
         if (imSync != imOk || imPref != imOk) {
             std::fprintf(stderr, "Oversized mask draw mismatch (sync==ok: %d, pref==ok: %d)\n",
                          int(imSync == imOk), int(imPref == imOk));
             return 67;
+        }
+
+        // Finding 2: a prefetch unit (outline + dependent paintings) exceeding the
+        // sprite budget must not be prefetched at all, while smaller units still are,
+        // and final synchronous output remains pixel-identical.
+        {
+            ClassicArt boundedArt;
+            boundedArt.setCacheLimits(64 * 1024, 64 * 1024, 40);
+            const ArtActor aBig = boundedArt.select("anna", classicExpressions("LOL!"));
+            ClassicArt::Prefetch pfBig;
+            pfBig.actors.push_back({aBig, {0, 0, 260, 220}, 2.0});
+            boundedArt.prepare(pfBig);
+            const auto sBig = boundedArt.cacheStats();
+            if (sBig.sprites != 0 || sBig.masks != 0 || sBig.images != 0) {
+                std::fprintf(stderr, "Oversized sprite unit was admitted to prefetch (img=%lld, mask=%lld, sprite=%lld)\n",
+                             static_cast<long long>(sBig.images), static_cast<long long>(sBig.masks),
+                             static_cast<long long>(sBig.sprites));
+                return 69;
+            }
+
+            // Mixed batch: tiny actor fits 40 KiB sprite budget, large actor does not.
+            ClassicArt::Prefetch pfMix;
+            pfMix.actors.push_back({aBig, {0, 0, 24, 24}, 2.0});
+            pfMix.actors.push_back({aBig, {0, 0, 260, 220}, 2.0});
+            boundedArt.prepare(pfMix);
+            const auto sMix = boundedArt.cacheStats();
+            if (sMix.sprites == 0 || sMix.spritesKiB > 40) {
+                std::fprintf(stderr, "Mixed prefetch violated sprite budget (sprites=%lld, spritesKiB=%lld)\n",
+                             static_cast<long long>(sMix.sprites), static_cast<long long>(sMix.spritesKiB));
+                return 70;
+            }
+            const QImage imBounded = drawOne(boundedArt, aBig, false);
+            if (imBounded != imOk) {
+                std::fprintf(stderr, "Skipped oversized unit synchronous draw mismatch\n");
+                return 71;
+            }
+
+            // Combined Outline + dependent Painting unit exceeding budget even when
+            // each individual sprite fits: a single-sprite budget rejects the 2-sprite unit.
+            const ArtPack* annaPack = art.avatarPack("anna");
+            if (annaPack && !annaPack->faces.isEmpty() && !annaPack->bodies.isEmpty()) {
+                ArtPack unitPack;
+                unitPack.flags = 1; // head draws mask outline + dependent painting
+                ArtPose head = annaPack->faces.front();
+                head.aura.clear();
+                head.auraHD.clear();
+                ArtPose body = annaPack->bodies.front();
+                body.aura.clear();
+                body.auraHD.clear();
+                body.mask.clear();
+                body.maskHD.clear();
+                unitPack.faces.push_back(head);
+                unitPack.bodies.push_back(body);
+                const ArtActor unitActor{&unitPack, 0, 0};
+                const auto parts = classic_panel::bodyBox(head.size, body.size,
+                                                          body.cx + head.dx - head.cx,
+                                                          body.cy + head.dy - head.cy,
+                                                          {0, 0, 400, 400});
+                const qsizetype headSpriteKiB = (qint64((parts.head.right - parts.head.left) * 2) *
+                                                 qint64((parts.head.bottom - parts.head.top) * 2) * 4) / 1024 + 1;
+                const qsizetype bodySpriteKiB = (qint64((parts.torso.right - parts.torso.left) * 2) *
+                                                 qint64((parts.torso.bottom - parts.torso.top) * 2) * 4) / 1024 + 1;
+                // Choose a budget > 1 head sprite (and < 2 head sprites, and < body sprite).
+                if (headSpriteKiB > 10 && bodySpriteKiB > headSpriteKiB + headSpriteKiB / 2) {
+                    const qsizetype tightBudget = headSpriteKiB + headSpriteKiB / 2;
+                    ClassicArt unitArt;
+                    unitArt.setCacheLimits(64 * 1024, 64 * 1024, tightBudget);
+                    ClassicArt::Prefetch pfUnit;
+                    pfUnit.actors.push_back({unitActor, {0, 0, 400, 400}, 2.0});
+                    unitArt.prepare(pfUnit);
+                    const auto sUnit = unitArt.cacheStats();
+                    if (sUnit.sprites != 0) {
+                        std::fprintf(stderr, "Combined outline+painting unit (%lld KiB) admitted under %lld KiB budget (sprites=%lld)\n",
+                                     static_cast<long long>(headSpriteKiB * 2), static_cast<long long>(tightBudget),
+                                     static_cast<long long>(sUnit.sprites));
+                        return 76;
+                    }
+                }
+            }
+        }
+
+        // Finding 6: sprite/outline cache keys include mask upscale (1 vs 4), so two
+        // poses sharing identical mask bytes (one as base mask, one as HD mask) never collide.
+        {
+            const ArtPack* annaPack = art.avatarPack("anna");
+            if (!annaPack || annaPack->bodies.isEmpty() ||
+                annaPack->bodies.front().drawingHD.isEmpty() || annaPack->bodies.front().mask.isEmpty()) {
+                std::fprintf(stderr, "Missing anna base mask for upscale cache-key test\n");
+                return 72;
+            }
+            const ArtPose& base = annaPack->bodies.front();
+            ArtPack synthPack;
+            synthPack.flags = 0;
+            ArtPose poseUp4 = base;
+            poseUp4.mask = base.mask;
+            poseUp4.maskHD.clear();
+            poseUp4.aura = base.mask;
+            poseUp4.auraHD.clear();
+            ArtPose poseUp1 = base;
+            poseUp1.mask.clear();
+            poseUp1.maskHD = base.mask;
+            poseUp1.aura.clear();
+            poseUp1.auraHD = base.mask;
+            synthPack.bodies.push_back(poseUp4);
+            synthPack.bodies.push_back(poseUp1);
+            const ArtActor actorUp4{&synthPack, -1, 0};
+            const ArtActor actorUp1{&synthPack, -1, 1};
+
+            ClassicArt ref4, ref1;
+            const QImage im4Ref = drawOne(ref4, actorUp4, false);
+            const QImage im1Ref = drawOne(ref1, actorUp1, false);
+            if (im4Ref == im1Ref) {
+                std::fprintf(stderr, "Expected upscale=4 and upscale=1 masks to differ\n");
+                return 73;
+            }
+
+            // Synchronous shared cache: drawing actorUp4 first must not poison actorUp1.
+            ClassicArt sharedSync;
+            const QImage im4Sync = drawOne(sharedSync, actorUp4, false);
+            const QImage im1Sync = drawOne(sharedSync, actorUp1, false);
+            if (im4Sync != im4Ref || im1Sync != im1Ref) {
+                std::fprintf(stderr, "Sprite/outline cache key collision on sync draw (up4=%d, up1=%d)\n",
+                             int(im4Sync == im4Ref), int(im1Sync == im1Ref));
+                return 74;
+            }
+
+            // Prefetched shared cache: batching both poses together must not collide.
+            ClassicArt sharedPref;
+            ClassicArt::Prefetch pf;
+            pf.actors.push_back({actorUp4, {0, 0, 260, 220}, 2.0});
+            pf.actors.push_back({actorUp1, {0, 0, 260, 220}, 2.0});
+            sharedPref.prepare(pf);
+            const QImage im4Pref = drawOne(sharedPref, actorUp4, false);
+            const QImage im1Pref = drawOne(sharedPref, actorUp1, false);
+            if (im4Pref != im4Ref || im1Pref != im1Ref) {
+                std::fprintf(stderr, "Sprite/outline cache key collision on prepare() (up4=%d, up1=%d)\n",
+                             int(im4Pref == im4Ref), int(im1Pref == im1Ref));
+                return 75;
+            }
         }
     }
 

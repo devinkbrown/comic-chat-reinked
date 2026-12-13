@@ -516,9 +516,13 @@ protected:
             painter.drawText(rect(), Qt::AlignCenter | Qt::TextWordWrap, "The Comic Chat artwork bundle could not be opened.");
             return;
         }
-        // The target's own scale: a hidden canvas rendered into a high
-        // density image (the native apps) reports 1 for itself.
-        const qreal dpr = std::max(devicePixelRatioF(), std::abs(painter.deviceTransform().m11()));
+        // Use the paint target's own physical scale rather than max(widget, target)
+        // so tiles match the destination 1:1 even when widget DPR != target DPR
+        // (e.g. a 2x Retina widget rendering into a 1x or 1.5x QImage).
+        const QTransform paintXf = painter.deviceTransform();
+        const qreal targetScale = std::max(std::hypot(paintXf.m11(), paintXf.m12()),
+                                           std::hypot(paintXf.m21(), paintXf.m22()));
+        const qreal dpr = targetScale > 0 ? targetScale : devicePixelRatioF();
         const QRect titleBounds = titleRect();
         const QRect titleVisible = titleBounds.intersected(event->rect());
         bool titleNeedsDraw = false;

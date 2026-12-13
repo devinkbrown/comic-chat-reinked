@@ -78,6 +78,11 @@ public:
     void prepare(const Prefetch& batch);
     // Bound cache capacities (in KiB), primarily for tests exercising eviction.
     void setCacheLimits(qsizetype imagesKiB, qsizetype masksKiB, qsizetype spritesKiB);
+    struct CacheStats {
+        qsizetype imagesKiB{}, masksKiB{}, spritesKiB{};
+        qsizetype images{}, masks{}, sprites{};
+    };
+    CacheStats cacheStats() const;
     ArtActor directed(const QString& avatar, const classic_wire::Display& display, bool matchingAvatar, ArtActor previous) const;
     void drawActor(QPainter& painter, const ArtActor& actor, classic_panel::Rect target, bool facingLeft = false);
     void drawBackdrop(QPainter& painter, const QString& name, QRect target, classic_panel::Camera camera);
