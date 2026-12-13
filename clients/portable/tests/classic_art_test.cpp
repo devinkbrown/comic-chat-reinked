@@ -917,6 +917,71 @@ static int run(int argc, char** argv) {
             }
         }
     }
+
+    // JPEG DCT scaled-decode checks: small draws decode at a reduced DCT scale,
+    // a later larger draw re-decodes at a larger scale (never upscaling the small
+    // decode), and directRender matches bit-for-bit at every scale.
+    {
+        auto drawAt = [](ClassicArt& a, const ArtActor& actor, int w, int h) {
+            QImage img(w, h, QImage::Format_RGB32);
+            img.fill(QColor(91, 137, 183));
+            QPainter p(&img);
+            a.drawActor(p, actor, {0, 0, w, h});
+            p.end();
+            return img;
+        };
+        ClassicArt scaledArt, freshLarge, directArt;
+        directArt.setDirectRender(true);
+        const ArtActor aScaled = scaledArt.select("anna", classicExpressions("LOL!"));
+        const ArtActor aFresh = freshLarge.select("anna", classicExpressions("LOL!"));
+        const ArtActor aDirect = directArt.select("anna", classicExpressions("LOL!"));
+
+        const QImage smallImg = drawAt(scaledArt, aScaled, 120, 120);
+        const auto smallStats = scaledArt.cacheStats();
+        const QImage smallDirect = drawAt(directArt, aDirect, 120, 120);
+        if (smallImg != smallDirect) {
+            std::fprintf(stderr, "Small scaled-decode actor != directRender\n");
+            return 79;
+        }
+
+        const QImage largeAfterSmall = drawAt(scaledArt, aScaled, 1200, 1200);
+        const QImage largeFresh = drawAt(freshLarge, aFresh, 1200, 1200);
+        const auto largeStats = freshLarge.cacheStats();
+        const QImage largeDirect = drawAt(directArt, aDirect, 1200, 1200);
+        if (largeAfterSmall != largeFresh || largeAfterSmall != largeDirect) {
+            std::fprintf(stderr, "Large actor after small decode != fresh/direct (fresh=%d, direct=%d)\n",
+                         int(largeAfterSmall == largeFresh), int(largeAfterSmall == largeDirect));
+            return 80;
+        }
+        // Small 120x120 draw must use a much smaller decoded plane than 1200x1200.
+        if (smallStats.imagesKiB <= 0 || smallStats.imagesKiB * 4 >= largeStats.imagesKiB) {
+            std::fprintf(stderr, "Expected small decode (%lld KiB) << large decode (%lld KiB)\n",
+                         static_cast<long long>(smallStats.imagesKiB),
+                         static_cast<long long>(largeStats.imagesKiB));
+            return 81;
+        }
+
+        // Portrait scale upgrade: small 40x40 icon followed by large 400x400 icon.
+        auto drawPortrait = [](ClassicArt& a, int side) {
+            QImage img(side, side, QImage::Format_RGB32);
+            img.fill(Qt::white);
+            QPainter p(&img);
+            a.drawIcon(p, "bolo", QRectF(0, 0, side, side));
+            p.end();
+            return img;
+        };
+        const QImage iconSmall = drawPortrait(scaledArt, 40);
+        const QImage iconSmallDirect = drawPortrait(directArt, 40);
+        const QImage iconLargeAfter = drawPortrait(scaledArt, 400);
+        const QImage iconLargeFresh = drawPortrait(freshLarge, 400);
+        const QImage iconLargeDirect = drawPortrait(directArt, 400);
+        if (iconSmall != iconSmallDirect || iconLargeAfter != iconLargeFresh || iconLargeAfter != iconLargeDirect) {
+            std::fprintf(stderr, "Portrait scale upgrade or directRender mismatch (small=%d, fresh=%d, direct=%d)\n",
+                         int(iconSmall == iconSmallDirect), int(iconLargeAfter == iconLargeFresh),
+                         int(iconLargeAfter == iconLargeDirect));
+            return 82;
+        }
+    }
     return 0;
 }
 

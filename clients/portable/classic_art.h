@@ -61,6 +61,7 @@ public:
     bool refreshCustomArt();
     struct Prefetch {
         QStringList portraits;
+        QSize portraitSize;
         struct Backdrop {
             QString name;
             QRect target;
@@ -101,11 +102,18 @@ private:
     bool buildPack(const QString& key, const QJsonObject& entry, ArtPack& pack) const;
     void addPack(const QString& key, const QString& kind, ArtPack pack);
     QString loadCustomFile(const QString& file, QString* error);
-    // Decoded planes, in KiB: an 8x (4K) plane alone is up to ~50 MB.
+    struct PlaneInfo {
+        QSize size;
+        bool jpeg{};
+    };
+    // Full dimensions and JPEG flag for planes already inspected, so cache
+    // lookups compute the JPEG DCT scale without decompressing the resource.
+    QHash<QString,PlaneInfo> planeInfo_;
+    // Decoded planes (keyed by plane name and DCT scale), in KiB.
     QCache<QString,QImage> images_{768 * 1024};
     // Pre-softened coverage masks (size-independent stage), in KiB.
     QCache<QString,QImage> masks_{384 * 1024};
-    std::map<QString,QImage> portraits_;
+    std::map<std::pair<QString,int>,QImage> portraits_;
     // Drawings and white outlines scaled for the screen (enlarged poses).
     QCache<QString,QImage> sprites_{192 * 1024};
     bool directRender_{false};
@@ -118,8 +126,8 @@ private:
     // Draws a pose with smooth edges; false when it is shown at original size
     // or has no remastered painting, which keep the 1996 raster operations.
     bool drawSmoothActor(QPainter& painter, const ArtActor& actor, QRect head, QRect body);
-    QImage image(const QString& name);
+    QImage image(const QString& name, QSize needed = {});
     // The remastered neutral face, cut out on transparency, or null when the
     // character has only original art.
-    const QImage* portrait(const QString& avatar, const ArtPack& pack);
+    const QImage* portrait(const QString& avatar, const ArtPack& pack, QSize needed = {});
 };

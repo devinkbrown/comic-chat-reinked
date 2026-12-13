@@ -639,6 +639,13 @@ protected:
         ClassicArt::Prefetch prefetch;
         if (titleNeedsDraw) {
             prefetch.portraits = titleStyle.castAvatars;
+            const qreal face = titlePortraitFace(cellSize, int(titleStyle.castAvatars.size()));
+            if (face > 0) {
+                const qreal boundsSide = face - 2 * face * 0.06;
+                const qreal boxSide = boundsSide - 2 * (boundsSide / 20);
+                const int px = std::max(1, qRound(boxSide * titleDpr));
+                prefetch.portraitSize = QSize(px, px);
+            }
             prefetch.backdrops.push_back({backdrop, QRect(0, 0, cellSize, cellSize), {0, 1, false},
                                           (QSizeF(cellSize, cellSize) * titleDpr).toSize()});
         }
@@ -963,6 +970,16 @@ private:
         path.addPolygon(corners);
         path.closeSubpath();
         return path;
+    }
+    static qreal titlePortraitFace(int cellSize, int shown) {
+        if (shown <= 0) return 0;
+        const qreal u = cellSize / 100.;
+        const int columns = shown == 3 || shown > 4 ? 3 : std::min(shown, 2);
+        const int rows = (shown + columns - 1) / columns;
+        const qreal width = (cellSize - 4 * u) / columns;
+        const qreal height = 61 * u / rows;
+        const qreal pill = std::min(8.5 * u, height * 0.3);
+        return std::max(4 * u, std::min({width - 5 * u, height - pill * 0.65 - 1.5 * u, 34 * u}));
     }
     // The cover: the room's own backdrop, the title across the top and the
     // cast as framed portraits, named in the colours used above their heads.
