@@ -105,17 +105,25 @@ int main(int argc, char** argv) {
         art.drawBackdrop(p,name,im.rect(),{0,1,false}); p.end();
         backdropHashes.insert(hash(im));
         const auto record=catalog.value(name).toObject().value("records").toArray().at(0).toObject();
-        const QImage base(":/classic/"+record.value("drawing").toString());
-        if (base.isNull()) return 45;
-        QImage nativeSize(base.size(),QImage::Format_RGB32);
-        QPainter basePainter(&nativeSize);
-        art.drawBackdrop(basePainter,name,nativeSize.rect(),{0,1,false});basePainter.end();
-        if (nativeSize!=base.convertToFormat(QImage::Format_RGB32)) return 46;
+        const auto sizeField=record.value("size").toArray();
+        const QSize base(sizeField.at(0).toInt(),sizeField.at(1).toInt());
+        if (base.isEmpty()) return 45;
         if (record.contains("drawingHD")) {
+            // Painted backdrops are drawn from the 4x painting at every size,
+            // smoothly scaled; there is no 1x copy to fall back on.
+            if (record.contains("drawing")) return 46;
             ++detailedBackdrops;
             const QImage detail(":/classic/"+record.value("drawingHD").toString());
             const int scale=detail.width()/base.width();
             if (scale<2 || detail.height()!=scale*base.height()) return 47;
+            QImage nativeSize(base,QImage::Format_RGB32);
+            QPainter basePainter(&nativeSize);
+            art.drawBackdrop(basePainter,name,nativeSize.rect(),{0,1,false});basePainter.end();
+            QImage smooth(base,QImage::Format_RGB32);
+            QPainter smoothPainter(&smooth);
+            smoothPainter.setRenderHint(QPainter::SmoothPixmapTransform);
+            smoothPainter.drawImage(smooth.rect(),detail);smoothPainter.end();
+            if (nativeSize!=smooth) return 46;
             const QSize logical(402,258);
             QImage actual(logical*2,QImage::Format_RGB32);
             actual.setDevicePixelRatio(2);
@@ -128,6 +136,7 @@ int main(int argc, char** argv) {
             QImage reference(actual.size(),actual.format());reference.setDevicePixelRatio(2);
             reference.fill(Qt::magenta);
             QPainter expected(&reference);
+            expected.setRenderHint(QPainter::SmoothPixmapTransform);
             expected.drawImage(QRect(QPoint(),logical),detail,QRect(0,y*scale,w*scale,(bottom-y)*scale));expected.end();
             if (actual!=reference) return 48;
         }

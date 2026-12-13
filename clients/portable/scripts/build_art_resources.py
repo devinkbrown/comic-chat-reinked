@@ -73,7 +73,7 @@ def read_planes(data, record, palette):
 
 
 def main():
-    rcc, output = sys.argv[1:3]
+    rcc, encoder, output = sys.argv[1:4]
     output = Path(output).resolve()
     source = HERE / "clients/windows/comicart"
     catalog = {}
@@ -82,6 +82,7 @@ def main():
         tree = ET.Element("RCC")
         group = ET.SubElement(tree, "qresource", prefix="/classic")
         seen = set()
+        paintings = []  # (bitmap, name) of 4x colour drawings, encoded as JPEG below
         def add(name, blob):
             if name not in seen:
                 (root/name).parent.mkdir(parents=True, exist_ok=True)
@@ -121,11 +122,21 @@ def main():
                 item = {k:record[k] for k in ("emotion", "intensity", "anchors") if k in record}
                 item["table"] = record["table"]
                 for key, blob in planes.items():
-                    name = hashlib.sha256(blob).hexdigest() + ".bmp"
-                    add(name, blob)
-                    item[key] = name
                     if key == "drawing":
                         item["size"] = struct.unpack_from("<ii", blob, 18)
+                        if "drawingHD" in planes:
+                            continue  # the 4x painting replaces it
+                    name = hashlib.sha256(blob).hexdigest()
+                    if key == "drawingHD":
+                        name += ".jpg"
+                        if name not in seen:
+                            paintings.append((blob, name))
+                            ET.SubElement(group, "file", alias=name).text = name
+                            seen.add(name)
+                    else:
+                        name += ".bmp"
+                        add(name, blob)
+                    item[key] = name
                 entry["records"].append(item)
         strings = (source.parent / "chat.rc").read_text(encoding="cp1252")
         titles = sorted((int(i), s) for i, s in re.findall(r'^\s*IDS_TITLE(\d+)\s+"([^"\n]+)"', strings, re.M))
@@ -135,6 +146,12 @@ def main():
             "family": label("ID_COMIC_FONT_NAME"), "points": int(label("IDS_DFLT_COMICSPNTSIZE")),
             "weight": int(label("IDS_COMICS_BOLD_DFLT"))}).encode())
         add("catalog.json", json.dumps(catalog,separators=(",",":")).encode())
+        (root/"in").mkdir()
+        with open(root/"paintings.txt", "w", encoding="utf-8") as listing:
+            for i, (blob, name) in enumerate(paintings):
+                (root/"in"/f"{i}.bmp").write_bytes(blob)
+                listing.write(f"{root/'in'/f'{i}.bmp'}\t{root/name}\n")
+        subprocess.run([encoder, str(root/"paintings.txt")], check=True)
         qrc = root/"classic.qrc"
         ET.ElementTree(tree).write(qrc,encoding="utf-8")
         # Readers may still use the previous bundle during an incremental build.
@@ -144,12 +161,12 @@ def main():
             subprocess.run([rcc,"--binary","--threshold","0","--compress-algo","zlib","--compress","9",
                             "-o",str(candidate),str(qrc)],check=True)
             candidate.replace(output)
-    if len(sys.argv) > 3:
+    if len(sys.argv) > 4:
         def escape(path): return str(path).replace("\\","/").replace(" ",r"\ ").replace("#",r"\#").replace("$","$$")
         deps = [p for folder in (source, expansion) for pattern in ("*.avb","*.bgb") for p in sorted(folder.glob(pattern))]
-        deps += [source.parent/"chat.rc", HERE/"scripts/extract-comic-art.py", HERE/"scripts/inventory-comic-art.py"]
+        deps += [Path(encoder), source.parent/"chat.rc", HERE/"scripts/extract-comic-art.py", HERE/"scripts/inventory-comic-art.py"]
         deps += [app_icon, butterfly, *ui_images]
-        Path(sys.argv[3]).write_text(escape(sys.argv[2])+": "+" ".join(map(escape,deps))+"\n", encoding="utf-8")
+        Path(sys.argv[4]).write_text(escape(sys.argv[3])+": "+" ".join(map(escape,deps))+"\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

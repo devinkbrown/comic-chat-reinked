@@ -119,10 +119,11 @@ if not qt_app.disabled()
       qt_bins = run_command(qmake, '-query', 'QT_HOST_BINS', check: true).stdout().strip()
       rcc = find_program('rcc', dirs: [qt_libexec, qt_bins])
     endif
+    encode_jpeg = executable('encode_jpeg', 'scripts/encode_jpeg.cpp', dependencies: qt6_widgets)
     art_bundle = custom_target('classic_art_bundle',
       input: 'scripts/build_art_resources.py',
       output: 'comic-chat-art.rcc',
-      command: [python, '@INPUT@', rcc, '@OUTPUT@', '@DEPFILE@'],
+      command: [python, '@INPUT@', rcc, encode_jpeg, '@OUTPUT@', '@DEPFILE@'],
       depfile: 'classic-art.d',
       build_by_default: true,
       install: true,

@@ -146,10 +146,12 @@ if(COMIC_CHAT_BUILD_QT_APP)
              "${art_dir}/../assets/remastered/ui/illustrations/butterfly.png")
         set(app_art "${art_dir}/../assets/remastered/comic-chat-app")
         set(art_bundle "${CMAKE_CURRENT_BINARY_DIR}/comic-chat-art.rcc")
+        add_executable(encode_jpeg scripts/encode_jpeg.cpp)
+        target_link_libraries(encode_jpeg PRIVATE Qt6::Gui)
         add_custom_command(OUTPUT "${art_bundle}"
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_art_resources.py"
-                    "$<TARGET_FILE:Qt6::rcc>" "${art_bundle}"
-            DEPENDS scripts/build_art_resources.py ../../scripts/extract-comic-art.py ../../scripts/inventory-comic-art.py ../windows/chat.rc "${app_art}.png" ${art_packs}
+                    "$<TARGET_FILE:Qt6::rcc>" "$<TARGET_FILE:encode_jpeg>" "${art_bundle}"
+            DEPENDS encode_jpeg scripts/build_art_resources.py ../../scripts/extract-comic-art.py ../../scripts/inventory-comic-art.py ../windows/chat.rc "${app_art}.png" ${art_packs}
             VERBATIM)
         add_custom_target(build_classic_art DEPENDS "${art_bundle}")
         # art_import.cpp reads users' own .avb and .bgb files at run time.

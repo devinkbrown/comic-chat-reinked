@@ -104,7 +104,7 @@ bool ClassicArt::buildPack(const QString& key, const QJsonObject& entry, ArtPack
         pose.maskHD = row.value("maskHD").toString(); pose.auraHD = row.value("auraHD").toString();
         auto& records = table.startsWith("faces") ? pack.faces : pack.bodies;
         // An AVB ditto record reuses the preceding pose's drawing planes.
-        if (pose.drawing.isEmpty() && !records.isEmpty()) {
+        if (pose.drawing.isEmpty() && pose.drawingHD.isEmpty() && !records.isEmpty()) {
             const auto& prior = records.back();
             pose.drawing = prior.drawing; pose.mask = prior.mask; pose.aura = prior.aura;
             pose.drawingHD = prior.drawingHD; pose.maskHD = prior.maskHD; pose.auraHD = prior.auraHD;
@@ -319,7 +319,8 @@ const QImage* ClassicArt::image(const QString& name) {
     if (auto cached = images_.object(name)) return cached;
     // Installed art first; its planes are named by content like the bundle's.
     const auto custom = customBlobs().constFind(name);
-    auto bitmap = (custom != customBlobs().cend() ? QImage::fromData(*custom, "BMP") : QImage(":/classic/" + name, "BMP"))
+    // Bundled 4x paintings are JPEG, everything else BMP; read either by content.
+    auto bitmap = (custom != customBlobs().cend() ? QImage::fromData(*custom) : QImage(":/classic/" + name))
                       .convertToFormat(QImage::Format_RGB32);
     if (bitmap.isNull()) return nullptr;
     const int cost = static_cast<int>(bitmap.sizeInBytes()/1024) + 1;
@@ -463,12 +464,13 @@ bool ClassicArt::drawSmoothActor(QPainter& painter, const ArtActor& actor, QRect
     const auto& torso = actor.pack->bodies[actor.body];
     const ArtPose* head = actor.face < 0 ? nullptr : &actor.pack->faces[actor.face];
     auto pixels = [&](QRect dest) { return painter.deviceTransform().mapRect(QRectF(dest)).size().toSize(); };
-    auto enlarged = [&](const ArtPose& pose, QRect dest) {
+    // Painted 4x art is drawn from the painting at every size; only art
+    // without one (installed 1996 characters) keeps the GDI raster path.
+    auto painted = [&](const ArtPose& pose, QRect dest) {
         const QSize size = pixels(dest);
-        return !pose.drawingHD.isEmpty() && (size.width() > pose.size.width || size.height() > pose.size.height) &&
-               size.width() <= 4096 && size.height() <= 4096;
+        return !pose.drawingHD.isEmpty() && size.width() <= 4096 && size.height() <= 4096;
     };
-    if (!enlarged(torso, bodyRect) || (head && !enlarged(*head, headRect))) return false;
+    if (!painted(torso, bodyRect) || (head && !painted(*head, headRect))) return false;
     painter.save();
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
     auto cover = [&](QRect dest, const QString& base, const QString& detail) {
@@ -616,12 +618,14 @@ void ClassicArt::drawBackdrop(QPainter& painter, const QString& name, QRect targ
     const auto sy = [&](int y){ return classic_panel::rounded(double(y)*pose.size.height/target.height()); };
     QRect crop(0,sy(-delta),sx(width),sy(height-delta)-sy(-delta));
     if (crop.isEmpty()) return;
-    const auto physical=painter.deviceTransform().mapRect(QRectF(target)).size();
-    if ((physical.width()>crop.width() || physical.height()>crop.height()) && !pose.drawingHD.isEmpty()) {
+    if (!pose.drawingHD.isEmpty()) {
         if (const auto* detail=image(pose.drawingHD)) {
             const int scale=detail->width()/pose.size.width;
             if (scale>1 && detail->width()==scale*pose.size.width && detail->height()==scale*pose.size.height) {
+                painter.save();
+                painter.setRenderHint(QPainter::SmoothPixmapTransform);
                 painter.drawImage(target,*detail,QRect(crop.x()*scale,crop.y()*scale,crop.width()*scale,crop.height()*scale));
+                painter.restore();
                 return;
             }
         }

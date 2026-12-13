@@ -38,6 +38,33 @@ void failed(const QString& what) {
     ++failures;
 }
 
+// The bundle keeps 4x paintings as JPEG under the hash of their bitmap;
+// name them as the bitmaps they were made from, as the importer does.
+QJsonObject asBitmaps(QJsonObject entry) {
+    QJsonArray records;
+    for (const auto value : entry.value("records").toArray()) {
+        QJsonObject record = value.toObject();
+        if (const QString name = record.value("drawingHD").toString(); name.endsWith(".jpg"))
+            record["drawingHD"] = name.chopped(4) + ".bmp";
+        records.append(record);
+    }
+    entry["records"] = records;
+    return entry;
+}
+// A JPEG painting matches its bitmap: same size, colour within a few levels.
+bool closeTo(const QByteArray& bitmap, const QString& jpeg) {
+    const QImage a = QImage::fromData(bitmap).convertToFormat(QImage::Format_RGB32);
+    const QImage b = QImage(jpeg).convertToFormat(QImage::Format_RGB32);
+    if (a.isNull() || a.size() != b.size()) return false;
+    long long total = 0;
+    for (int y = 0; y < a.height(); ++y)
+        for (int x = 0; x < a.width(); ++x) {
+            const QRgb p = a.pixel(x, y), q = b.pixel(x, y);
+            total += std::abs(qRed(p) - qRed(q)) + std::abs(qGreen(p) - qGreen(q)) + std::abs(qBlue(p) - qBlue(q));
+        }
+    return total <= 3LL * 3 * a.width() * a.height();
+}
+
 // One file against its catalog.json entry and the planes in the bundle.
 void compare(const QJsonObject& catalog, const QString& file, const QString& key, const QDateTime& bundled) {
     const QFileInfo info(source(file));
@@ -52,7 +79,7 @@ void compare(const QJsonObject& catalog, const QString& file, const QString& key
                     qlonglong(decoded->entry.value("records").toArray().size()));
         return;
     }
-    const QJsonObject expected = catalog.value(key).toObject();
+    const QJsonObject expected = asBitmaps(catalog.value(key).toObject());
     if (expected.isEmpty()) return failed(key + " is not in the bundled catalog");
     const auto mine = decoded->entry.value("records").toArray(), theirs = expected.value("records").toArray();
     if (mine.size() != theirs.size())
@@ -77,7 +104,9 @@ void compare(const QJsonObject& catalog, const QString& file, const QString& key
         if (!named.contains(it.key())) return failed(file + ": unnamed plane " + it.key());
         const QString hash = QString::fromLatin1(QCryptographicHash::hash(it.value(), QCryptographicHash::Sha256).toHex()) + ".bmp";
         if (hash != it.key()) return failed(file + ": plane " + it.key() + " hashes to " + hash);
-        if (readAll(":/classic/" + it.key()) != it.value()) return failed(file + ": plane " + it.key() + " differs from the bundle");
+        const QString painting = ":/classic/" + it.key().chopped(4) + ".jpg";
+        if (QFile::exists(painting) ? !closeTo(it.value(), painting) : readAll(":/classic/" + it.key()) != it.value())
+            return failed(file + ": plane " + it.key() + " differs from the bundle");
     }
     std::printf("ok: %s matches %s (%lld records, %lld planes)\n", qUtf8Printable(file), qUtf8Printable(key),
                 qlonglong(mine.size()), qlonglong(decoded->blobs.size()));

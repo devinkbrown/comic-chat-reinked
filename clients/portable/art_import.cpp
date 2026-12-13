@@ -514,12 +514,15 @@ std::optional<Decoded> decode(const QByteArray& file, const QString& wireName, Q
                 item["anchors"] = record.anchors;
             }
             item["table"] = record.table;
+            // A 4x painting replaces its 1x drawing, which only gives the size.
+            const bool painted = planes.count("drawingHD") != 0;
             for (const auto& [key, blob] : planes) {
-                item[key] = add(blob);
                 if (key == "drawing") {
                     if (blob.size() < 26) fail(QStringLiteral("truncated drawing"));
                     item["size"] = QJsonArray{qint32(le32(blob, 18)), qint32(le32(blob, 22))};
+                    if (painted) continue;
                 }
+                item[key] = add(blob);
             }
             records.append(item);
         }
