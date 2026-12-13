@@ -942,7 +942,10 @@ char *GetRandomTitle() {
 	CString path = theApp.GetBaseDir();
 	path += "\\titles.txt";
 
-	VERIFY(fp = fopen(path, "r"));
+	// A missing titles.txt leaves the comic untitled instead of
+	// passing a null FILE to fgets, which ends the program.
+	if (!(fp = fopen(path, "r")))
+		return "UNTITLED";
 	if (!fgets(line, sizeof(line), fp)) {
 		fclose(fp);
 		return "UNTITLED";
