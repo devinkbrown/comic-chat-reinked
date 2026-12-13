@@ -326,7 +326,12 @@ int main(int argc, char** argv) {
     for (int i=0;i<14;++i) canvas.addMessage("Anna","Hello!");
     canvas.forgetUser("Anna");
     canvas.renameUser("Buck","Bolo");
-    if (canvas.castNames(3)!=QStringList({"Zoe","Bolo","Anna"}) || !art.titles.contains(canvas.documentTitle())) return 26;
+    if (canvas.castNames(3)!=QStringList({"Zoe","Bolo"}) || !art.titles.contains(canvas.documentTitle())) return 26;
+    // The cover follows the room: only who is here, and a returning speaker
+    // is back ahead of the quieter Bolo.
+    if (canvas.members()!=QStringList({"Zoe","Bolo"})) return 26;
+    canvas.joinUser("Anna");
+    if (canvas.castNames(3)!=QStringList({"Zoe","Anna","Bolo"})) return 26;
     const QImage title=canvas.grab(canvas.titleRect()).toImage();
     // The cover is framed like a panel and drawn in colour.
     if (title.isNull() || title.pixelColor(title.width()/2,0)!=Qt::black) return 27;

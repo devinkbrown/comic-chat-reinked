@@ -353,8 +353,9 @@ void AddStarsAux(CPtrArray &stars, int maxStars)
 		g_mapNickToPtr->GetNextAssoc(pos, nick, p);
 		CUserInfo *pui = (CUserInfo *) p;
 		CAvatarX *newAv = GetAvatar(pui->GetAvatarID());
-		if (!newAv->m_icon) continue;
-		BOOL usDeparted = pui->IsDeparted();
+		// The cover stars the people in the room now: those who left drop off.
+		if (!newAv->m_icon || pui->IsDeparted()) continue;
+		BOOL usDeparted = FALSE;
 
         const int at = classic_panel::starInsertion(pui == g_puiSelf, stars.GetSize(), maxStars, [&](int i) {
             CAvatarX *other = (CAvatarX *)stars[i];

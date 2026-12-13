@@ -1444,7 +1444,7 @@ int main(int argc, char **argv) {
     if (canvas->poseAt(0) != "happy" || canvas->messageAt(0).text!="older :-)" ||
         canvas->messageAt(0).formats.size()!=1 || canvas->messageAt(0).formats.front().format.fontWeight()!=QFont::Bold) return 30;
     peer->write(":test 353 Guest = #test :@Guest +Buck Zoe\r\n:Buck!u@h NICK :Bolo\r\n:Zoe!u@h QUIT :bye\r\n");
-    if (!waitFor(app,[&] {return canvas->castNames(5)==QStringList({"Guest","old","Bolo","Zoe"});})) return 43;
+    if (!waitFor(app,[&] {return canvas->castNames(5)==QStringList({"Guest","Bolo"});})) return 43;
     QTemporaryDir pdfDirectory;
     const auto pdfPath=pdfDirectory.filePath("transcript.pdf");
     QAction* pdfAction=nullptr;

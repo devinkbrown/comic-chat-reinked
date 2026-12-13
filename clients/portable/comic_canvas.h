@@ -71,6 +71,8 @@ public:
             {"Bolo", "I see it! The view is incredible.", {}, {}}
         };
         pickTitle();
+        joinUser("Bolo");
+        joinUser("Buck");
         rebuildCast();
     }
     void beginChannel(const QString& localNick={}) {
@@ -80,7 +82,7 @@ public:
         pendingDisplay.clear();
         roster.clear();
         names.clear();
-        departed.clear();
+        present.clear();
         self=localNick.toCaseFolded();
         localAvatar.clear();
         // A room's backdrop stays with the room.
@@ -90,14 +92,11 @@ public:
         rebuildCast();
         if (castChanged) castChanged();
     }
+    // Someone in the room: from the server's names list or a join.
     void joinUser(const QString& who) {
         if (who.isEmpty()) return;
-        const auto key=who.toCaseFolded();
-        if (!names.contains(key)) roster.append(key);
-        names.insert(key,who);
-        if (art.ready() && !cast.contains(key))
-            cast.insert(key,art.avatars.contains(key)?key:art.avatars[cast.size()%art.avatars.size()]);
-        departed.remove(key);
+        noteUser(who);
+        present.insert(who.toCaseFolded());
         update(titleRect());
         if (castChanged) castChanged();
     }
@@ -117,7 +116,7 @@ public:
         if (art.avatars.contains(announced.value(key))) cast[key]=announced.value(key);
         announced.remove(key);
         pendingDisplay.remove(key);
-        departed.insert(key);
+        present.remove(key);
         update(titleRect());
         if (castChanged) castChanged();
     }
@@ -125,7 +124,9 @@ public:
         const auto from=oldName.toCaseFolded(),to=newName.toCaseFolded();
         if (!names.contains(from) || newName.isEmpty()) return;
         if (from!=to) {
+            roster.removeAll(to);
             roster.replace(roster.indexOf(from),to);
+            if (present.remove(from)) present.insert(to);
             names.remove(from);
             cast[to]=cast.take(from);
             if (announced.contains(from)) announced[to]=announced.take(from);
@@ -247,7 +248,7 @@ public:
     QStringList members() const {
         QStringList out;
         for (const auto& key:roster)
-            if (!departed.contains(key)) out << names.value(key,key);
+            if (present.contains(key)) out << names.value(key,key);
         return out;
     }
     // The character a nickname is drawn as.
@@ -338,11 +339,9 @@ public:
         QStringList stars;
         for (const auto& key:roster) {
             const auto* pack=art.avatarPack(starAvatar(key));
-            if (!pack || pack->icon.isEmpty()) continue;
+            if (!present.contains(key) || !pack || pack->icon.isEmpty()) continue;
             const int at=classic_panel::starInsertion(key==self,int(stars.size()),limit,[&](int i) {
-                const auto& other=stars.at(i);
-                return classic_panel::outranksStar(departed.contains(key),sends.value(key),
-                                                   departed.contains(other),sends.value(other));
+                return classic_panel::outranksStar(false,sends.value(key),false,sends.value(stars.at(i)));
             });
             if (at>=0) stars.insert(at,key);
             if (stars.size()>limit) stars.removeLast();
@@ -573,7 +572,8 @@ private:
     QStringList roster;
     QHash<QString,QString> names;
     QHash<QString,int> sends;
-    QSet<QString> departed;
+    // Who is in the room now; roster also keeps people only seen speaking.
+    QSet<QString> present;
     int cellSize{240};
     void pickTitle() {
         if (!art.titles.isEmpty()) title=art.titles.at(QRandomGenerator::global()->bounded(int(art.titles.size())));
@@ -796,13 +796,21 @@ private:
     QHash<int,classic_panel::Neighbors> neighbors;
     int contentHeight{36};
 
+    // A name the strip draws, whether or not its owner is still in the room.
+    void noteUser(const QString& who) {
+        const auto key=who.toCaseFolded();
+        if (!names.contains(key)) roster.append(key);
+        names.insert(key,who);
+        if (art.ready() && !cast.contains(key))
+            cast.insert(key,art.avatars.contains(key)?key:art.avatars[cast.size()%art.avatars.size()]);
+    }
     void assign(ComicMessage& message) {
         if (!message.parsed) {
             message.formats=comic_text::parse(message.text);
             message.parsed=true;
         }
         const QString nick = message.who.toCaseFolded();
-        if (!names.contains(nick)) joinUser(message.who);
+        if (!names.contains(nick)) noteUser(message.who);
         ++sends[nick];
         if (!speakerIds.contains(nick)) speakerIds.insert(nick,speakerIds.size()+1);
         message.speaker=speakerIds[nick];
