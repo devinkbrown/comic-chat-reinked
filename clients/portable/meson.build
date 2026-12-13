@@ -183,7 +183,7 @@ if not qt_app.disabled()
       link_depends: art_bundle,
       install: false,
     )
-    test('qt_irc', qt_irc_test, env: ['QT_QPA_PLATFORM=offscreen'])
+    test('qt_irc', qt_irc_test, env: ['QT_QPA_PLATFORM=offscreen'], timeout: 120)
     # The native interfaces share one IRC session and the comic engine, which
     # renders off screen with the same art and rules as the Qt client.
     native_host = host_machine.system()

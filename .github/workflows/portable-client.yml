@@ -151,6 +151,8 @@ jobs:
     name: macOS native and Qt apps
     runs-on: macos-15
     timeout-minutes: 50
+    env:
+      BASH_ENV: ${{ github.workspace }}/.github/scripts/log-steps.sh
     steps:
       - name: Check out source
         uses: actions/checkout@v5
@@ -252,3 +254,8 @@ jobs:
         with:
           name: comic-chat-macos
           path: build/portable-macos/comic-chat-macos.dmg
+
+      - name: Post the failing step's output
+        if: failure()
+        run: |
+          echo "::error title=Last output before the failure::$(tail -n 60 "$RUNNER_TEMP/steps.log" | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')"
