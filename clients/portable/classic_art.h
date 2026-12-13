@@ -113,8 +113,8 @@ private:
     // Full dimensions and JPEG flag for planes already inspected, so cache
     // lookups compute the JPEG DCT scale without decompressing the resource.
     QHash<QString,PlaneInfo> planeInfo_;
-    // Normalized cropped face bounds from mask/aura (or maskless drawing), so
-    // portrait JPEG DCT scale is chosen from the cropped face size.
+    // Normalized cropped face bounds from mask/aura, so portrait JPEG DCT scale
+    // is chosen from the cropped face size.
     QHash<QString,PortraitBounds> portraitBounds_;
     // Decoded planes (keyed by plane name and DCT scale), in KiB.
     QCache<QString,QImage> images_{768 * 1024};

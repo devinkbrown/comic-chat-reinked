@@ -20,7 +20,7 @@
 #include <ctime>
 #include <thread>
 #ifdef Q_OS_MACOS
-#include <mach/mach.h>
+#include <malloc/malloc.h>
 #endif
 
 // Captured from BreakIntoLines on an x64 native MFC memory DC with Courier
@@ -996,6 +996,7 @@ static int run(int argc, char** argv) {
     // coverage stroke preservation, portrait mono area sampling, and prefetch
     // base-mask memory budget). Run all four so each failure is reported.
     {
+        art.setCacheLimits(0, 0, 0);
         auto appendLE16 = [](QByteArray& b, quint16 v) {
             b.append(char(v & 0xff));
             b.append(char((v >> 8) & 0xff));
@@ -1148,6 +1149,34 @@ static int run(int argc, char** argv) {
 
         int regressionFail = 0;
         const QByteArray tinyBodyBmp = makeMono1Bmp(16, 16, makeMono1Pixels(16, 16, [](int, int) { return true; }));
+        auto measurePeakDeltaBytes = [](auto&& fn) -> qint64 {
+#ifdef Q_OS_MACOS
+            auto currentLiveBytes = []() -> qint64 {
+                malloc_statistics_t st{};
+                malloc_zone_statistics(nullptr, &st);
+                return qint64(st.size_in_use);
+            };
+            const qint64 beforeBytes = currentLiveBytes();
+            std::atomic<bool> done{false};
+            std::atomic<qint64> peakBytes{beforeBytes};
+            std::thread sampler([&] {
+                while (!done.load(std::memory_order_relaxed)) {
+                    const qint64 now = currentLiveBytes();
+                    qint64 prev = peakBytes.load(std::memory_order_relaxed);
+                    while (now > prev && !peakBytes.compare_exchange_weak(prev, now, std::memory_order_relaxed)) {}
+                    std::this_thread::sleep_for(std::chrono::microseconds(200));
+                }
+            });
+            fn();
+            done.store(true, std::memory_order_relaxed);
+            sampler.join();
+            const qint64 afterBytes = currentLiveBytes();
+            return std::max(peakBytes.load(), afterBytes) - beforeBytes;
+#else
+            fn();
+            return 0;
+#endif
+        };
 
         // Finding 1: 1024x1024 JPEG with a centered 256x256 face, displayed in a
         // 90x90 icon box (bounds 100x100 -> 5% inset -> 90x90 box). Must NOT decode
@@ -1407,33 +1436,10 @@ static int run(int argc, char** argv) {
             for (int i = 0; i < 8; ++i)
                 pf.actors.push_back({ArtActor{pack, -1, i}, {0, 0, 128, 128}, 1.0});
 
+            const qint64 peakDeltaBytes = measurePeakDeltaBytes([&] { f4Art.prepare(pf); });
 #ifdef Q_OS_MACOS
-            auto currentFootprintBytes = []() -> qint64 {
-                task_vm_info_data_t info{};
-                mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
-                if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) == KERN_SUCCESS)
-                    return qint64(info.phys_footprint);
-                return 0;
-            };
-            const qint64 beforeBytes = currentFootprintBytes();
-            std::atomic<bool> done{false};
-            std::atomic<qint64> peakBytes{beforeBytes};
-            std::thread sampler([&] {
-                while (!done.load(std::memory_order_relaxed)) {
-                    const qint64 now = currentFootprintBytes();
-                    qint64 prev = peakBytes.load(std::memory_order_relaxed);
-                    while (now > prev && !peakBytes.compare_exchange_weak(prev, now, std::memory_order_relaxed)) {}
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                }
-            });
-            f4Art.prepare(pf);
-            done.store(true, std::memory_order_relaxed);
-            sampler.join();
-            const qint64 afterBytes = currentFootprintBytes();
-            const qint64 peakDeltaBytes = std::max(peakBytes.load(), afterBytes) - beforeBytes;
             const double peakDeltaMiB = double(peakDeltaBytes) / (1024.0 * 1024.0);
-            const qint64 limitBytes = 192LL * 1024 * 1024;
-            if (peakDeltaBytes > limitBytes) {
+            if (peakDeltaBytes > 192LL * 1024 * 1024) {
                 std::fprintf(stderr,
                              "FAIL Finding 4 (prefetch 8x 2048x2048 base mask budget): "
                              "peak footprint delta=%.1f MiB exceeded 192.0 MiB mask budget\n",
@@ -1445,7 +1451,7 @@ static int run(int argc, char** argv) {
                             peakDeltaMiB);
             }
 #else
-            f4Art.prepare(pf);
+            (void)peakDeltaBytes;
             std::printf("PASS Finding 4 (prefetch 8x 2048x2048 base mask budget): completed\n");
 #endif
             // Also verify rendered output matches directRender after prefetch.
@@ -1457,6 +1463,275 @@ static int run(int argc, char** argv) {
             if (imFast != imDir) {
                 std::fprintf(stderr, "FAIL Finding 4: prefetched 2048x2048 base mask render != directRender\n");
                 if (!regressionFail) regressionFail = 89;
+            }
+        }
+
+        // Round 2 Finding 1 (High): Four 4000x4000 maskless portrait JPEGs with
+        // centered 160x160 faces requested at 100x100 must be budgeted at full
+        // decode resolution so prefetch respects the 256 MiB image budget.
+        {
+            const QByteArray base500 = makeMono1Bmp(500, 500, makeMono1Pixels(500, 500, [](int, int) { return false; }));
+            std::vector<QByteArray> avbs;
+            avbs.reserve(4);
+            {
+                QImage face4k(4000, 4000, QImage::Format_RGB32);
+                face4k.fill(Qt::white);
+                for (int y = 1920; y < 2080; ++y) {
+                    auto* row = reinterpret_cast<QRgb*>(face4k.scanLine(y));
+                    for (int x = 1920; x < 2080; ++x) row[x] = qRgb(40, 180, 200);
+                }
+                const QByteArray baseJpeg = encodeJpeg(face4k, 75);
+                for (int i = 0; i < 4; ++i) {
+                    QByteArray jpg = baseJpeg;
+                    // Distinct valid JPEG COM marker so each avatar gets a unique plane hash.
+                    const char com[5] = {'\xff', '\xfe', '\x00', '\x03', char('0' + i)};
+                    jpg.insert(jpg.size() - 2, com, 5);
+                    QByteArray draw = base500;
+                    appendJ3Detail(draw, 8, 500, 500, jpg);
+                    avbs.push_back(buildAvb(0, {{draw, {}, {}}}, {{tinyBodyBmp, {}, {}}}));
+                }
+            }
+            ClassicArt r2f1Art, r2f1Direct;
+            r2f1Direct.setDirectRender(true);
+            ClassicArt::Prefetch pf;
+            pf.portraitSize = QSize(100, 100);
+            for (int i = 0; i < 4; ++i) {
+                const QString name = QStringLiteral("reg_r2_f1_%1").arg(i);
+                if (!installSynth(r2f1Art, name, avbs[size_t(i)]) ||
+                    !installSynth(r2f1Direct, name, avbs[size_t(i)])) {
+                    cleanupFolder();
+                    return 84;
+                }
+                pf.portraits << name;
+            }
+            avbs.clear();
+            r2f1Art.setCacheLimits(256 * 1024, 192 * 1024, 128 * 1024);
+
+            const qint64 peakDeltaBytes = measurePeakDeltaBytes([&] { r2f1Art.prepare(pf); });
+            const double peakDeltaMiB = double(peakDeltaBytes) / (1024.0 * 1024.0);
+#ifdef Q_OS_MACOS
+            const bool budgetOk = peakDeltaBytes <= 256LL * 1024 * 1024;
+#else
+            const bool budgetOk = true;
+#endif
+            const auto stats = r2f1Art.cacheStats();
+            const qsizetype fullOneKiB = (4000LL * 4000 * 4) / 1024 + 1;
+            const bool cachedFull = stats.imagesKiB >= fullOneKiB && stats.imagesKiB <= 256 * 1024;
+
+            QImage iconFast(100, 100, QImage::Format_RGB32), iconDirect(100, 100, QImage::Format_RGB32);
+            iconFast.fill(Qt::white);
+            iconDirect.fill(Qt::white);
+            { QPainter p(&iconFast); r2f1Art.drawIcon(p, QStringLiteral("reg_r2_f1_0"), QRectF(0, 0, 100, 100)); }
+            { QPainter p(&iconDirect); r2f1Direct.drawIcon(p, QStringLiteral("reg_r2_f1_0"), QRectF(0, 0, 100, 100)); }
+            if (!budgetOk || !cachedFull || iconFast != iconDirect) {
+                std::fprintf(stderr,
+                             "FAIL R2 Finding 1 (maskless 4x 4000x4000 portrait prefetch budget): "
+                             "peakDelta=%.1f MiB (<= 256.0), imagesKiB=%lld (expected [%lld..262144]), fast==direct=%d\n",
+                             peakDeltaMiB, static_cast<long long>(stats.imagesKiB),
+                             static_cast<long long>(fullOneKiB), int(iconFast == iconDirect));
+                if (!regressionFail) regressionFail = 90;
+            } else {
+                std::printf("PASS R2 Finding 1 (maskless 4x 4000x4000 portrait prefetch budget): "
+                            "peakDelta=%.1f MiB, imagesKiB=%lld\n",
+                            peakDeltaMiB, static_cast<long long>(stats.imagesKiB));
+            }
+        }
+
+        // Round 2 Finding 2 (Medium): Differently sized portrait mask (4x) covering
+        // the left half of each destination pixel and aura (8x) covering the right
+        // half must combine at the larger source resolution before averaging -> alpha 255.
+        {
+            QImage redImg(1024, 1024, QImage::Format_RGB32);
+            redImg.fill(qRgb(240, 0, 0));
+            QByteArray draw = makeMono1Bmp(128, 128, makeMono1Pixels(128, 128, [](int, int) { return false; }));
+            appendJ3Detail(draw, 8, 128, 128, encodeJpeg(redImg, 95));
+            // 4x mask (512x512): covers left half of each 4x4 block corresponding to 1/8 decode (128x128).
+            QByteArray mask = makeMono1Bmp(128, 128, makeMono1Pixels(128, 128, [](int, int) { return true; }));
+            appendM1Detail(mask, 4, 128, 128, makeMono1Pixels(512, 512, [](int x, int) { return (x & 3) < 2; }));
+            // 8x aura (1024x1024): covers right half of each 8x8 block corresponding to 1/8 decode (128x128).
+            QByteArray aura = makeMono1Bmp(128, 128, makeMono1Pixels(128, 128, [](int, int) { return true; }));
+            appendM1Detail(aura, 8, 128, 128, makeMono1Pixels(1024, 1024, [](int x, int) { return (x & 7) >= 4; }));
+            const QByteArray avb = buildAvb(0, {{draw, mask, aura}}, {{tinyBodyBmp, {}, {}}});
+
+            ClassicArt r2f2Art, r2f2Direct;
+            r2f2Direct.setDirectRender(true);
+            if (!installSynth(r2f2Art, QStringLiteral("reg_r2_f2_union"), avb) ||
+                !installSynth(r2f2Direct, QStringLiteral("reg_r2_f2_union"), avb)) {
+                cleanupFolder();
+                return 84;
+            }
+            auto renderOnBlue = [](ClassicArt& a) {
+                QImage out(64, 64, QImage::Format_RGB32);
+                out.fill(qRgb(0, 0, 240));
+                QPainter p(&out);
+                a.drawIcon(p, QStringLiteral("reg_r2_f2_union"), QRectF(0, 0, 64, 64));
+                p.end();
+                return out;
+            };
+            const QImage imgFast = renderOnBlue(r2f2Art);
+            const QImage imgDir = renderOnBlue(r2f2Direct);
+            const QRgb center = imgFast.pixel(32, 32);
+            // If alpha is 255, center is pure red (blue ~ 0); if alpha is 192, blue leaks ~ 60.
+            if (qBlue(center) > 10 || qRed(center) < 225 || imgFast != imgDir) {
+                std::fprintf(stderr,
+                             "FAIL R2 Finding 2 (4x mask + 8x aura union opacity): "
+                             "center RGB=(%d,%d,%d) expected opaque red ~(240,0,0), fast==direct=%d\n",
+                             qRed(center), qGreen(center), qBlue(center), int(imgFast == imgDir));
+                if (!regressionFail) regressionFail = 91;
+            } else {
+                std::printf("PASS R2 Finding 2 (4x mask + 8x aura union opacity): center RGB=(%d,%d,%d)\n",
+                            qRed(center), qGreen(center), qBlue(center));
+            }
+        }
+
+        // Round 2 Finding 3 (Medium): Maskless portrait with an 8x8 colored square
+        // straddling four JPEG 8x8 blocks (2x2 at 1/8 decode) requested for an 8x8
+        // display must decode at full resolution instead of stopping at 1/2 (4x4 crop).
+        {
+            QImage sqImg(1024, 1024, QImage::Format_RGB32);
+            sqImg.fill(Qt::white);
+            for (int y = 508; y < 516; ++y) {
+                auto* row = reinterpret_cast<QRgb*>(sqImg.scanLine(y));
+                for (int x = 508; x < 516; ++x)
+                    row[x] = (x & 1) ? qRgb(10, 10, 140) : qRgb(220, 40, 20);
+            }
+            QByteArray draw = makeMono1Bmp(128, 128, makeMono1Pixels(128, 128, [](int, int) { return false; }));
+            appendJ3Detail(draw, 8, 128, 128, encodeJpeg(sqImg, 95));
+            const QByteArray avb = buildAvb(0, {{draw, {}, {}}}, {{tinyBodyBmp, {}, {}}});
+
+            ClassicArt r2f3Art, r2f3PrepArt, r2f3Direct;
+            r2f3Direct.setDirectRender(true);
+            if (!installSynth(r2f3Art, QStringLiteral("reg_r2_f3_sq8"), avb) ||
+                !installSynth(r2f3PrepArt, QStringLiteral("reg_r2_f3_sq8"), avb) ||
+                !installSynth(r2f3Direct, QStringLiteral("reg_r2_f3_sq8"), avb)) {
+                cleanupFolder();
+                return 84;
+            }
+            auto renderBox8 = [](ClassicArt& a) {
+                // 9x9 bounds with 5% inset produces an 8x8 physical icon box.
+                QImage out(9, 9, QImage::Format_RGB32);
+                out.fill(Qt::white);
+                QPainter p(&out);
+                a.drawIcon(p, QStringLiteral("reg_r2_f3_sq8"), QRectF(0, 0, 9, 9));
+                p.end();
+                return out;
+            };
+            const QImage syncImg = renderBox8(r2f3Art);
+            const auto stats = r2f3Art.cacheStats();
+            ClassicArt::Prefetch pf;
+            pf.portraits << QStringLiteral("reg_r2_f3_sq8");
+            pf.portraitSize = QSize(8, 8);
+            r2f3PrepArt.prepare(pf);
+            const auto prepStats = r2f3PrepArt.cacheStats();
+            const QImage prepImg = renderBox8(r2f3PrepArt);
+            const QImage directImg = renderBox8(r2f3Direct);
+            // Full 1024x1024 RGB32 decode = 4097 KiB (1/2 decode is only 1025 KiB).
+            const qsizetype fullScaleKiB = (1024LL * 1024 * 4) / 1024 + 1;
+            if (stats.imagesKiB < fullScaleKiB || prepStats.imagesKiB < fullScaleKiB ||
+                syncImg != prepImg || syncImg != directImg) {
+                std::fprintf(stderr,
+                             "FAIL R2 Finding 3 (maskless 8x8 straddling square): "
+                             "sync imagesKiB=%lld, prep imagesKiB=%lld (expected >= %lld full scale), "
+                             "sync==prep=%d, sync==direct=%d\n",
+                             static_cast<long long>(stats.imagesKiB), static_cast<long long>(prepStats.imagesKiB),
+                             static_cast<long long>(fullScaleKiB), int(syncImg == prepImg), int(syncImg == directImg));
+                if (!regressionFail) regressionFail = 92;
+            } else {
+                std::printf("PASS R2 Finding 3 (maskless 8x8 straddling square): sync=%lld KiB, prep=%lld KiB\n",
+                            static_cast<long long>(stats.imagesKiB), static_cast<long long>(prepStats.imagesKiB));
+            }
+        }
+
+        // Round 2 Finding 4 (Medium): 3200x3200 8-bit indexed BMP base mask under a
+        // 48 MiB mask budget must not exceed 48 MiB peak memory while building softMask.
+        {
+            auto makeIndexed8Bmp = [&](int w, int h) {
+                const int stride = (w + 3) & ~3;
+                QByteArray palette(256 * 4, '\0');
+                // Index 0 = black (opaque), Index 1..255 = white (transparent).
+                for (int i = 1; i < 256; ++i) {
+                    palette[i * 4 + 0] = char(0xff);
+                    palette[i * 4 + 1] = char(0xff);
+                    palette[i * 4 + 2] = char(0xff);
+                }
+                QByteArray pixels(qsizetype(stride) * h, char(1));
+                auto* data = reinterpret_cast<uchar*>(pixels.data());
+                for (int y = 400; y < h - 400; ++y) {
+                    uchar* row = data + qsizetype(h - 1 - y) * stride;
+                    std::memset(row + 400, 0, size_t(w - 800));
+                }
+                QByteArray out;
+                const quint32 offBits = 14 + 40 + quint32(palette.size());
+                const quint32 fileSize = offBits + quint32(pixels.size());
+                out.reserve(qsizetype(fileSize));
+                out.append("BM", 2);
+                appendLE32(out, fileSize);
+                appendLE16(out, 0);
+                appendLE16(out, 0);
+                appendLE32(out, offBits);
+                appendLE32(out, 40);
+                appendLE32(out, quint32(w));
+                appendLE32(out, quint32(h));
+                appendLE16(out, 1);
+                appendLE16(out, 8);
+                appendLE32(out, 0);
+                appendLE32(out, quint32(pixels.size()));
+                appendLE32(out, 0);
+                appendLE32(out, 0);
+                appendLE32(out, 256);
+                appendLE32(out, 0);
+                out += palette;
+                out += pixels;
+                return out;
+            };
+            QImage smallSolid(128, 128, QImage::Format_RGB32);
+            smallSolid.fill(qRgb(40, 120, 180));
+            QByteArray draw = makeMono1Bmp(64, 64, makeMono1Pixels(64, 64, [](int, int) { return false; }));
+            appendJ3Detail(draw, 2, 64, 64, encodeJpeg(smallSolid, 90));
+            QByteArray avb = buildAvb(0, {}, {{draw, makeIndexed8Bmp(3200, 3200), {}}});
+
+            ClassicArt r2f4Art, r2f4Direct;
+            r2f4Direct.setDirectRender(true);
+            if (!installSynth(r2f4Art, QStringLiteral("reg_r2_f4_idx"), avb) ||
+                !installSynth(r2f4Direct, QStringLiteral("reg_r2_f4_idx"), avb)) {
+                cleanupFolder();
+                return 84;
+            }
+            avb.clear();
+            const ArtPack* pack = r2f4Art.avatarPack(QStringLiteral("reg_r2_f4_idx"));
+            const ArtPack* directPack = r2f4Direct.avatarPack(QStringLiteral("reg_r2_f4_idx"));
+            r2f4Art.setCacheLimits(64 * 1024, 48 * 1024, 64 * 1024);
+
+            ClassicArt::Prefetch pf;
+            pf.actors.push_back({ArtActor{pack, -1, 0}, {0, 0, 128, 128}, 1.0});
+
+            const qint64 peakDeltaBytes = measurePeakDeltaBytes([&] { r2f4Art.prepare(pf); });
+            const auto prepStats = r2f4Art.cacheStats();
+            const double peakDeltaMiB = double(peakDeltaBytes) / (1024.0 * 1024.0);
+#ifdef Q_OS_MACOS
+            const bool budgetOk = peakDeltaBytes <= 48LL * 1024 * 1024;
+#else
+            const bool budgetOk = true;
+#endif
+            QImage imFast(128, 128, QImage::Format_RGB32), imDir(128, 128, QImage::Format_RGB32);
+            imFast.fill(Qt::white);
+            imDir.fill(Qt::white);
+            { QPainter p(&imFast); r2f4Art.drawActor(p, ArtActor{pack, -1, 0}, {0, 0, 128, 128}); }
+            { QPainter p(&imDir); r2f4Direct.drawActor(p, ArtActor{directPack, -1, 0}, {0, 0, 128, 128}); }
+            if (!budgetOk || imFast != imDir) {
+                std::fprintf(stderr,
+                             "FAIL R2 Finding 4 (3200x3200 8-bit indexed base mask 48 MiB budget): "
+                             "peakDelta=%.1f MiB (<= 48.0), prep(masks=%lld, masksKiB=%lld), fast==direct=%d\n",
+                             peakDeltaMiB, static_cast<long long>(prepStats.masks),
+                             static_cast<long long>(prepStats.masksKiB), int(imFast == imDir));
+                if (!regressionFail) regressionFail = 93;
+            } else {
+                std::printf("PASS R2 Finding 4 (3200x3200 8-bit indexed base mask 48 MiB budget): "
+                            "peakDelta=%.1f MiB (prep masks=%lld, masksKiB=%lld, imgs=%lld, sprites=%lld)\n",
+                            peakDeltaMiB, static_cast<long long>(prepStats.masks),
+                            static_cast<long long>(prepStats.masksKiB),
+                            static_cast<long long>(prepStats.images),
+                            static_cast<long long>(prepStats.sprites));
             }
         }
 
