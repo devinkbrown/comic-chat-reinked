@@ -1,0 +1,105 @@
+{
+  "name": "dan",
+  "file": "dan",
+  "template": "dan",
+  "copyright": "Comic Chat: Reinked 3.0",
+  "outline": 5,
+  "joints": {
+    "faces2_000.png": [
+      55,
+      94
+    ],
+    "faces2_001.png": [
+      51,
+      97
+    ],
+    "faces2_002.png": [
+      57,
+      101
+    ],
+    "faces2_003.png": [
+      49,
+      102
+    ],
+    "faces2_004.png": [
+      48,
+      101
+    ],
+    "faces2_005.png": [
+      43,
+      93
+    ],
+    "faces2_006.png": [
+      54,
+      96
+    ],
+    "faces2_007.png": [
+      48,
+      104
+    ],
+    "faces2_008.png": [
+      52,
+      97
+    ],
+    "faces2_009.png": [
+      54,
+      104
+    ],
+    "faces2_010.png": [
+      46,
+      101
+    ],
+    "faces2_011.png": [
+      48,
+      106
+    ],
+    "faces2_012.png": [
+      53,
+      99
+    ],
+    "faces2_013.png": [
+      53,
+      98
+    ],
+    "faces2_014.png": [
+      50,
+      98
+    ],
+    "faces2_015.png": [
+      50,
+      98
+    ],
+    "faces2_016.png": [
+      53,
+      97
+    ],
+    "torsos2_000.png": [
+      100,
+      21
+    ],
+    "torsos2_002.png": [
+      76,
+      18
+    ],
+    "torsos2_004.png": [
+      92,
+      37
+    ],
+    "torsos2_006.png": [
+      121,
+      17
+    ],
+    "torsos2_007.png": [
+      92,
+      17
+    ],
+    "torsos2_008.png": [
+      158,
+      15
+    ],
+    "torsos2_010.png": [
+      86,
+      18
+    ]
+  }
+}
