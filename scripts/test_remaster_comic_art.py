@@ -54,6 +54,7 @@ class RegisteredLayerTests(unittest.TestCase):
     def test_neck_overlap_in_every_pose(self):
         expected = {
             "buck": (14, 11),
+            "kirby": (12, 13),
         }
         for name, counts in expected.items():
             faces, torsos = self._neck_strips(name, (-2, -2, 2, 2))

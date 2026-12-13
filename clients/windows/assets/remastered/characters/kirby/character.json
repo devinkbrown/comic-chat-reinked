@@ -1,0 +1,109 @@
+{
+  "name": "kirby",
+  "file": "kirby",
+  "template": "kirby",
+  "copyright": "Comic Chat: Reinked 3.0",
+  "outline": 5,
+  "joints": {
+    "faces2_000.png": [
+      32,
+      61
+    ],
+    "faces2_001.png": [
+      26,
+      61
+    ],
+    "faces2_002.png": [
+      28,
+      60
+    ],
+    "faces2_004.png": [
+      32,
+      55
+    ],
+    "faces2_005.png": [
+      34,
+      64
+    ],
+    "faces2_007.png": [
+      31,
+      61
+    ],
+    "faces2_008.png": [
+      31,
+      51
+    ],
+    "faces2_009.png": [
+      29,
+      62
+    ],
+    "faces2_010.png": [
+      32,
+      59
+    ],
+    "faces2_011.png": [
+      26,
+      61
+    ],
+    "faces2_012.png": [
+      30,
+      63
+    ],
+    "faces2_013.png": [
+      30,
+      52
+    ],
+    "torsos2_000.png": [
+      56,
+      28
+    ],
+    "torsos2_001.png": [
+      56,
+      18
+    ],
+    "torsos2_002.png": [
+      57,
+      18
+    ],
+    "torsos2_003.png": [
+      55,
+      21
+    ],
+    "torsos2_004.png": [
+      54,
+      14
+    ],
+    "torsos2_006.png": [
+      55,
+      81
+    ],
+    "torsos2_007.png": [
+      60,
+      20
+    ],
+    "torsos2_008.png": [
+      50,
+      19
+    ],
+    "torsos2_009.png": [
+      64,
+      28
+    ],
+    "torsos2_010.png": [
+      58,
+      15
+    ],
+    "torsos2_011.png": [
+      56,
+      19
+    ],
+    "torsos2_012.png": [
+      51,
+      21
+    ],
+    "torsos2_013.png": [
+      60,
+      30
+    ]
+  }
+}
