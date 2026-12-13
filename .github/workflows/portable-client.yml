@@ -121,7 +121,7 @@ jobs:
         run: |
           echo "::error title=Last output before the failure::$(tail -n 60 "$RUNNER_TEMP/steps.log" | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')"
           # Each failed test's own output, which ctest prints well before its summary.
-          awk '/Test +#[0-9]+: .*Failed/{f=1} /^ *Start +[0-9]+:/{f=0} f' "$RUNNER_TEMP/steps.log" | head -n 80 > failed-tests.log || true
+          awk '/Test +#[0-9]+: .*Failed/{f=1} /^ *Start +[0-9]+:/{f=0} f' "$RUNNER_TEMP/steps.log" | grep -v 'propagateSizeHints' | head -n 80 > failed-tests.log || true
           if [ -s failed-tests.log ]; then echo "::error title=Failed tests' output::$(sed 's/%/%25/g; s/\r//g' failed-tests.log | awk '{printf "%s%%0A", $0}')"; fi
 
   freebsd:
@@ -142,7 +142,7 @@ jobs:
             # The VM's output streams to the runner, which reads the ::error line.
             sh .github/scripts/freebsd-test.sh > freebsd.log 2>&1 || {
               echo "::error title=Last FreeBSD output::$(tail -n 60 freebsd.log | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')"
-              awk '/Test +#[0-9]+: .*Failed/{f=1} /^ *Start +[0-9]+:/{f=0} f' freebsd.log | head -n 80 > failed-tests.log || true
+              awk '/Test +#[0-9]+: .*Failed/{f=1} /^ *Start +[0-9]+:/{f=0} f' freebsd.log | grep -v 'propagateSizeHints' | head -n 80 > failed-tests.log || true
               if [ -s failed-tests.log ]; then echo "::error title=Failed tests' output::$(sed 's/%/%25/g; s/\r//g' failed-tests.log | awk '{printf "%s%%0A", $0}')"; fi
               exit 1
             }

@@ -66,7 +66,7 @@ static bool nativeBreaks() {
     return true;
 }
 
-int main(int argc, char** argv) {
+static int run(int argc, char** argv) {
 #ifdef Q_OS_WIN
     if (qEnvironmentVariable("QT_QPA_PLATFORM") == "offscreen" && qEnvironmentVariableIsEmpty("QT_QPA_FONTDIR"))
         qputenv("QT_QPA_FONTDIR", qgetenv("WINDIR") + "/Fonts");
@@ -886,3 +886,9 @@ int main(int argc, char** argv) {
     }
 }
 
+int main(int argc, char** argv) {
+    // Most checks return a bare code; name it so a CI log says which one failed.
+    const int code = run(argc, argv);
+    if (code) std::fprintf(stderr, "classic_art_test: check %d failed\n", code);
+    return code;
+}
