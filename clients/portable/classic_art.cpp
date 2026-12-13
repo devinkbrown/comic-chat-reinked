@@ -1489,13 +1489,29 @@ PortraitResult buildPortraitImage(const QImage& drawing, QImage mask, QImage aur
     return {std::move(cropped), true};
 }
 
-QImage buildBackdropTile(const QImage& detail, QRect srcRect, QSize physSize) {
-    if (detail.isNull() || physSize.isEmpty()) return {};
+QSize backdropNeedSize(QSize physSize, QRect crop, classic_panel::Dimensions baseSize) {
+    if (physSize.isEmpty() || crop.isEmpty() || baseSize.width <= 0 || baseSize.height <= 0)
+        return physSize;
+    const double needW = std::clamp(std::ceil(double(physSize.width()) * baseSize.width / crop.width()), 1.0, double(maxDim));
+    const double needH = std::clamp(std::ceil(double(physSize.height()) * baseSize.height / crop.height()), 1.0, double(maxDim));
+    return QSize(int(needW), int(needH));
+}
+
+QRectF backdropSourceRect(QSize detailSize, QRect crop, classic_panel::Dimensions baseSize) {
+    if (detailSize.isEmpty() || crop.isEmpty() || baseSize.width <= 0 || baseSize.height <= 0)
+        return {};
+    const qreal sx = qreal(detailSize.width()) / baseSize.width;
+    const qreal sy = qreal(detailSize.height()) / baseSize.height;
+    return QRectF(crop.x() * sx, crop.y() * sy, crop.width() * sx, crop.height() * sy);
+}
+
+QImage buildBackdropTile(const QImage& detail, const QRectF& srcRect, QSize physSize) {
+    if (detail.isNull() || srcRect.isEmpty() || physSize.isEmpty()) return {};
     QImage tile(physSize, QImage::Format_RGB32);
     if (tile.isNull()) return {};
     QPainter p(&tile);
     p.setRenderHint(QPainter::SmoothPixmapTransform);
-    p.drawImage(QRect(QPoint(0, 0), physSize), detail, srcRect);
+    p.drawImage(QRectF(QPointF(0, 0), QSizeF(physSize)), detail, srcRect);
     p.end();
     return tile;
 }
@@ -1628,10 +1644,11 @@ QString paintingKeyFor(const QString& name, const QString& edge, int upscale, QS
     const QString edgeKey = edge.isEmpty() ? QString{} : softMaskKey(edge, upscale);
     return name + u'|' + edgeKey + u'@' + QString::number(size.width()) + u'x' + QString::number(size.height());
 }
-QString backdropKeyFor(const QString& name, QRect srcRect, QSize physSize) {
+QString backdropKeyFor(const QString& name, QSize detailSize, QRect crop, QSize physSize) {
     return QStringLiteral("bg|") + name + u'|' +
-           QString::number(srcRect.x()) + u',' + QString::number(srcRect.y()) + u',' +
-           QString::number(srcRect.width()) + u',' + QString::number(srcRect.height()) + u'@' +
+           QString::number(detailSize.width()) + u'x' + QString::number(detailSize.height()) + u'|' +
+           QString::number(crop.x()) + u',' + QString::number(crop.y()) + u',' +
+           QString::number(crop.width()) + u',' + QString::number(crop.height()) + u'@' +
            QString::number(physSize.width()) + u'x' + QString::number(physSize.height());
 }
 QRect backdropCrop(const ArtPose& pose, QRect target, classic_panel::Camera camera) {
@@ -1899,6 +1916,7 @@ void ClassicArt::prepare(const Prefetch& batch) {
         QRect crop;
         classic_panel::Dimensions baseSize;
         QSize physSize;
+        QSize needed;
     };
 
     QSet<QString> seenPortrait, seenBackdrop, seenPainting;
@@ -1929,13 +1947,15 @@ void ClassicArt::prepare(const Prefetch& batch) {
             if (!fullSize.isEmpty()) planeInfo_.insert(name, {fullSize, jpeg});
         } else {
             jpeg = name.endsWith(QStringLiteral(".jpg"), Qt::CaseInsensitive);
-            if (baseSize.width > 0 && baseSize.height > 0) {
+            const QResource res(QStringLiteral(":/classic/") + name);
+            if (res.isValid() && res.compressionAlgorithm() == QResource::NoCompression) {
+                fullSize = peekImageSize(res.data(), res.size());
+                if (!fullSize.isEmpty()) planeInfo_.insert(name, {fullSize, jpeg});
+            }
+            if (fullSize.isEmpty() && baseSize.width > 0 && baseSize.height > 0) {
                 int scale = hintScale > 0 ? hintScale : 4;
-                if (hintScale <= 0) {
-                    const QResource res(QStringLiteral(":/classic/") + name);
-                    if (res.isValid() && res.uncompressedSize() > qint64(baseSize.width) * baseSize.height * 3)
-                        scale = 8;
-                }
+                if (hintScale <= 0 && res.isValid() && res.uncompressedSize() > qint64(baseSize.width) * baseSize.height * 3)
+                    scale = 8;
                 fullSize = QSize(baseSize.width * scale, baseSize.height * scale);
             }
         }
@@ -2048,8 +2068,16 @@ void ClassicArt::prepare(const Prefetch& batch) {
                              u'@' + QString::number(bg.physicalSize.width()) + u'x' + QString::number(bg.physicalSize.height());
         if (seenBackdrop.contains(bkey)) continue;
         seenBackdrop.insert(bkey);
-        const QString drawKey = noteImage(pose.drawingHD, pose.size);
-        backdropSpecs.push_back({drawKey, pose.drawingHD, crop, pose.size, bg.physicalSize});
+        const QSize needed = backdropNeedSize(bg.physicalSize, crop, pose.size);
+        if (const auto info = planeInfo_.constFind(pose.drawingHD); info != planeInfo_.cend() && !info->size.isEmpty()) {
+            const int denom = info->jpeg ? jpegDecodeDenom(info->size, needed) : 1;
+            const QSize detSz = info->jpeg ? jpegDecodedSize(info->size, denom) : info->size;
+            if (sprites_.contains(backdropKeyFor(pose.drawingHD, detSz, crop, bg.physicalSize))) continue;
+        }
+        // Backdrops have no mask plane to infer 4x vs 8x from; use 8 as the conservative
+        // fallback when a compressed .rcc resource's size is not yet in planeInfo_.
+        const QString drawKey = noteImage(pose.drawingHD, pose.size, needed, 8);
+        backdropSpecs.push_back({drawKey, pose.drawingHD, crop, pose.size, bg.physicalSize, needed});
     }
 
     for (const auto& entry : batch.actors) {
@@ -2279,8 +2307,10 @@ void ClassicArt::prepare(const Prefetch& batch) {
             QString key, name;
             QByteArray blob;
             QRect crop;
+            QRectF srcRect;
             classic_panel::Dimensions baseSize;
             QSize physSize;
+            QSize needed;
             QImage detail, out;
             bool resolved{};
         };
@@ -2302,19 +2332,16 @@ void ClassicArt::prepare(const Prefetch& batch) {
                                        std::move(d), s.wholeBody, denom, {}, false, {}});
             } else if (u.kind == UnitKind::Backdrop) {
                 const auto& s = backdropSpecs[u.index];
-                QImage d = findImage(s.name, {});
+                QImage d = findImage(s.name, s.needed);
                 if (!d.isNull()) {
-                    const int scale = d.width() / s.baseSize.width;
-                    if (scale <= 1 || d.width() != scale * s.baseSize.width || d.height() != scale * s.baseSize.height)
-                        continue;
-                    const QRect srcRect(s.crop.x() * scale, s.crop.y() * scale,
-                                        s.crop.width() * scale, s.crop.height() * scale);
-                    const QString key = backdropKeyFor(s.name, srcRect, s.physSize);
+                    const QRectF srcRect = backdropSourceRect(d.size(), s.crop, s.baseSize);
+                    if (srcRect.isEmpty()) continue;
+                    const QString key = backdropKeyFor(s.name, d.size(), s.crop, s.physSize);
                     if (sprites_.contains(key)) continue;
-                    w2Backdrops.push_back({key, s.name, {}, srcRect, s.baseSize, s.physSize, std::move(d), {}, true});
+                    w2Backdrops.push_back({key, s.name, {}, s.crop, srcRect, s.baseSize, s.physSize, s.needed, std::move(d), {}, true});
                     newSpriteKiB += rgb32KiB(s.physSize);
                 } else {
-                    w2Backdrops.push_back({{}, s.name, blobOf(s.name), s.crop, s.baseSize, s.physSize, {}, {}, false});
+                    w2Backdrops.push_back({{}, s.name, blobOf(s.name), s.crop, {}, s.baseSize, s.physSize, s.needed, {}, {}, false});
                     newSpriteKiB += rgb32KiB(s.physSize);
                 }
             } else if (u.kind == UnitKind::Outline) {
@@ -2414,21 +2441,18 @@ void ClassicArt::prepare(const Prefetch& batch) {
             } else {
                 auto& j = w2Backdrops[idx - nPort - nOut - nInd];
                 if (!j.resolved) {
-                    j.detail = decodeRgb32(j.name, j.blob);
+                    j.detail = decodeRgb32(j.name, j.blob, j.needed);
                     j.blob.clear();
                     if (!j.detail.isNull()) {
-                        const int scale = j.detail.width() / j.baseSize.width;
-                        if (scale > 1 && j.detail.width() == scale * j.baseSize.width &&
-                            j.detail.height() == scale * j.baseSize.height) {
-                            j.crop = QRect(j.crop.x() * scale, j.crop.y() * scale,
-                                           j.crop.width() * scale, j.crop.height() * scale);
-                            j.key = backdropKeyFor(j.name, j.crop, j.physSize);
+                        j.srcRect = backdropSourceRect(j.detail.size(), j.crop, j.baseSize);
+                        if (!j.srcRect.isEmpty()) {
+                            j.key = backdropKeyFor(j.name, j.detail.size(), j.crop, j.physSize);
                             j.resolved = true;
                         }
                     }
                 }
                 if (j.resolved && !j.detail.isNull())
-                    j.out = buildBackdropTile(j.detail, j.crop, j.physSize);
+                    j.out = buildBackdropTile(j.detail, j.srcRect, j.physSize);
                 j.detail = {};
                 j.blob.clear();
             }
@@ -2727,23 +2751,39 @@ void ClassicArt::drawBackdrop(QPainter& painter, const QString& name, QRect targ
     const QRect crop = backdropCrop(pose, target, camera);
     if (crop.isEmpty()) return;
     if (!pose.drawingHD.isEmpty()) {
-        if (const QImage detail=image(pose.drawingHD); !detail.isNull()) {
-            const int scale=detail.width()/pose.size.width;
-            if (scale>1 && detail.width()==scale*pose.size.width && detail.height()==scale*pose.size.height) {
-                const QRect srcRect(crop.x()*scale,crop.y()*scale,crop.width()*scale,crop.height()*scale);
-                const QTransform xform = painter.deviceTransform();
-                const QRectF physF = xform.mapRect(QRectF(target));
-                const QSize physSize = physF.size().toSize();
-                const bool exactPhys = !directRender_ &&
-                                       xform.type() <= QTransform::TxScale && xform.m11() > 0 && xform.m22() > 0 &&
-                                       physSize.width() > 0 && physSize.height() > 0 &&
-                                       physSize.width() <= 4096 && physSize.height() <= 4096 &&
-                                       qFuzzyCompare(physF.width(), qreal(physSize.width())) &&
-                                       qFuzzyCompare(physF.height(), qreal(physSize.height())) &&
-                                       qFuzzyCompare(physF.x(), std::round(physF.x())) &&
-                                       qFuzzyCompare(physF.y(), std::round(physF.y()));
+        const QTransform xform = painter.deviceTransform();
+        const QRectF physF = xform.mapRect(QRectF(target));
+        const QSize physSize = physF.size().toSize();
+        const QSize drawPhys(std::max(1, qRound(target.width() * std::hypot(xform.m11(), xform.m12()))),
+                             std::max(1, qRound(target.height() * std::hypot(xform.m21(), xform.m22()))));
+        const QSize needed = backdropNeedSize(drawPhys, crop, pose.size);
+        const bool exactPhys = !directRender_ &&
+                               xform.type() <= QTransform::TxScale && xform.m11() > 0 && xform.m22() > 0 &&
+                               physSize.width() > 0 && physSize.height() > 0 &&
+                               physSize.width() <= 4096 && physSize.height() <= 4096 &&
+                               qFuzzyCompare(physF.width(), qreal(physSize.width())) &&
+                               qFuzzyCompare(physF.height(), qreal(physSize.height())) &&
+                               qFuzzyCompare(physF.x(), std::round(physF.x())) &&
+                               qFuzzyCompare(physF.y(), std::round(physF.y()));
+        if (exactPhys) {
+            if (const auto info = planeInfo_.constFind(pose.drawingHD); info != planeInfo_.cend() && !info->size.isEmpty()) {
+                const int denom = info->jpeg ? jpegDecodeDenom(info->size, needed) : 1;
+                const QSize detSz = info->jpeg ? jpegDecodedSize(info->size, denom) : info->size;
+                const QString key = backdropKeyFor(pose.drawingHD, detSz, crop, physSize);
+                if (const QImage* cached = sprites_.object(key)) {
+                    painter.save();
+                    painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+                    painter.drawImage(target, *cached);
+                    painter.restore();
+                    return;
+                }
+            }
+        }
+        if (const QImage detail=image(pose.drawingHD, needed); !detail.isNull()) {
+            const QRectF srcRect = backdropSourceRect(detail.size(), crop, pose.size);
+            if (!srcRect.isEmpty()) {
                 if (exactPhys) {
-                    const QString key = backdropKeyFor(pose.drawingHD, srcRect, physSize);
+                    const QString key = backdropKeyFor(pose.drawingHD, detail.size(), crop, physSize);
                     QImage tile;
                     if (const QImage* cached = sprites_.object(key)) {
                         tile = *cached;
@@ -2764,7 +2804,7 @@ void ClassicArt::drawBackdrop(QPainter& painter, const QString& name, QRect targ
                 }
                 painter.save();
                 painter.setRenderHint(QPainter::SmoothPixmapTransform);
-                painter.drawImage(target,detail,srcRect);
+                painter.drawImage(QRectF(target), detail, srcRect);
                 painter.restore();
                 return;
             }

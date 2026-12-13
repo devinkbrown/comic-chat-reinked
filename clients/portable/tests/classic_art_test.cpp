@@ -139,36 +139,61 @@ static int run(int argc, char** argv) {
         const QSize base(sizeField.at(0).toInt(),sizeField.at(1).toInt());
         if (base.isEmpty()) return 45;
         if (record.contains("drawingHD")) {
-            // Painted backdrops are drawn from the 4x painting at every size,
-            // smoothly scaled; there is no 1x copy to fall back on.
+            // Painted backdrops are drawn from the HD painting at every size,
+            // smoothly scaled at the needed JPEG DCT scale; there is no 1x copy.
             if (record.contains("drawing")) return 46;
             ++detailedBackdrops;
-            const QImage detail(":/classic/"+record.value("drawingHD").toString());
-            const int scale=detail.width()/base.width();
-            if (scale<2 || detail.height()!=scale*base.height()) return 47;
-            QImage nativeSize(base,QImage::Format_RGB32);
+            const QString hdPath = ":/classic/" + record.value("drawingHD").toString();
+            const auto readAt = [&](QSize needed) -> QImage {
+                QImageReader reader(hdPath);
+                const QSize full = reader.size();
+                if (full.isEmpty()) return {};
+                int denom = 1;
+                if (!needed.isEmpty()) {
+                    for (const int d : {8, 4, 2}) {
+                        if (full.width() / d >= needed.width() && full.height() / d >= needed.height()) {
+                            denom = d;
+                            break;
+                        }
+                    }
+                }
+                if (denom > 1)
+                    reader.setScaledSize(QSize(std::max(1, full.width() / denom), std::max(1, full.height() / denom)));
+                return reader.read().convertToFormat(QImage::Format_RGB32);
+            };
+            const QSize fullDetail = QImageReader(hdPath).size();
+            const int scale = fullDetail.width() / base.width();
+            if (scale < 2 || fullDetail.height() != scale * base.height()) return 47;
+            QImage nativeSize(base, QImage::Format_RGB32);
             QPainter basePainter(&nativeSize);
-            art.drawBackdrop(basePainter,name,nativeSize.rect(),{0,1,false});basePainter.end();
-            QImage smooth(base,QImage::Format_RGB32);
+            art.drawBackdrop(basePainter, name, nativeSize.rect(), {0, 1, false}); basePainter.end();
+            const QImage detailNative = readAt(base);
+            QImage smooth(base, QImage::Format_RGB32);
             QPainter smoothPainter(&smooth);
             smoothPainter.setRenderHint(QPainter::SmoothPixmapTransform);
-            smoothPainter.drawImage(smooth.rect(),detail);smoothPainter.end();
-            if (nativeSize!=smooth) return 46;
-            const QSize logical(402,258);
-            QImage actual(logical*2,QImage::Format_RGB32);
+            smoothPainter.drawImage(QRectF(smooth.rect()), detailNative, QRectF(detailNative.rect())); smoothPainter.end();
+            if (nativeSize != smooth) return 46;
+            const QSize logical(402, 258);
+            QImage actual(logical * 2, QImage::Format_RGB32);
             actual.setDevicePixelRatio(2);
             actual.fill(Qt::magenta);
             QPainter painter(&actual);
-            art.drawBackdrop(painter,name,QRect(QPoint(),logical),{-42,2,false});painter.end();
-            const auto y=classic_panel::rounded(21.*base.height()/258);
-            const auto bottom=classic_panel::rounded(150.*base.height()/258);
-            const auto w=classic_panel::rounded(201.*base.width()/402);
-            QImage reference(actual.size(),actual.format());reference.setDevicePixelRatio(2);
+            art.drawBackdrop(painter, name, QRect(QPoint(), logical), {-42, 2, false}); painter.end();
+            const auto y = classic_panel::rounded(21. * base.height() / 258);
+            const auto bottom = classic_panel::rounded(150. * base.height() / 258);
+            const auto w = classic_panel::rounded(201. * base.width() / 402);
+            const QSize zoomNeed(int(std::ceil(double(logical.width() * 2) * base.width() / w)),
+                                 int(std::ceil(double(logical.height() * 2) * base.height() / (bottom - y))));
+            const QImage detailZoom = readAt(zoomNeed);
+            const qreal sx = qreal(detailZoom.width()) / base.width();
+            const qreal sy = qreal(detailZoom.height()) / base.height();
+            QImage reference(actual.size(), actual.format()); reference.setDevicePixelRatio(2);
             reference.fill(Qt::magenta);
             QPainter expected(&reference);
             expected.setRenderHint(QPainter::SmoothPixmapTransform);
-            expected.drawImage(QRect(QPoint(),logical),detail,QRect(0,y*scale,w*scale,(bottom-y)*scale));expected.end();
-            if (actual!=reference) return 48;
+            expected.drawImage(QRectF(QPointF(), QSizeF(logical)), detailZoom,
+                               QRectF(0, y * sy, w * sx, (bottom - y) * sy)); expected.end();
+            if (actual != reference) return 48;
         }
     }
     if (backdropHashes.size()!=21 || detailedBackdrops!=21 || backdropHashes.contains(empty)) return 6;
@@ -2133,6 +2158,183 @@ static int run(int argc, char** argv) {
             } else {
                 std::printf("PASS R4 Finding 1V (1x2100000/1x2100001/1x2100011 sweep overflow): center RGB=(%d,%d,%d)\n",
                             qRed(center), qGreen(center), qBlue(center));
+            }
+        }
+
+        // Synthetic 8x backdrop (CCHAT-J3): DCT scale selection (1/8, 1/4, 1/2, 1/1),
+        // prefetch budget admission/rejection, 4096 tile cap, fractional DPR, and
+        // exact fast == directRender equality at every scale and camera crop.
+        {
+            auto buildBgb = [&](const QByteArray& drawingBlob) {
+                QByteArray bgb;
+                appendLE16(bgb, 0x0081);
+                appendLE16(bgb, 3); // backdrop
+                appendLE16(bgb, 2);
+                appendLE16(bgb, 258); // tag: backdrop
+                appendLE16(bgb, 6);   // payload size
+                const qsizetype offPos = bgb.size();
+                appendLE32(bgb, 0);   // offset patched below
+                bgb.append('\0');     // fmt = 0 (BMP + optional detail)
+                bgb.append('\0');     // pal = 0
+                appendLE16(bgb, 6);   // start-data
+                putLE32(bgb, offPos, quint32(bgb.size()));
+                bgb += drawingBlob;
+                return bgb;
+            };
+            auto installSynthBgb = [&](ClassicArt& a, const QString& name, const QByteArray& bgbBytes) -> bool {
+                const QString filePath = tmpDir.filePath(name + QStringLiteral(".bgb"));
+                QFile f(filePath);
+                if (!f.open(QIODevice::WriteOnly) || f.write(bgbBytes) != bgbBytes.size()) return false;
+                f.close();
+                QString err;
+                const QString loaded = a.installArt(filePath, &err);
+                if (loaded != name) {
+                    std::fprintf(stderr, "installArt(%s.bgb) failed: %s\n", qPrintable(name), qPrintable(err));
+                    return false;
+                }
+                return true;
+            };
+
+            // 350x350 base -> 2800x2800 8x JPEG with distinctive colour gradient & grid.
+            QImage bd8x(2800, 2800, QImage::Format_RGB32);
+            for (int y = 0; y < 2800; ++y) {
+                auto* row = reinterpret_cast<QRgb*>(bd8x.scanLine(y));
+                for (int x = 0; x < 2800; ++x) {
+                    const bool gridLine = (x % 140) < 6 || (y % 140) < 6;
+                    row[x] = gridLine ? qRgb(20, 30, 50)
+                                      : qRgb((x * 255) / 2800, (y * 255) / 2800, ((x + y) * 127) / 2800);
+                }
+            }
+            QByteArray draw = makeMono1Bmp(350, 350, makeMono1Pixels(350, 350, [](int x, int y) {
+                return ((x + y) & 1) == 0;
+            }));
+            appendJ3Detail(draw, 8, 350, 350, encodeJpeg(bd8x, 90));
+            const QByteArray bgb = buildBgb(draw);
+            const QString bdName = QStringLiteral("reg_bd8x");
+
+            ClassicArt bdArt, bdZoomFresh, bdPrep, bdBudget, bdCap, bdDirect;
+            bdDirect.setDirectRender(true);
+            if (!installSynthBgb(bdArt, bdName, bgb) ||
+                !installSynthBgb(bdZoomFresh, bdName, bgb) ||
+                !installSynthBgb(bdPrep, bdName, bgb) ||
+                !installSynthBgb(bdBudget, bdName, bgb) ||
+                !installSynthBgb(bdCap, bdName, bgb) ||
+                !installSynthBgb(bdDirect, bdName, bgb)) {
+                cleanupFolder();
+                return 84;
+            }
+            auto renderBd = [&](ClassicArt& a, QSize logical, qreal dpr, classic_panel::Camera cam) {
+                const QSize phys = (QSizeF(logical) * dpr).toSize();
+                QImage out(phys, QImage::Format_RGB32);
+                out.setDevicePixelRatio(dpr);
+                out.fill(Qt::magenta);
+                QPainter p(&out);
+                a.drawBackdrop(p, bdName, QRect(QPoint(), logical), cam);
+                p.end();
+                return out;
+            };
+
+            // 1. 320x320 DPR 1 zoom 1 -> 1/8 DCT decode (350x350 = 480 KiB).
+            const qsizetype kiB8 = (350LL * 350 * 4) / 1024 + 1;
+            const qsizetype kiB4 = (700LL * 700 * 4) / 1024 + 1;
+            const qsizetype kiB2 = (1400LL * 1400 * 4) / 1024 + 1;
+            const qsizetype kiB1 = (2800LL * 2800 * 4) / 1024 + 1;
+
+            const QImage im8Fast = renderBd(bdArt, {320, 320}, 1.0, {0, 1, false});
+            const auto st8 = bdArt.cacheStats();
+            const QImage im8Dir = renderBd(bdDirect, {320, 320}, 1.0, {0, 1, false});
+
+            // 2. 320x320 DPR 1 zoom 2 -> 1/4 DCT decode (700x700 = 1915 KiB).
+            const QImage im4Fast = renderBd(bdArt, {320, 320}, 1.0, {-42, 2, false});
+            const QImage im4Fresh = renderBd(bdZoomFresh, {320, 320}, 1.0, {-42, 2, false});
+            const auto st4 = bdZoomFresh.cacheStats();
+            const QImage im4Dir = renderBd(bdDirect, {320, 320}, 1.0, {-42, 2, false});
+
+            // 3. 350x350 DPR 2 zoom 2 -> 1/2 DCT decode (1400x1400 = 7657 KiB).
+            ClassicArt bdHalf;
+            if (!installSynthBgb(bdHalf, bdName, bgb)) { cleanupFolder(); return 84; }
+            const QImage im2Fast = renderBd(bdHalf, {350, 350}, 2.0, {-42, 2, false});
+            const auto st2 = bdHalf.cacheStats();
+            const QImage im2Dir = renderBd(bdDirect, {350, 350}, 2.0, {-42, 2, false});
+
+            // 4. 350x350 DPR 3 zoom 2 -> 1/1 full DCT decode (2800x2800 = 30626 KiB).
+            ClassicArt bdFull;
+            if (!installSynthBgb(bdFull, bdName, bgb)) { cleanupFolder(); return 84; }
+            const QImage im1Fast = renderBd(bdFull, {350, 350}, 3.0, {-42, 2, false});
+            const auto st1 = bdFull.cacheStats();
+            const QImage im1Dir = renderBd(bdDirect, {350, 350}, 3.0, {-42, 2, false});
+
+            // 5. Prefetch at 320x320 zoom 1 uses 1/8 scale and matches direct.
+            {
+                ClassicArt::Prefetch pf;
+                pf.backdrops.push_back({bdName, QRect(0, 0, 320, 320), {0, 1, false}, QSize(320, 320)});
+                bdPrep.prepare(pf);
+            }
+            const auto stPrep = bdPrep.cacheStats();
+            const QImage imPrep = renderBd(bdPrep, {320, 320}, 1.0, {0, 1, false});
+
+            // 6. Prefetch budget: 16 MiB rejects full 2800x2800 (30 MiB) but admits 1/8 (480 KiB).
+            bdBudget.setCacheLimits(16 * 1024, 16 * 1024, 16 * 1024);
+            {
+                ClassicArt::Prefetch pfBig;
+                pfBig.backdrops.push_back({bdName, QRect(0, 0, 350, 350), {-42, 2, false}, QSize(1050, 1050)});
+                bdBudget.prepare(pfBig);
+            }
+            const auto stReject = bdBudget.cacheStats();
+            {
+                ClassicArt::Prefetch pfSmall;
+                pfSmall.backdrops.push_back({bdName, QRect(0, 0, 320, 320), {0, 1, false}, QSize(320, 320)});
+                bdBudget.prepare(pfSmall);
+            }
+            const auto stAdmit = bdBudget.cacheStats();
+            // Synchronous draw of the rejected full-scale request still matches direct.
+            const QImage imBudgetBig = renderBd(bdBudget, {350, 350}, 3.0, {-42, 2, false});
+
+            // 7. 4096 cap: >4096 physical width never caches a sprite tile, still matches direct.
+            {
+                ClassicArt::Prefetch pfCap;
+                pfCap.backdrops.push_back({bdName, QRect(0, 0, 4100, 4), {0, 1, false}, QSize(4100, 4)});
+                bdCap.prepare(pfCap);
+            }
+            const auto stCapPrep = bdCap.cacheStats();
+            const QImage imCapFast = renderBd(bdCap, {4100, 4}, 1.0, {0, 1, false});
+            const auto stCapDraw = bdCap.cacheStats();
+            const QImage imCapDir = renderBd(bdDirect, {4100, 4}, 1.0, {0, 1, false});
+
+            // 8. Fractional DPR (1.25 and 1.5) matches direct bit-for-bit.
+            const QImage imFrac125Fast = renderBd(bdArt, {261, 261}, 1.25, {-42, 2, false});
+            const QImage imFrac125Dir = renderBd(bdDirect, {261, 261}, 1.25, {-42, 2, false});
+            const QImage imFrac150Fast = renderBd(bdArt, {261, 261}, 1.5, {-42, 2, false});
+            const QImage imFrac150Dir = renderBd(bdDirect, {261, 261}, 1.5, {-42, 2, false});
+
+            const bool scalesOk = st8.imagesKiB == kiB8 && st4.imagesKiB == kiB4 &&
+                                  st2.imagesKiB == kiB2 && st1.imagesKiB == kiB1;
+            const bool prepOk = stPrep.imagesKiB == kiB8 && stPrep.sprites == 1 &&
+                                stReject.images == 0 && stReject.sprites == 0 &&
+                                stAdmit.images == 1 && stAdmit.imagesKiB == kiB8 && stAdmit.sprites == 1;
+            const bool capOk = stCapPrep.sprites == 0 && stCapDraw.sprites == 0 && imCapFast == imCapDir;
+            const bool exactOk = im8Fast == im8Dir && im8Fast == imPrep &&
+                                 im4Fast == im4Fresh && im4Fast == im4Dir &&
+                                 im2Fast == im2Dir && im1Fast == im1Dir && imBudgetBig == im1Dir &&
+                                 imFrac125Fast == imFrac125Dir && imFrac150Fast == imFrac150Dir;
+            if (!scalesOk || !prepOk || !capOk || !exactOk) {
+                std::fprintf(stderr,
+                             "FAIL synthetic 8x backdrop: scalesOk=%d (1/8=%lld/%lld 1/4=%lld/%lld 1/2=%lld/%lld 1/1=%lld/%lld) "
+                             "prepOk=%d (prepImg=%lld rej=%lld/%lld adm=%lld/%lld) capOk=%d exactOk=%d\n",
+                             int(scalesOk),
+                             static_cast<long long>(st8.imagesKiB), static_cast<long long>(kiB8),
+                             static_cast<long long>(st4.imagesKiB), static_cast<long long>(kiB4),
+                             static_cast<long long>(st2.imagesKiB), static_cast<long long>(kiB2),
+                             static_cast<long long>(st1.imagesKiB), static_cast<long long>(kiB1),
+                             int(prepOk), static_cast<long long>(stPrep.imagesKiB),
+                             static_cast<long long>(stReject.images), static_cast<long long>(stReject.sprites),
+                             static_cast<long long>(stAdmit.imagesKiB), static_cast<long long>(stAdmit.sprites),
+                             int(capOk), int(exactOk));
+                if (!regressionFail) regressionFail = 101;
+            } else {
+                std::printf("PASS synthetic 8x backdrop: DCT 1/8=%lld 1/4=%lld 1/2=%lld 1/1=%lld KiB, budget/4096/fracDPR exact\n",
+                            static_cast<long long>(st8.imagesKiB), static_cast<long long>(st4.imagesKiB),
+                            static_cast<long long>(st2.imagesKiB), static_cast<long long>(st1.imagesKiB));
             }
         }
 
