@@ -89,3 +89,18 @@ jobs:
           if not exist "%RUNNER_TEMP%\native-stage\bin\ComicArt\tux.avb" exit /b 1
           if not exist "%RUNNER_TEMP%\native-stage\bin\ArtPack1\sage.avb" exit /b 1
           if "${{ matrix.ui }}"=="protected" if not exist "%RUNNER_TEMP%\native-stage\bin\classic_onyx_review.dll" exit /b 1
+      - name: Post the failing test's output
+        if: failure()
+        shell: pwsh
+        run: |
+          $log = "native-build/meson-logs/testlog.txt"
+          if (-not (Test-Path $log)) { Write-Output "::error title=No test log::meson did not get as far as testing"; exit 0 }
+          $text = (Get-Content $log -Raw)
+          $fails = [regex]::Matches($text, '(?ms)^=+ \d+/\d+ =+\r?\ntest:\s+(\S+).*?(?=^=+ \d+/\d+ =+|\z)') |
+            Where-Object { $_.Value -match 'result:\s+(exit status [1-9]|killed|timed out|FAIL)' }
+          if (-not $fails) { $fails = @(@{ Value = $text.Substring([Math]::Max(0, $text.Length - 6000)) }) }
+          foreach ($f in $fails) {
+            $v = $f.Value; if ($v.Length -gt 6000) { $v = $v.Substring($v.Length - 6000) }
+            $v = $v.Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A')
+            Write-Output "::error title=Failed test::$v"
+          }
