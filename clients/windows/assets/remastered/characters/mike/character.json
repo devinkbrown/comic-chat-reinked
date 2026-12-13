@@ -1,0 +1,73 @@
+{
+  "name": "mike",
+  "file": "mike",
+  "template": "mike",
+  "copyright": "Comic Chat: Reinked 3.0",
+  "outline": 5,
+  "joints": {
+    "faces2_000.png": [
+      110,
+      157
+    ],
+    "faces2_001.png": [
+      92,
+      145
+    ],
+    "faces2_002.png": [
+      101,
+      149
+    ],
+    "faces2_003.png": [
+      88,
+      154
+    ],
+    "faces2_004.png": [
+      118,
+      153
+    ],
+    "faces2_005.png": [
+      115,
+      141
+    ],
+    "faces2_006.png": [
+      69,
+      162
+    ],
+    "faces2_008.png": [
+      133,
+      159
+    ],
+    "faces2_009.png": [
+      136,
+      140
+    ],
+    "torsos2_000.png": [
+      88,
+      48
+    ],
+    "torsos2_001.png": [
+      112,
+      11
+    ],
+    "torsos2_003.png": [
+      109,
+      20
+    ],
+    "torsos2_004.png": [
+      95,
+      10
+    ],
+    "torsos2_005.png": [
+      76,
+      11
+    ],
+    "torsos2_006.png": [
+      156,
+      12
+    ],
+    "torsos2_007.png": [
+      114,
+      18
+    ]
+  }
+}
