@@ -10,9 +10,15 @@
 #include <QJsonArray>
 #include <array>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <vector>
-#include <zlib.h>
+
+// zlib's uncompress(), from ArmorTLS (armortls/inflate.zig): memory-safe,
+// checks the Adler-32 and never writes past *dest_len. 0 is Z_OK, -5
+// Z_BUF_ERROR (the data does not fit), -3 Z_DATA_ERROR, -4 Z_MEM_ERROR.
+extern "C" int cc_zlib_uncompress(unsigned char* dest, unsigned long* dest_len, const unsigned char* source,
+                                  unsigned long source_len);
 
 namespace art_import {
 namespace {
@@ -90,27 +96,22 @@ QByteArray rgbquads(const Palette& colors) {
 }
 
 // zlib.decompressobj().decompress(input, cap): at most cap bytes, and
-// whether the stream ended. Raises on corrupt data, like zlib.error.
+// whether the stream ended. Raises on corrupt data, like zlib.error. A stream
+// that inflates to more than cap bytes is refused here; callers pass one byte
+// more than they expect, so a stream one byte too long still comes back and
+// fails their size check.
 QByteArray inflateCapped(const uchar* input, qint64 length, qint64 cap, bool& ended) {
+    if (length < 0 || cap < 0 || quint64(length) > quint64(std::numeric_limits<unsigned long>::max())
+        || quint64(cap) > quint64(std::numeric_limits<unsigned long>::max()))
+        fail(QStringLiteral("compressed data is too large"));
     QByteArray out(cap, Qt::Uninitialized);
-    z_stream z{};
-    if (inflateInit(&z) != Z_OK) fail(QStringLiteral("zlib could not start"));
-    z.next_in = const_cast<Bytef*>(input);
-    z.avail_in = uInt(length);
-    z.next_out = reinterpret_cast<Bytef*>(out.data());
-    z.avail_out = uInt(cap);
-    int status = Z_OK;
-    while (status == Z_OK && z.avail_out > 0) {
-        const uInt before = z.avail_in + z.avail_out;
-        status = inflate(&z, Z_NO_FLUSH);
-        if (status == Z_OK && z.avail_in + z.avail_out == before) break;
-    }
-    const qint64 produced = cap - z.avail_out;
-    inflateEnd(&z);
-    if (status != Z_OK && status != Z_STREAM_END && status != Z_BUF_ERROR)
-        fail(QStringLiteral("zlib decompression failed"));
-    ended = status == Z_STREAM_END;
-    out.truncate(produced);
+    unsigned long produced = static_cast<unsigned long>(cap);
+    const int status = cc_zlib_uncompress(reinterpret_cast<unsigned char*>(out.data()), &produced, input,
+                                          static_cast<unsigned long>(length));
+    if (status == -5) fail(QStringLiteral("compressed data exceeds its declared size"));
+    if (status != 0) fail(QStringLiteral("zlib decompression failed"));
+    ended = true;
+    out.truncate(qint64(produced));
     return out;
 }
 

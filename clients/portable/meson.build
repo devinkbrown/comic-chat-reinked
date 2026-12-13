@@ -129,10 +129,10 @@ if not qt_app.disabled()
       install: true,
       install_dir: get_option('datadir') / 'comic-chat',
     )
-    # art_import.cpp reads users' own .avb and .bgb files at run time.
-    zlib = dependency('zlib')
+    # art_import.cpp reads users' own .avb and .bgb files at run time; ArmorTLS
+    # inflates their zlib planes (armortls/inflate.zig), so no separate zlib.
     art_lib = static_library('comic_chat_art', 'classic_art.cpp', 'art_import.cpp', link_with: woodring,
-      dependencies: [qt6_widgets, zlib])
+      dependencies: [qt6_widgets, armor_dep])
     qt_print = dependency('qt6', modules: ['PrintSupport'], required: false)
     qt_media = dependency('qt6', modules: ['Multimedia'], version: '>=6.4', required: false)
     media_args = qt_media.found() ? ['-DCOMIC_CHAT_MULTIMEDIA'] : []
