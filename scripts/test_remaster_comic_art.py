@@ -55,6 +55,7 @@ class RegisteredLayerTests(unittest.TestCase):
         expected = {
             "buck": (14, 11),
             "kirby": (12, 13),
+            "lance": (8, 10),
         }
         for name, counts in expected.items():
             faces, torsos = self._neck_strips(name, (-2, -2, 2, 2))

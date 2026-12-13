@@ -1,0 +1,81 @@
+{
+  "name": "lance",
+  "file": "lance",
+  "template": "lance",
+  "copyright": "Comic Chat: Reinked 3.0",
+  "outline": 5,
+  "joints": {
+    "faces2_000.png": [
+      82,
+      117
+    ],
+    "faces2_001.png": [
+      79,
+      123
+    ],
+    "faces2_002.png": [
+      72,
+      108
+    ],
+    "faces2_003.png": [
+      87,
+      124
+    ],
+    "faces2_004.png": [
+      64,
+      116
+    ],
+    "faces2_006.png": [
+      75,
+      110
+    ],
+    "faces2_007.png": [
+      74,
+      121
+    ],
+    "faces2_009.png": [
+      79,
+      106
+    ],
+    "torsos2_000.png": [
+      86,
+      11
+    ],
+    "torsos2_001.png": [
+      100,
+      14
+    ],
+    "torsos2_002.png": [
+      68,
+      15
+    ],
+    "torsos2_003.png": [
+      69,
+      18
+    ],
+    "torsos2_005.png": [
+      150,
+      11
+    ],
+    "torsos2_006.png": [
+      94,
+      39
+    ],
+    "torsos2_007.png": [
+      124,
+      12
+    ],
+    "torsos2_008.png": [
+      127,
+      11
+    ],
+    "torsos2_009.png": [
+      110,
+      11
+    ],
+    "torsos2_010.png": [
+      82,
+      9
+    ]
+  }
+}
