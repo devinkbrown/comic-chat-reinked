@@ -66,7 +66,7 @@ def read_planes(data, record, palette):
             detail = codec["decode_registered_detail"](data, offset, offset+size)
             if detail:
                 width, height, depth, pixels = detail
-                result[key+"HD"] = bitmap(width, height, depth, pixels, bytes.fromhex("00000000ffffff00") if depth == 1 else b"")
+                result[key+"HD"] = pixels if depth == "jpeg" else bitmap(width, height, depth, pixels, bytes.fromhex("00000000ffffff00") if depth == 1 else b"")
         else:
             raise ValueError(f"unsupported art resource format {fmt}")
     return result
@@ -129,7 +129,10 @@ def main():
                     name = hashlib.sha256(blob).hexdigest()
                     if key == "drawingHD":
                         name += ".jpg"
-                        if name not in seen:
+                        if name not in seen and blob[:3] == b"\xff\xd8\xff":
+                            add(name, blob)  # already JPEG (an 8x painting)
+                            seen.add(name)
+                        elif name not in seen:
                             paintings.append((blob, name))
                             ET.SubElement(group, "file", alias=name).text = name
                             seen.add(name)

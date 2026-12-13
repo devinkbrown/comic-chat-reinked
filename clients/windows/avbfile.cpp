@@ -9,6 +9,7 @@
 #include "avatar.h"
 #include "avatario.h"
 #include "backdrop.h"
+#include <wincodec.h>
 
 // NOTE: Everything from here down should match with avbfile.cpp in the avtools
 // directory. The only thing different between the two files are the includes.
@@ -603,6 +604,41 @@ CAvatarPalette * pPalette)
 
 // Read an image from the stream.
 
+// Decode a JPEG detail plane ("CCHAT-J3") into a bottom-up 24-bit DIB of the
+// expected size with the Windows Imaging Component. The GUIDs are spelled out
+// so no import library beyond ole32 is needed; COM is up (AfxOleInit).
+static bool DecodeJpegDetail(const BYTE* jpeg, DWORD size, int width, int height, BYTE* out, DWORD bytes) {
+	static const GUID factoryClass = {0xcacaf262, 0x9370, 0x4615, {0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a}};
+	static const GUID bgr24 = {0x6fddc20c, 0x0244, 0x4f9e, {0x8f, 0x4c, 0xb0, 0x46, 0x62, 0x2a, 0x2b, 0x6e}};
+	IWICImagingFactory* factory = nullptr;
+	IWICStream* stream = nullptr;
+	IWICBitmapDecoder* decoder = nullptr;
+	IWICBitmapFrameDecode* frame = nullptr;
+	IWICFormatConverter* converter = nullptr;
+	const UINT stride = (width * 3 + 3) & ~3;
+	bool ok = static_cast<DWORD>(stride) * height == bytes &&
+		SUCCEEDED(CoCreateInstance(factoryClass, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IWICImagingFactory), reinterpret_cast<void**>(&factory))) &&
+		SUCCEEDED(factory->CreateStream(&stream)) &&
+		SUCCEEDED(stream->InitializeFromMemory(const_cast<BYTE*>(jpeg), size)) &&
+		SUCCEEDED(factory->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) &&
+		SUCCEEDED(decoder->GetFrame(0, &frame)) &&
+		SUCCEEDED(factory->CreateFormatConverter(&converter)) &&
+		SUCCEEDED(converter->Initialize(frame, bgr24, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom));
+	UINT w = 0, h = 0;
+	ok = ok && SUCCEEDED(converter->GetSize(&w, &h)) && static_cast<int>(w) == width && static_cast<int>(h) == height;
+	for (int row = 0; ok && row < height; ++row) {
+		// WIC rows run top down; the DIB is bottom up.
+		const WICRect line = {0, row, width, 1};
+		ok = SUCCEEDED(converter->CopyPixels(&line, stride, stride, out + static_cast<size_t>(height - 1 - row) * stride));
+	}
+	if (converter) converter->Release();
+	if (frame) frame->Release();
+	if (decoder) decoder->Release();
+	if (stream) stream->Release();
+	if (factory) factory->Release();
+	return ok;
+}
+
 // A registered drawing may have a higher resolution companion after its native
 // BMP. Legacy clients stop at bfSize. Retain the base DIB for all geometry and
 // only substitute the denser pixel plane when the destination is enlarged.
@@ -622,7 +658,8 @@ public:
 			const bool packedRGB = memcmp(signature, "CCHAT-Z3", 8) == 0;
 			const bool packedMask = memcmp(signature, "CCHAT-Z1", 8) == 0;
 			const bool rawMask = memcmp(signature, "CCHAT-M1", 8) == 0;
-			const bool compressed = packedRGB || packedMask;
+			m_jpeg = memcmp(signature, "CCHAT-J3", 8) == 0;
+			const bool compressed = packedRGB || packedMask || m_jpeg;
 			AVBINT32 scale, bytes, stored;
 			if ((compressed || rawMask || memcmp(signature, "CCHAT-HD", 8) == 0) &&
 					stream->Read32(&scale) && stream->Read32(&bytes) &&
@@ -677,6 +714,7 @@ private:
 	struct { BITMAPINFOHEADER header; RGBQUAD colors[2]; } m_info{};
 	BYTE* m_source = nullptr;
 	bool m_compressed = false;
+	bool m_jpeg = false;  // the compressed detail is JPEG rather than zlib
 	DWORD m_stored = 0;
 
 	// Decoded companions are shared by all views of this pose. Only the MFC
@@ -728,7 +766,8 @@ private:
 		BYTE* pixels = static_cast<BYTE*>(malloc(bytes));
 		if (!pixels) return false;
 		ULONG decoded = bytes;
-		if (ZLIB::uncompress(pixels, &decoded, m_source, m_stored) || decoded != bytes) {
+		if (m_jpeg ? !DecodeJpegDetail(m_source, m_stored, m_info.header.biWidth, m_info.header.biHeight, pixels, bytes)
+		           : (ZLIB::uncompress(pixels, &decoded, m_source, m_stored) || decoded != bytes)) {
 			free(pixels);
 			free(m_source);
 			m_source = nullptr;

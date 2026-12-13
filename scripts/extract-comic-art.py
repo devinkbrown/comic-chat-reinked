@@ -57,7 +57,7 @@ def checked(data: bytes, offset: int, size: int, what: str) -> bytes:
 def decode_registered_detail(data: bytes, offset: int, end: int):
     """Return (width, height, depth, pixels) or use the base BMP if optional detail is invalid."""
     marker = data[end:end+8]
-    if marker not in (b"CCHAT-HD", b"CCHAT-M1", b"CCHAT-Z3", b"CCHAT-Z1"):
+    if marker not in (b"CCHAT-HD", b"CCHAT-M1", b"CCHAT-Z3", b"CCHAT-Z1", b"CCHAT-J3"):
         return None
     limit = 64 * 1024 * 1024  # 8x (4K) remastered planes reach ~46 MB
     try:
@@ -70,6 +70,14 @@ def decode_registered_detail(data: bytes, offset: int, end: int):
         depth = 1 if marker in (b"CCHAT-M1", b"CCHAT-Z1") else 24
         if size != ((width * depth + 31) // 32) * 4 * height or size > limit:
             return None
+        if marker == b"CCHAT-J3":
+            # An 8x painting stored as JPEG: returned as the JPEG itself (depth
+            # "jpeg"), since the bundle and the app take JPEG as it is.
+            stored, = struct.unpack_from("<I", data, end+16)
+            if not 0 < stored <= limit:
+                return None
+            jpeg = checked(data, end+20, stored, "JPEG detail")
+            return (width, height, "jpeg", jpeg) if jpeg[:3] == b"\xff\xd8\xff" else None
         if marker in (b"CCHAT-HD", b"CCHAT-M1"):
             pixels = checked(data, end+16, size, "registered detail")
         else:

@@ -19,6 +19,22 @@ legacy_probe = None
 
 
 class RegisteredLayerTests(unittest.TestCase):
+    def test_jpeg_detail_plane_is_returned_as_the_jpeg(self):
+        # An 8x painting ("CCHAT-J3") after a 2x2 base BMP: the reader hands back
+        # the JPEG itself, and refuses one that is cut short or is not a JPEG.
+        import io
+        base = struct.pack("<2sIHHI", b"BM", 70, 0, 0, 54) + struct.pack("<IiiHHIIiiII", 40, 2, 2, 1, 24, 0, 16, 0, 0, 0, 0)
+        base += bytes(16)
+        buffer = io.BytesIO()
+        Image.new("RGB", (16, 16), (200, 30, 60)).save(buffer, "JPEG")
+        jpeg = buffer.getvalue()
+        def resource(body):
+            return base + b"CCHAT-J3" + struct.pack("<III", 8, 48 * 16, len(body)) + body
+        decode = art["codec"]["decode_registered_detail"]
+        self.assertEqual(decode(resource(jpeg), 0, 70), (16, 16, "jpeg", jpeg))
+        self.assertIsNone(decode(resource(jpeg)[:-10], 0, 70))
+        self.assertIsNone(decode(resource(b"\x89PNG" + jpeg[4:]), 0, 70))
+
     def test_backdrop_keeps_camera_crop_and_legacy_fallback(self):
         source = ROOT / "clients/windows/assets/original/comicart/yellow.bgb"
         original, old_record, base = art["read_backdrop"](source)

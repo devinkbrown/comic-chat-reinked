@@ -30,14 +30,27 @@ Install the resulting file under its original basename, for example `comicart/bo
 
 Every edited drawing includes a standard, native-size BMP. For a 2× or 4× painting, the packer appends a detail plane immediately after the BMP's declared file size. Stock clients read the base BMP. The modern Windows renderer draws the detail pixels when the destination exceeds the original dimensions, using the same destination coordinates and raster operation. Layout continues to use the base dimensions.
 
-The packer uses lossless zlib compression when it reduces the stored file size. Each optional plane starts with an eight-byte ASCII marker, a little-endian 32-bit scale and a little-endian 32-bit decoded byte count. Compressed planes add a little-endian 32-bit stored byte count followed by one zlib stream. Both stored and decoded sizes are limited to 16 MiB per plane. The Windows renderer and Qt resource builder fall back to the base BMP when optional data is missing, truncated, inconsistent with the canvas dimensions or fails decompression.
+The packer uses lossless zlib compression when it reduces the stored file size. Each optional plane starts with an eight-byte ASCII marker, a little-endian 32-bit scale and a little-endian 32-bit decoded byte count. Compressed planes add a little-endian 32-bit stored byte count followed by one zlib stream. Both stored and decoded sizes are limited to 64 MiB per plane. The Windows renderer and Qt resource builder fall back to the base BMP when optional data is missing, truncated, inconsistent with the canvas dimensions or fails decompression.
 
 | Pixel format | Raw marker | Zlib marker |
 | --- | --- | --- |
 | Color drawing, BGR24 | `CCHAT-HD` | `CCHAT-Z3` |
 | Mask or nimbus, 1 bit per pixel | `CCHAT-M1` | `CCHAT-Z1` |
 
+An 8x painting may instead be stored as one JPEG, marker `CCHAT-J3`: the scale, the
+decoded byte count of the BGR24 rows it stands for (for checking the canvas), the
+JPEG's byte count and the JPEG. At 8x a JPEG is a seventh of the zlib plane. The
+Qt clients bundle it as it is; the Windows renderer decodes it with the Windows
+Imaging Component.
+
 Pixels are in bottom-up rows padded to four bytes. Mask bit 0 is black and bit 1 is white. Use `--raw-detail` to reproduce the uncompressed format for earlier HD-capable builds.
+
+## 8x paintings
+
+`scripts/redraw-8x.py` redraws every 4x painting at 8x with Codex's astra
+model, in tiles that add only fine detail to the existing painting, and writes
+them back as `CCHAT-J3` planes with 8x masks; see its help for the steps.
+Rebuilding a character from `assets/remastered` brings it back to 4x.
 
 ## Character icons
 

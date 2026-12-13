@@ -278,12 +278,15 @@ Dib decodeZlibResource(const Reader& r, qint64 offset, int paletteType, const st
 }
 
 // decode_registered_detail: the optional dense plane after a native BMP.
-struct Detail { qint32 width, height; quint16 depth; QByteArray pixels; };
+// A "CCHAT-J3" plane is an 8x painting stored as JPEG: it comes back as the JPEG
+// itself (jpeg set), which the art bundle and the renderer take as it is.
+struct Detail { qint32 width, height; quint16 depth; QByteArray pixels; bool jpeg = false; };
 std::optional<Detail> decodeRegisteredDetail(const Reader& r, qint64 offset, qint64 end) {
     if (end < 0 || end > r.size() || r.size() - end < 8) return std::nullopt;
     const QByteArray marker = r.data().mid(end, 8);
-    const bool hd = marker == "CCHAT-HD", m1 = marker == "CCHAT-M1", z3 = marker == "CCHAT-Z3", z1 = marker == "CCHAT-Z1";
-    if (!hd && !m1 && !z3 && !z1) return std::nullopt;
+    const bool hd = marker == "CCHAT-HD", m1 = marker == "CCHAT-M1", z3 = marker == "CCHAT-Z3", z1 = marker == "CCHAT-Z1",
+               j3 = marker == "CCHAT-J3";
+    if (!hd && !m1 && !z3 && !z1 && !j3) return std::nullopt;
     try {
         const quint32 scale = r.u32(end + 8, "detail"), size = r.u32(end + 12, "detail");
         qint64 width = r.i32(offset + 18, "detail"), height = r.i32(offset + 22, "detail");
@@ -293,6 +296,13 @@ std::optional<Detail> decodeRegisteredDetail(const Reader& r, qint64 offset, qin
         const quint16 depth = m1 || z1 ? 1 : 24;
         if (size != strideOf(width, depth) * height || size > maxDetailBytes) return std::nullopt;
         QByteArray pixels;
+        if (j3) {
+            const quint32 stored = r.u32(end + 16, "detail");
+            if (!(0 < stored && stored <= maxDetailBytes)) return std::nullopt;
+            pixels = r.bytes(end + 20, stored, "JPEG detail");
+            if (!pixels.startsWith("\xff\xd8\xff")) return std::nullopt;
+            return Detail{qint32(width), qint32(height), depth, pixels, true};
+        }
         if (hd || m1) {
             pixels = r.bytes(end + 16, size, "registered detail");
         } else {
@@ -338,7 +348,7 @@ std::map<QString, QByteArray> readPlanes(const Reader& r, const Images& record, 
             if (size > maxPlaneBytes) fail(QStringLiteral("native bitmap too large"));
             result[key] = r.bytes(offset, size, "native bitmap");
             if (const auto detail = decodeRegisteredDetail(r, offset, offset + size))
-                result[key + "HD"] = bitmap(detail->width, detail->height, detail->depth, detail->pixels,
+                result[key + "HD"] = detail->jpeg ? detail->pixels : bitmap(detail->width, detail->height, detail->depth, detail->pixels,
                                             detail->depth == 1 ? blackWhite : QByteArray());
         } else {
             fail(QStringLiteral("unsupported art resource format %1").arg(fmt));
