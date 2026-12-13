@@ -1610,13 +1610,17 @@ void ClassicArt::prepare(const Prefetch& batch) {
 bool ClassicArt::drawSmoothActor(QPainter& painter, const ArtActor& actor, QRect headRect, QRect bodyRect) {
     const auto& torso = actor.pack->bodies[actor.body];
     const ArtPose* head = actor.face < 0 ? nullptr : &actor.pack->faces[actor.face];
-    auto pixels = [&](QRect dest) { return painter.deviceTransform().mapRect(QRectF(dest)).size().toSize(); };
-    // Painted 4x art is drawn from the painting at every size; only art
-    // without one (installed 1996 characters) keeps the GDI raster path.
-    auto painted = [&](const ArtPose& pose, QRect dest) {
-        const QSize size = pixels(dest);
-        return !pose.drawingHD.isEmpty() && size.width() <= 4096 && size.height() <= 4096;
+    // The painting, outline and mask are built at the device size, but no larger
+    // than 4096 pixels a side (a close-up on a 3x screen passes that); beyond it
+    // they are enlarged smoothly when drawn, instead of dropping to the blocky
+    // 1996 raster path.
+    auto pixels = [&](QRect dest) {
+        const QSize size = painter.deviceTransform().mapRect(QRectF(dest)).size().toSize();
+        return size.width() <= 4096 && size.height() <= 4096 ? size : size.scaled(4096, 4096, Qt::KeepAspectRatio);
     };
+    // Painted art is drawn from the painting at every size; only art without
+    // one (installed 1996 characters) keeps the GDI raster path.
+    auto painted = [&](const ArtPose& pose, QRect) { return !pose.drawingHD.isEmpty(); };
     if (!painted(torso, bodyRect) || (head && !painted(*head, headRect))) return false;
     painter.save();
     const QTransform xform = painter.deviceTransform();
