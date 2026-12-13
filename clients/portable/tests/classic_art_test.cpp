@@ -9,10 +9,19 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QSet>
+#include <QDir>
+#include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QTimeZone>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <thread>
+#ifdef Q_OS_MACOS
+#include <mach/mach.h>
+#endif
 
 // Captured from BreakIntoLines on an x64 native MFC memory DC with Courier
 // New. Using character-cell widths isolates the original word-break policy
@@ -981,6 +990,478 @@ static int run(int argc, char** argv) {
                          int(iconLargeAfter == iconLargeDirect));
             return 82;
         }
+    }
+
+    // Independent review regressions (portrait crop decode scale, compact mask
+    // coverage stroke preservation, portrait mono area sampling, and prefetch
+    // base-mask memory budget). Run all four so each failure is reported.
+    {
+        auto appendLE16 = [](QByteArray& b, quint16 v) {
+            b.append(char(v & 0xff));
+            b.append(char((v >> 8) & 0xff));
+        };
+        auto appendLE32 = [](QByteArray& b, quint32 v) {
+            for (int i = 0; i < 4; ++i) b.append(char((v >> (8 * i)) & 0xff));
+        };
+        auto putLE32 = [](QByteArray& b, qsizetype at, quint32 v) {
+            for (int i = 0; i < 4; ++i) b[at + i] = char((v >> (8 * i)) & 0xff);
+        };
+        auto makeMono1Pixels = [](int w, int h, auto&& isOpaque) {
+            const int stride = ((w + 31) / 32) * 4;
+            // Palette is blackWhite (bit 0 = black/opaque, bit 1 = white/transparent).
+            QByteArray pixels(qsizetype(stride) * h, char(0xff));
+            auto* data = reinterpret_cast<uchar*>(pixels.data());
+            for (int y = 0; y < h; ++y) {
+                uchar* row = data + qsizetype(h - 1 - y) * stride; // bottom-up DIB
+                for (int x = 0; x < w; ++x) {
+                    if (isOpaque(x, y)) row[x >> 3] &= uchar(~(0x80 >> (x & 7)));
+                }
+            }
+            return pixels;
+        };
+        auto makeMono1Bmp = [&](int w, int h, const QByteArray& pixels) {
+            const QByteArray palette = QByteArray::fromHex("00000000ffffff00"); // blackWhite
+            QByteArray out;
+            const quint32 offBits = 14 + 40 + quint32(palette.size());
+            const quint32 fileSize = offBits + quint32(pixels.size());
+            out.reserve(qsizetype(fileSize));
+            out.append("BM", 2);
+            appendLE32(out, fileSize);
+            appendLE16(out, 0);
+            appendLE16(out, 0);
+            appendLE32(out, offBits);
+            appendLE32(out, 40);
+            appendLE32(out, quint32(w));
+            appendLE32(out, quint32(h));
+            appendLE16(out, 1);
+            appendLE16(out, 1);
+            appendLE32(out, 0);
+            appendLE32(out, quint32(pixels.size()));
+            appendLE32(out, 0);
+            appendLE32(out, 0);
+            appendLE32(out, 2);
+            appendLE32(out, 0);
+            out += palette;
+            out += pixels;
+            return out;
+        };
+        auto encodeJpeg = [](const QImage& img, int quality = 95) {
+            QByteArray bytes;
+            QBuffer buf(&bytes);
+            buf.open(QIODevice::WriteOnly);
+            img.save(&buf, "JPG", quality);
+            return bytes;
+        };
+        auto appendJ3Detail = [&](QByteArray& bmp, quint32 scale, int baseW, int baseH, const QByteArray& jpeg) {
+            const qint64 dw = qint64(baseW) * scale, dh = qint64(baseH) * scale;
+            const quint32 uncomp = quint32(((dw * 24 + 31) / 32) * 4 * dh);
+            bmp.append("CCHAT-J3", 8);
+            appendLE32(bmp, scale);
+            appendLE32(bmp, uncomp);
+            appendLE32(bmp, quint32(jpeg.size()));
+            bmp += jpeg;
+        };
+        auto appendM1Detail = [&](QByteArray& bmp, quint32 scale, int baseW, int baseH, const QByteArray& monoPixels) {
+            const qint64 dw = qint64(baseW) * scale, dh = qint64(baseH) * scale;
+            const quint32 uncomp = quint32(((dw + 31) / 32) * 4 * dh);
+            bmp.append("CCHAT-M1", 8);
+            appendLE32(bmp, scale);
+            appendLE32(bmp, uncomp);
+            bmp += monoPixels;
+        };
+        struct SynthPose { QByteArray drawing, mask, aura; };
+        auto buildAvb = [&](int flags, const std::vector<SynthPose>& faces, const std::vector<SynthPose>& bodies) {
+            QByteArray avb;
+            appendLE16(avb, 0x0081);
+            appendLE16(avb, faces.empty() ? 1 : 2);
+            appendLE16(avb, 0);
+            appendLE16(avb, 2);
+            appendLE16(avb, quint16(flags));
+            std::vector<std::array<qsizetype, 3>> faceOffPos, bodyOffPos;
+            if (!faces.empty()) {
+                appendLE16(avb, 4);
+                appendLE16(avb, quint16(faces.size()));
+                for (size_t i = 0; i < faces.size(); ++i) {
+                    const qsizetype base = avb.size();
+                    faceOffPos.push_back({base, base + 4, base + 8});
+                    avb.append(QByteArray(43, '\0'));
+                }
+            }
+            if (!bodies.empty()) {
+                appendLE16(avb, 5);
+                appendLE16(avb, quint16(bodies.size()));
+                for (size_t i = 0; i < bodies.size(); ++i) {
+                    const qsizetype base = avb.size();
+                    bodyOffPos.push_back({base, base + 4, base + 8});
+                    avb.append(QByteArray(35, '\0'));
+                }
+            }
+            appendLE16(avb, 6); // start of resources
+            auto emitPlane = [&](qsizetype patchAt, const QByteArray& blob) {
+                if (blob.isEmpty()) return;
+                putLE32(avb, patchAt, quint32(avb.size()));
+                avb += blob;
+            };
+            for (size_t i = 0; i < faces.size(); ++i) {
+                emitPlane(faceOffPos[i][0], faces[i].drawing);
+                emitPlane(faceOffPos[i][1], faces[i].mask);
+                emitPlane(faceOffPos[i][2], faces[i].aura);
+            }
+            for (size_t i = 0; i < bodies.size(); ++i) {
+                emitPlane(bodyOffPos[i][0], bodies[i].drawing);
+                emitPlane(bodyOffPos[i][1], bodies[i].mask);
+                emitPlane(bodyOffPos[i][2], bodies[i].aura);
+            }
+            return avb;
+        };
+
+        const QString prevAppName = QCoreApplication::applicationName();
+        const bool prevTestMode = QStandardPaths::isTestModeEnabled();
+        QCoreApplication::setApplicationName(QStringLiteral("classic_art_test_regressions"));
+        QStandardPaths::setTestModeEnabled(true);
+        const QString customFolder = ClassicArt::customArtFolder();
+        auto cleanupFolder = [&] {
+            if (customFolder.contains(QStringLiteral("classic_art_test_regressions")))
+                QDir(customFolder).removeRecursively();
+            QStandardPaths::setTestModeEnabled(prevTestMode);
+            QCoreApplication::setApplicationName(prevAppName);
+        };
+        if (customFolder.contains(QStringLiteral("classic_art_test_regressions")))
+            QDir(customFolder).removeRecursively();
+
+        QTemporaryDir tmpDir;
+        if (!tmpDir.isValid()) { cleanupFolder(); return 83; }
+
+        auto installSynth = [&](ClassicArt& a, const QString& name, const QByteArray& avbBytes) -> bool {
+            const QString filePath = tmpDir.filePath(name + QStringLiteral(".avb"));
+            QFile f(filePath);
+            if (!f.open(QIODevice::WriteOnly) || f.write(avbBytes) != avbBytes.size()) return false;
+            f.close();
+            QString err;
+            const QString loaded = a.installArt(filePath, &err);
+            if (loaded != name) {
+                std::fprintf(stderr, "installArt(%s) failed: %s\n", qPrintable(name), qPrintable(err));
+                return false;
+            }
+            return true;
+        };
+
+        int regressionFail = 0;
+        const QByteArray tinyBodyBmp = makeMono1Bmp(16, 16, makeMono1Pixels(16, 16, [](int, int) { return true; }));
+
+        // Finding 1: 1024x1024 JPEG with a centered 256x256 face, displayed in a
+        // 90x90 icon box (bounds 100x100 -> 5% inset -> 90x90 box). Must NOT decode
+        // at 1/4 scale (64x64 cropped face enlarged to 90x90); must decode at >= 1/2 scale.
+        {
+            QImage faceImg(1024, 1024, QImage::Format_RGB32);
+            faceImg.fill(Qt::white);
+            for (int y = 384; y < 640; ++y) {
+                auto* row = reinterpret_cast<QRgb*>(faceImg.scanLine(y));
+                for (int x = 384; x < 640; ++x)
+                    row[x] = ((x / 2) & 1) ? qRgb(220, 30, 30) : qRgb(30, 30, 220);
+            }
+            QByteArray draw = makeMono1Bmp(128, 128, makeMono1Pixels(128, 128, [](int, int) { return false; }));
+            appendJ3Detail(draw, 8, 128, 128, encodeJpeg(faceImg, 95));
+            QByteArray mask = makeMono1Bmp(128, 128, makeMono1Pixels(128, 128, [](int x, int y) {
+                return x >= 48 && x < 80 && y >= 48 && y < 80;
+            }));
+            appendM1Detail(mask, 8, 128, 128, makeMono1Pixels(1024, 1024, [](int x, int y) {
+                return x >= 384 && x < 640 && y >= 384 && y < 640;
+            }));
+            const QByteArray avb = buildAvb(0, {{draw, mask, {}}}, {{tinyBodyBmp, {}, {}}});
+
+            ClassicArt f1Art, f1PrepArt, f1Direct;
+            f1Direct.setDirectRender(true);
+            if (!installSynth(f1Art, QStringLiteral("reg_f1_crop"), avb) ||
+                !installSynth(f1PrepArt, QStringLiteral("reg_f1_crop"), avb) ||
+                !installSynth(f1Direct, QStringLiteral("reg_f1_crop"), avb)) {
+                cleanupFolder();
+                return 84;
+            }
+            auto renderBox90 = [](ClassicArt& a) {
+                // 100x100 bounds with drawIcon's 5% inset produces a 90x90 icon box.
+                QImage out(100, 100, QImage::Format_RGB32);
+                out.fill(Qt::white);
+                QPainter p(&out);
+                a.drawIcon(p, QStringLiteral("reg_f1_crop"), QRectF(0, 0, 100, 100));
+                p.end();
+                return out;
+            };
+            const QImage syncImg = renderBox90(f1Art);
+            const auto stats = f1Art.cacheStats();
+            ClassicArt::Prefetch pf;
+            pf.portraits << QStringLiteral("reg_f1_crop");
+            pf.portraitSize = QSize(90, 90);
+            f1PrepArt.prepare(pf);
+            const auto prepStats = f1PrepArt.cacheStats();
+            const QImage prepImg = renderBox90(f1PrepArt);
+            const QImage directImg = renderBox90(f1Direct);
+            // 1/4 scale = 256x256 RGB32 = 257 KiB (64x64 face enlarged to 90x90).
+            // 1/2 scale = 512x512 RGB32 = 1025 KiB (128x128 face downscaled to 90x90).
+            const qsizetype minHalfScaleKiB = (512 * 512 * 4) / 1024 + 1;
+            if (stats.imagesKiB < minHalfScaleKiB || prepStats.imagesKiB < minHalfScaleKiB ||
+                syncImg != prepImg || syncImg != directImg) {
+                std::fprintf(stderr,
+                             "FAIL Finding 1 (portrait crop decode scale): sync imagesKiB=%lld, prep imagesKiB=%lld "
+                             "(expected >= %lld for >=1/2 scale so 256x256 face is not enlarged to 90x90; "
+                             "sync==prep=%d, sync==direct=%d)\n",
+                             static_cast<long long>(stats.imagesKiB), static_cast<long long>(prepStats.imagesKiB),
+                             static_cast<long long>(minHalfScaleKiB), int(syncImg == prepImg), int(syncImg == directImg));
+                if (!regressionFail) regressionFail = 85;
+            } else {
+                std::printf("PASS Finding 1 (portrait crop decode scale): sync=%lld KiB, prep=%lld KiB\n",
+                            static_cast<long long>(stats.imagesKiB), static_cast<long long>(prepStats.imagesKiB));
+            }
+        }
+
+        // Finding 2: 1024x1024 mask rendered at 16x16 with an opaque vertical stripe
+        // at x=12..19 (compact columns 3..4) must survive in both painting and outline.
+        {
+            QImage darkImg(1024, 1024, QImage::Format_RGB32);
+            darkImg.fill(qRgb(0, 0, 180));
+            QImage whiteImg(1024, 1024, QImage::Format_RGB32);
+            whiteImg.fill(Qt::white);
+
+            QByteArray darkDraw = makeMono1Bmp(128, 128, makeMono1Pixels(128, 128, [](int, int) { return false; }));
+            appendJ3Detail(darkDraw, 8, 128, 128, encodeJpeg(darkImg, 95));
+            QByteArray whiteDraw = makeMono1Bmp(128, 128, makeMono1Pixels(128, 128, [](int, int) { return false; }));
+            appendJ3Detail(whiteDraw, 8, 128, 128, encodeJpeg(whiteImg, 95));
+
+            QByteArray vStripeMask = makeMono1Bmp(128, 128, makeMono1Pixels(128, 128, [](int x, int) {
+                return x == 1 || x == 2;
+            }));
+            appendM1Detail(vStripeMask, 8, 128, 128, makeMono1Pixels(1024, 1024, [](int x, int) {
+                return x >= 12 && x <= 19;
+            }));
+            QByteArray hStripeMask = makeMono1Bmp(128, 128, makeMono1Pixels(128, 128, [](int, int y) {
+                return y == 1 || y == 2;
+            }));
+            appendM1Detail(hStripeMask, 8, 128, 128, makeMono1Pixels(1024, 1024, [](int, int y) {
+                return y >= 12 && y <= 19;
+            }));
+
+            // Body 0: vertical stripe mask only (tests painting coverage).
+            // Body 1: vertical stripe aura only (tests outline coverage).
+            // Body 2: horizontal stripe mask only (tests vertical-axis coverage).
+            const QByteArray avb = buildAvb(0, {}, {
+                {darkDraw, vStripeMask, {}},
+                {whiteDraw, {}, vStripeMask},
+                {darkDraw, hStripeMask, {}},
+            });
+
+            ClassicArt f2Art, f2Direct;
+            f2Direct.setDirectRender(true);
+            if (!installSynth(f2Art, QStringLiteral("reg_f2_stripe"), avb) ||
+                !installSynth(f2Direct, QStringLiteral("reg_f2_stripe"), avb)) {
+                cleanupFolder();
+                return 84;
+            }
+            const ArtPack* pack = f2Art.avatarPack(QStringLiteral("reg_f2_stripe"));
+            const ArtPack* directPack = f2Direct.avatarPack(QStringLiteral("reg_f2_stripe"));
+            auto drawPose16 = [](ClassicArt& a, const ArtPack* p, int bodyIdx, QColor bg) {
+                QImage out(16, 16, QImage::Format_RGB32);
+                out.fill(bg);
+                QPainter painter(&out);
+                a.drawActor(painter, ArtActor{p, -1, bodyIdx}, {0, 0, 16, 16});
+                painter.end();
+                return out;
+            };
+            const QImage paintV = drawPose16(f2Art, pack, 0, Qt::white);
+            const QImage paintVDir = drawPose16(f2Direct, directPack, 0, Qt::white);
+            const QImage outlineV = drawPose16(f2Art, pack, 1, Qt::black);
+            const QImage outlineVDir = drawPose16(f2Direct, directPack, 1, Qt::black);
+            const QImage paintH = drawPose16(f2Art, pack, 2, Qt::white);
+            const QImage paintHDir = drawPose16(f2Direct, directPack, 2, Qt::white);
+
+            int paintVCol0Dark = 0, outlineVCol0Lit = 0, paintHRow0Dark = 0;
+            for (int y = 0; y < 16; ++y) {
+                const QRgb pv = paintV.pixel(0, y);
+                if (qRed(pv) < 250 || qGreen(pv) < 250 || qBlue(pv) < 250) ++paintVCol0Dark;
+                const QRgb ov = outlineV.pixel(0, y);
+                if (qRed(ov) > 5 || qGreen(ov) > 5 || qBlue(ov) > 5) ++outlineVCol0Lit;
+            }
+            for (int x = 0; x < 16; ++x) {
+                const QRgb ph = paintH.pixel(x, 0);
+                if (qRed(ph) < 250 || qGreen(ph) < 250 || qBlue(ph) < 250) ++paintHRow0Dark;
+            }
+            if (paintVCol0Dark < 16 || outlineVCol0Lit < 16 || paintHRow0Dark < 16 ||
+                paintV != paintVDir || outlineV != outlineVDir || paintH != paintHDir) {
+                std::fprintf(stderr,
+                             "FAIL Finding 2 (compact coverage stripe at 16x16): "
+                             "paintVCol0Dark=%d/16, outlineVCol0Lit=%d/16, paintHRow0Dark=%d/16 "
+                             "(directMatch=%d,%d,%d)\n",
+                             paintVCol0Dark, outlineVCol0Lit, paintHRow0Dark,
+                             int(paintV == paintVDir), int(outlineV == outlineVDir), int(paintH == paintHDir));
+                if (!regressionFail) regressionFail = 86;
+            } else {
+                std::printf("PASS Finding 2 (compact coverage stripe at 16x16): "
+                            "paintV=%d/16, outlineV=%d/16, paintH=%d/16\n",
+                            paintVCol0Dark, outlineVCol0Lit, paintHRow0Dark);
+            }
+        }
+
+        // Finding 3: Portrait mono sampling at 1/8 decode scale. A 4-pixel-wide red
+        // strand occupying columns 8..11 of a 1024x1024 face (with a 768x768 blue
+        // main face so 1/8 scale is legitimately selected for a 64x64 icon) must not
+        // disappear from the portrait.
+        {
+            QImage faceImg(1024, 1024, QImage::Format_RGB32);
+            faceImg.fill(Qt::white);
+            for (int y = 128; y < 896; ++y) {
+                auto* row = reinterpret_cast<QRgb*>(faceImg.scanLine(y));
+                for (int x = 8; x <= 11; ++x) row[x] = qRgb(240, 0, 0);
+                for (int x = 128; x < 896; ++x) row[x] = qRgb(0, 0, 220);
+            }
+            QByteArray draw = makeMono1Bmp(128, 128, makeMono1Pixels(128, 128, [](int, int) { return false; }));
+            appendJ3Detail(draw, 8, 128, 128, encodeJpeg(faceImg, 95));
+            QByteArray mask = makeMono1Bmp(128, 128, makeMono1Pixels(128, 128, [](int x, int y) {
+                return y >= 16 && y < 112 && (x == 1 || (x >= 16 && x < 112));
+            }));
+            appendM1Detail(mask, 8, 128, 128, makeMono1Pixels(1024, 1024, [](int x, int y) {
+                return y >= 128 && y < 896 && ((x >= 8 && x <= 11) || (x >= 128 && x < 896));
+            }));
+            const QByteArray avb = buildAvb(0, {{draw, mask, {}}}, {{tinyBodyBmp, {}, {}}});
+
+            ClassicArt f3Art, f3PrepArt, f3Direct;
+            f3Direct.setDirectRender(true);
+            if (!installSynth(f3Art, QStringLiteral("reg_f3_strand"), avb) ||
+                !installSynth(f3PrepArt, QStringLiteral("reg_f3_strand"), avb) ||
+                !installSynth(f3Direct, QStringLiteral("reg_f3_strand"), avb)) {
+                cleanupFolder();
+                return 84;
+            }
+            auto renderIcon64 = [](ClassicArt& a) {
+                QImage out(64, 64, QImage::Format_RGB32);
+                out.fill(Qt::white);
+                QPainter p(&out);
+                a.drawIcon(p, QStringLiteral("reg_f3_strand"), QRectF(0, 0, 64, 64));
+                p.end();
+                return out;
+            };
+            const QImage iconSync = renderIcon64(f3Art);
+            const auto f3Stats = f3Art.cacheStats();
+            ClassicArt::Prefetch pf;
+            pf.portraits << QStringLiteral("reg_f3_strand");
+            pf.portraitSize = QSize(58, 58);
+            f3PrepArt.prepare(pf);
+            const QImage iconPrep = renderIcon64(f3PrepArt);
+            const QImage iconDirect = renderIcon64(f3Direct);
+
+            int redStrandPixels = 0;
+            for (int y = 0; y < iconSync.height(); ++y) {
+                for (int x = 0; x < iconSync.width(); ++x) {
+                    const QRgb px = iconSync.pixel(x, y);
+                    if (qRed(px) - qBlue(px) > 15 && qRed(px) - qGreen(px) > 15) ++redStrandPixels;
+                }
+            }
+            // Confirm 1/8 decode scale was actually used (128x128 RGB32 = 65 KiB).
+            const qsizetype eighthScaleKiB = (128 * 128 * 4) / 1024 + 1;
+            if (f3Stats.imagesKiB != eighthScaleKiB || redStrandPixels < 10 ||
+                iconSync != iconPrep || iconSync != iconDirect) {
+                std::fprintf(stderr,
+                             "FAIL Finding 3 (portrait mono 1/8 strand): imagesKiB=%lld (expected %lld), "
+                             "redStrandPixels=%d (expected >= 10), sync==prep=%d, sync==direct=%d\n",
+                             static_cast<long long>(f3Stats.imagesKiB), static_cast<long long>(eighthScaleKiB),
+                             redStrandPixels, int(iconSync == iconPrep), int(iconSync == iconDirect));
+                if (!regressionFail) regressionFail = 87;
+            } else {
+                std::printf("PASS Finding 3 (portrait mono 1/8 strand): imagesKiB=%lld, redStrandPixels=%d\n",
+                            static_cast<long long>(f3Stats.imagesKiB), redStrandPixels);
+            }
+        }
+
+        // Finding 4: Prefetching 8 distinct 2048x2048 custom base masks (without HD
+        // masks) must not blow past the 192 MiB mask budget via 8192x8192 intermediates.
+        {
+            QImage bigSolid(4096, 4096, QImage::Format_RGB32);
+            bigSolid.fill(qRgb(40, 80, 120));
+            const QByteArray bigJpeg = encodeJpeg(bigSolid, 50);
+            QByteArray draw2k = makeMono1Bmp(2048, 2048, makeMono1Pixels(2048, 2048, [](int, int) { return false; }));
+            appendJ3Detail(draw2k, 2, 2048, 2048, bigJpeg);
+
+            std::vector<SynthPose> eightBodies;
+            eightBodies.reserve(8);
+            const QByteArray baseMaskPixels = makeMono1Pixels(2048, 2048, [](int x, int y) {
+                return x >= 256 && x < 1792 && y >= 256 && y < 1792;
+            });
+            for (int i = 0; i < 8; ++i) {
+                QByteArray px = baseMaskPixels;
+                // Flip a distinct pixel per pose so every mask has a unique SHA-256 key.
+                px[i] = char(uchar(px[i]) ^ 0x80u);
+                eightBodies.push_back({draw2k, makeMono1Bmp(2048, 2048, px), {}});
+            }
+            const QByteArray avb = buildAvb(0, {}, eightBodies);
+
+            ClassicArt f4Art, f4Direct;
+            f4Direct.setDirectRender(true);
+            if (!installSynth(f4Art, QStringLiteral("reg_f4_budget"), avb) ||
+                !installSynth(f4Direct, QStringLiteral("reg_f4_budget"), avb)) {
+                cleanupFolder();
+                return 84;
+            }
+            const ArtPack* pack = f4Art.avatarPack(QStringLiteral("reg_f4_budget"));
+            const ArtPack* directPack = f4Direct.avatarPack(QStringLiteral("reg_f4_budget"));
+            f4Art.setCacheLimits(64 * 1024, 192 * 1024, 64 * 1024);
+
+            ClassicArt::Prefetch pf;
+            for (int i = 0; i < 8; ++i)
+                pf.actors.push_back({ArtActor{pack, -1, i}, {0, 0, 128, 128}, 1.0});
+
+#ifdef Q_OS_MACOS
+            auto currentFootprintBytes = []() -> qint64 {
+                task_vm_info_data_t info{};
+                mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+                if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) == KERN_SUCCESS)
+                    return qint64(info.phys_footprint);
+                return 0;
+            };
+            const qint64 beforeBytes = currentFootprintBytes();
+            std::atomic<bool> done{false};
+            std::atomic<qint64> peakBytes{beforeBytes};
+            std::thread sampler([&] {
+                while (!done.load(std::memory_order_relaxed)) {
+                    const qint64 now = currentFootprintBytes();
+                    qint64 prev = peakBytes.load(std::memory_order_relaxed);
+                    while (now > prev && !peakBytes.compare_exchange_weak(prev, now, std::memory_order_relaxed)) {}
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            });
+            f4Art.prepare(pf);
+            done.store(true, std::memory_order_relaxed);
+            sampler.join();
+            const qint64 afterBytes = currentFootprintBytes();
+            const qint64 peakDeltaBytes = std::max(peakBytes.load(), afterBytes) - beforeBytes;
+            const double peakDeltaMiB = double(peakDeltaBytes) / (1024.0 * 1024.0);
+            const qint64 limitBytes = 192LL * 1024 * 1024;
+            if (peakDeltaBytes > limitBytes) {
+                std::fprintf(stderr,
+                             "FAIL Finding 4 (prefetch 8x 2048x2048 base mask budget): "
+                             "peak footprint delta=%.1f MiB exceeded 192.0 MiB mask budget\n",
+                             peakDeltaMiB);
+                if (!regressionFail) regressionFail = 88;
+            } else {
+                std::printf("PASS Finding 4 (prefetch 8x 2048x2048 base mask budget): "
+                            "peak footprint delta=%.1f MiB (<= 192.0 MiB)\n",
+                            peakDeltaMiB);
+            }
+#else
+            f4Art.prepare(pf);
+            std::printf("PASS Finding 4 (prefetch 8x 2048x2048 base mask budget): completed\n");
+#endif
+            // Also verify rendered output matches directRender after prefetch.
+            QImage imFast(128, 128, QImage::Format_RGB32), imDir(128, 128, QImage::Format_RGB32);
+            imFast.fill(Qt::white);
+            imDir.fill(Qt::white);
+            { QPainter p(&imFast); f4Art.drawActor(p, ArtActor{pack, -1, 0}, {0, 0, 128, 128}); }
+            { QPainter p(&imDir); f4Direct.drawActor(p, ArtActor{directPack, -1, 0}, {0, 0, 128, 128}); }
+            if (imFast != imDir) {
+                std::fprintf(stderr, "FAIL Finding 4: prefetched 2048x2048 base mask render != directRender\n");
+                if (!regressionFail) regressionFail = 89;
+            }
+        }
+
+        cleanupFolder();
+        if (regressionFail) return regressionFail;
     }
     return 0;
 }

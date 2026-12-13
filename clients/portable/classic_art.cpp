@@ -17,6 +17,8 @@
 #include <QStandardPaths>
 #include <array>
 #include <atomic>
+#include <bit>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <numbers>
@@ -360,8 +362,18 @@ QSize jpegDecodedSize(QSize fullSize, int denom) {
                  std::max(1, fullSize.height() / denom));
 }
 
-QSize portraitNeedSize(QSize physBounds) {
-    return physBounds.isEmpty() ? QSize{} : physBounds * 2;
+QSize portraitNeedSize(QSize physBounds, const QRectF& cropFrac, QSize aspectSize) {
+    if (physBounds.isEmpty()) return {};
+    if (cropFrac.width() <= 0.0 || cropFrac.height() <= 0.0 || aspectSize.isEmpty())
+        return physBounds;
+    const QSizeF cropAspect(cropFrac.width() * aspectSize.width(),
+                            cropFrac.height() * aspectSize.height());
+    if (cropAspect.width() <= 0.0 || cropAspect.height() <= 0.0)
+        return physBounds;
+    const QSizeF disp = cropAspect.scaled(QSizeF(physBounds), Qt::KeepAspectRatio);
+    const double needW = std::clamp(std::ceil(disp.width() / cropFrac.width()), 1.0, 65536.0);
+    const double needH = std::clamp(std::ceil(disp.height() / cropFrac.height()), 1.0, 65536.0);
+    return QSize(int(needW), int(needH));
 }
 
 QString imageKeyFor(const QString& name, int denom) {
@@ -430,8 +442,314 @@ qsizetype gray8KiB(qint64 w, qint64 h) {
     if (w <= 0 || h <= 0) return 1;
     return qsizetype((w * h) / 1024 + 1);
 }
+qsizetype mono1KiB(qint64 w, qint64 h) {
+    if (w <= 0 || h <= 0) return 1;
+    const qint64 stride = ((w + 31) / 32) * 4;
+    return qsizetype((stride * h) / 1024 + 1);
+}
 qsizetype rgb32KiB(QSize sz) {
     return rgb32KiB(sz.width(), sz.height());
+}
+
+// Inspect a BMP header's bit depth, compression, and bottom-up flag without decoding pixels.
+struct BmpHeaderInfo {
+    bool valid{};
+    int width{}, height{};
+    uint16_t bitCount{};
+    uint32_t compression{};
+    bool bottomUp{};
+};
+
+BmpHeaderInfo peekBmpInfo(const uchar* data, qsizetype len) {
+    if (!data || len < 54 || data[0] != 'B' || data[1] != 'M') return {};
+    const uint32_t biSize = readLE32(data + 14);
+    const int32_t w = readLES32(data + 18);
+    const int32_t h = readLES32(data + 22);
+    const uint16_t planes = readLE16(data + 26);
+    const uint16_t bitCount = readLE16(data + 28);
+    const uint32_t compression = readLE32(data + 30);
+    if (biSize < 40 || planes != 1 || w < 1 || w > maxDim || h == 0 || h < -maxDim || h > maxDim)
+        return {};
+    return {true, w, h < 0 ? -h : h, bitCount, compression, h > 0};
+}
+
+// Compute the tight bounding box of dark pixels (qGray < 128) in a mask/aura plane,
+// normalized to [0, 1] x [0, 1]. Uses a fast direct scan for 1-bit uncompressed BMPs.
+bool planeDarkBounds(const QString& name, const QByteArray& customBlob, QRectF& outNorm, QSize& outPlaneSize) {
+    outNorm = {};
+    outPlaneSize = {};
+    if (name.isEmpty()) return false;
+    const QByteArray bytes = rawResourceBytes(name, customBlob);
+    if (bytes.size() >= 62 && bytes[0] == 'B' && bytes[1] == 'M') {
+        const auto* b = reinterpret_cast<const uchar*>(bytes.constData());
+        const uint32_t offBits = readLE32(b + 10);
+        const uint32_t biSize = readLE32(b + 14);
+        const int32_t w = readLES32(b + 18);
+        const int32_t rawH = readLES32(b + 22);
+        const uint16_t planes = readLE16(b + 26);
+        const uint16_t bitCount = readLE16(b + 28);
+        const uint32_t compression = readLE32(b + 30);
+        if (biSize == 40 && planes == 1 && bitCount == 1 && compression == 0 &&
+            w > 0 && rawH != 0 && w <= maxDim && std::abs(qint64(rawH)) <= maxDim) {
+            const bool bottomUp = rawH > 0;
+            const int h = bottomUp ? rawH : -rawH;
+            const qsizetype stride = ((qsizetype(w) + 31) / 32) * 4;
+            if (qsizetype(offBits) + stride * h <= bytes.size()) {
+                outPlaneSize = QSize(w, h);
+                const bool bit0Dark = qGray(b[56], b[55], b[54]) < 128;
+                const bool bit1Dark = qGray(b[60], b[59], b[58]) < 128;
+                if (bit0Dark == bit1Dark) {
+                    if (bit0Dark) outNorm = QRectF(0.0, 0.0, 1.0, 1.0);
+                    return true;
+                }
+                const uchar xorMask = bit0Dark ? 0xffu : 0x00u;
+                const int fullBytes = w >> 3;
+                const int tailBits = w & 7;
+                const uchar tailMask = tailBits ? uchar(0xffu << (8 - tailBits)) : 0u;
+                const uchar* px = b + offBits;
+                int minX = w, minY = h, maxX = -1, maxY = -1;
+                for (int r = 0; r < h; ++r) {
+                    const uchar* row = px + qsizetype(r) * stride;
+                    int rowFirst = -1, rowLast = -1;
+                    for (int i = 0; i < fullBytes; ++i) {
+                        const uchar v = uchar(row[i] ^ xorMask);
+                        if (!v) continue;
+                        if (rowFirst < 0) rowFirst = (i << 3) + std::countl_zero(v);
+                        rowLast = (i << 3) + 7 - std::countr_zero(v);
+                    }
+                    if (tailBits) {
+                        const uchar v = uchar((row[fullBytes] ^ xorMask) & tailMask);
+                        if (v) {
+                            if (rowFirst < 0) rowFirst = (fullBytes << 3) + std::countl_zero(v);
+                            rowLast = (fullBytes << 3) + 7 - std::countr_zero(v);
+                        }
+                    }
+                    if (rowFirst >= 0) {
+                        const int y = bottomUp ? (h - 1 - r) : r;
+                        if (rowFirst < minX) minX = rowFirst;
+                        if (rowLast > maxX) maxX = rowLast;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    }
+                }
+                if (maxX >= minX && maxY >= minY) {
+                    outNorm = QRectF(double(minX) / w, double(minY) / h,
+                                     double(maxX - minX + 1) / w, double(maxY - minY + 1) / h);
+                }
+                return true;
+            }
+        }
+    }
+    const QImage raw = decodeRawData(name, bytes);
+    if (raw.isNull()) return false;
+    const int w = raw.width(), h = raw.height();
+    outPlaneSize = QSize(w, h);
+    int minX = w, minY = h, maxX = -1, maxY = -1;
+    if (raw.format() == QImage::Format_Mono) {
+        const bool bit0Dark = qGray(raw.color(0)) < 128;
+        const bool bit1Dark = qGray(raw.color(1)) < 128;
+        if (bit0Dark == bit1Dark) {
+            if (bit0Dark) outNorm = QRectF(0.0, 0.0, 1.0, 1.0);
+            return true;
+        }
+        const uchar xorMask = bit0Dark ? 0xffu : 0x00u;
+        const int fullBytes = w >> 3;
+        const int tailBits = w & 7;
+        const uchar tailMask = tailBits ? uchar(0xffu << (8 - tailBits)) : 0u;
+        for (int y = 0; y < h; ++y) {
+            const uchar* row = raw.constScanLine(y);
+            int rowFirst = -1, rowLast = -1;
+            for (int i = 0; i < fullBytes; ++i) {
+                const uchar v = uchar(row[i] ^ xorMask);
+                if (!v) continue;
+                if (rowFirst < 0) rowFirst = (i << 3) + std::countl_zero(v);
+                rowLast = (i << 3) + 7 - std::countr_zero(v);
+            }
+            if (tailBits) {
+                const uchar v = uchar((row[fullBytes] ^ xorMask) & tailMask);
+                if (v) {
+                    if (rowFirst < 0) rowFirst = (fullBytes << 3) + std::countl_zero(v);
+                    rowLast = (fullBytes << 3) + 7 - std::countr_zero(v);
+                }
+            }
+            if (rowFirst >= 0) {
+                if (rowFirst < minX) minX = rowFirst;
+                if (rowLast > maxX) maxX = rowLast;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+            }
+        }
+    } else {
+        const QImage rgb = raw.format() == QImage::Format_RGB32 ? raw : raw.convertToFormat(QImage::Format_RGB32);
+        if (rgb.isNull()) return false;
+        for (int y = 0; y < h; ++y) {
+            const auto* row = reinterpret_cast<const QRgb*>(rgb.constScanLine(y));
+            for (int x = 0; x < w; ++x) {
+                if (qGray(row[x]) < 128) {
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+        }
+    }
+    if (maxX >= minX && maxY >= minY) {
+        outNorm = QRectF(double(minX) / w, double(minY) / h,
+                         double(maxX - minX + 1) / w, double(maxY - minY + 1) / h);
+    }
+    return true;
+}
+
+std::pair<QRectF, QSize> unionDarkBounds(const QString& maskName, const QByteArray& maskBlob,
+                                         const QString& auraName, const QByteArray& auraBlob,
+                                         classic_panel::Dimensions baseSize) {
+    QRectF norm;
+    QSize aspect(baseSize.width, baseSize.height);
+    auto merge = [&](const QString& name, const QByteArray& blob) {
+        QRectF r;
+        QSize sz;
+        if (!planeDarkBounds(name, blob, r, sz)) return;
+        if (!sz.isEmpty()) aspect = sz;
+        if (!r.isEmpty()) norm = norm.isEmpty() ? r : norm.united(r);
+    };
+    if (!maskName.isEmpty()) merge(maskName, maskBlob);
+    if (!auraName.isEmpty()) merge(auraName, auraBlob);
+    return {norm, aspect};
+}
+
+// Separable 1-channel Grayscale8 resampler: exact integer-weighted area average on
+// every downscaled axis (so no source column or row can ever be skipped) and
+// bilinear interpolation on any upscaled axis, streaming row-by-row with O(tw + sw)
+// scratch memory and zero intermediate full-size allocations.
+template <class ReadRowFn>
+QImage resampleGraySeparable(int sw, int sh, QSize dstSize, bool keepTinyPositive, ReadRowFn&& readRow) {
+    const int tw = dstSize.width(), th = dstSize.height();
+    if (sw <= 0 || sh <= 0 || tw <= 0 || th <= 0) return {};
+    QImage out(tw, th, QImage::Format_Grayscale8);
+    if (out.isNull()) return {};
+
+    struct AreaSpan { int i0, i1, w0, w1; };
+    struct BilinCoord { int i0, i1, frac; };
+    std::vector<AreaSpan> xSpans;
+    std::vector<BilinCoord> xBilin;
+    const bool downX = sw > tw;
+    const float invSw = 1.0f / float(sw);
+    if (downX) {
+        xSpans.resize(size_t(tw));
+        for (int tx = 0; tx < tw; ++tx) {
+            const qint64 startNum = qint64(tx) * sw;
+            const qint64 endNum = qint64(tx + 1) * sw;
+            xSpans[size_t(tx)] = {int(startNum / tw), int(endNum / tw),
+                                  tw - int(startNum % tw), int(endNum % tw)};
+        }
+    } else if (sw < tw) {
+        xBilin.resize(size_t(tw));
+        for (int tx = 0; tx < tw; ++tx) {
+            const double fx = std::clamp((tx + 0.5) * double(sw) / tw - 0.5, 0.0, double(sw - 1));
+            const int i0 = int(fx);
+            const int i1 = std::min(i0 + 1, sw - 1);
+            xBilin[size_t(tx)] = {i0, i1, int((fx - i0) * 256.0 + 0.5)};
+        }
+    }
+
+    std::vector<uchar> srcRow(static_cast<size_t>(sw));
+    auto evalRow = [&](int sy, float* dst) {
+        const uchar* src = readRow(sy, srcRow.data());
+        if (downX) {
+            for (int tx = 0; tx < tw; ++tx) {
+                const auto& sp = xSpans[size_t(tx)];
+                qint64 sum = qint64(src[sp.i0]) * sp.w0;
+                int mid = 0;
+                for (int sx = sp.i0 + 1; sx < sp.i1; ++sx) mid += src[sx];
+                sum += qint64(mid) * tw;
+                if (sp.w1 > 0) sum += qint64(src[sp.i1]) * sp.w1;
+                dst[tx] = float(sum) * invSw;
+            }
+        } else if (sw == tw) {
+            for (int tx = 0; tx < tw; ++tx) dst[tx] = float(src[tx]);
+        } else {
+            constexpr float inv256 = 1.0f / 256.0f;
+            for (int tx = 0; tx < tw; ++tx) {
+                const auto& c = xBilin[size_t(tx)];
+                dst[tx] = float(src[c.i0] * (256 - c.frac) + src[c.i1] * c.frac) * inv256;
+            }
+        }
+    };
+
+    auto quantize = [keepTinyPositive](float v) -> uchar {
+        int iv = int(v + 0.5f);
+        if (keepTinyPositive && iv == 0 && v > 0.0f) iv = 1;
+        return uchar(std::clamp(iv, 0, 255));
+    };
+
+    if (sh > th) {
+        std::vector<float> rowBuf(static_cast<size_t>(tw)), cachedRow(static_cast<size_t>(tw)), acc(static_cast<size_t>(tw));
+        int cachedY = -1;
+        auto getRow = [&](int sy) -> const float* {
+            if (sy == cachedY) return cachedRow.data();
+            evalRow(sy, rowBuf.data());
+            return rowBuf.data();
+        };
+        const float invSh = 1.0f / float(sh);
+        const float fth = float(th);
+        for (int ty = 0; ty < th; ++ty) {
+            const qint64 startNum = qint64(ty) * sh;
+            const qint64 endNum = qint64(ty + 1) * sh;
+            const int y0 = int(startNum / th);
+            const int w0 = th - int(startNum % th);
+            const int y1 = int(endNum / th);
+            const int w1 = int(endNum % th);
+            const float* r0 = getRow(y0);
+            const float fw0 = float(w0);
+            for (int tx = 0; tx < tw; ++tx) acc[size_t(tx)] = r0[tx] * fw0;
+            for (int sy = y0 + 1; sy < y1; ++sy) {
+                const float* r = getRow(sy);
+                for (int tx = 0; tx < tw; ++tx) acc[size_t(tx)] += r[tx] * fth;
+            }
+            if (w1 > 0) {
+                evalRow(y1, cachedRow.data());
+                cachedY = y1;
+                const float fw1 = float(w1);
+                for (int tx = 0; tx < tw; ++tx) acc[size_t(tx)] += cachedRow[size_t(tx)] * fw1;
+            }
+            uchar* dst = out.scanLine(ty);
+            for (int tx = 0; tx < tw; ++tx) dst[tx] = quantize(acc[size_t(tx)] * invSh);
+        }
+    } else if (sh == th) {
+        std::vector<float> rowBuf(static_cast<size_t>(tw));
+        for (int ty = 0; ty < th; ++ty) {
+            evalRow(ty, rowBuf.data());
+            uchar* dst = out.scanLine(ty);
+            for (int tx = 0; tx < tw; ++tx) dst[tx] = quantize(rowBuf[size_t(tx)]);
+        }
+    } else {
+        std::vector<float> buf0(static_cast<size_t>(tw)), buf1(static_cast<size_t>(tw));
+        int curY0 = -1, curY1 = -1;
+        auto loadRow = [&](int sy, std::vector<float>& dst, int& curY, const std::vector<float>& other, int otherY) {
+            if (curY == sy) return;
+            if (otherY == sy) { dst = other; curY = sy; return; }
+            evalRow(sy, dst.data());
+            curY = sy;
+        };
+        for (int ty = 0; ty < th; ++ty) {
+            const double fy = std::clamp((ty + 0.5) * double(sh) / th - 0.5, 0.0, double(sh - 1));
+            const int y0 = int(fy);
+            const int y1 = std::min(y0 + 1, sh - 1);
+            const float f = float(fy - y0);
+            const float inf = 1.0f - f;
+            loadRow(y0, buf0, curY0, buf1, curY1);
+            if (y1 != y0) loadRow(y1, buf1, curY1, buf0, curY0);
+            uchar* dst = out.scanLine(ty);
+            if (y1 == y0) {
+                for (int tx = 0; tx < tw; ++tx) dst[tx] = quantize(buf0[size_t(tx)]);
+            } else {
+                for (int tx = 0; tx < tw; ++tx)
+                    dst[tx] = quantize(buf0[size_t(tx)] * inf + buf1[size_t(tx)] * f);
+            }
+        }
+    }
+    return out;
 }
 
 QSize peekImageSize(const uchar* data, qsizetype len) {
@@ -473,133 +791,147 @@ QImage buildSoftMask(const QString& plane, const QByteArray& customBlob, const Q
                      int upscale, qsizetype maxResultKiB = 0) {
     if (upscale < 1) return {};
     const int blocks = upscale > 1 ? 5 : 4;
-    auto exceedsLimit = [&](qint64 w, qint64 h) {
-        if (w <= 0 || h <= 0) return true;
+    auto shrunkSize = [&](qint64 w, qint64 h) -> QSize {
+        if (w <= 0 || h <= 0) return {};
         const qint64 bw = w * upscale, bh = h * upscale;
         if (bw <= 0 || bh <= 0 || bw > std::numeric_limits<int>::max() || bh > std::numeric_limits<int>::max())
-            return true;
-        return maxResultKiB > 0 && gray8KiB(bw / blocks, bh / blocks) > maxResultKiB;
+            return {};
+        const qint64 sw = bw / blocks, sh = bh / blocks;
+        if (sw <= 0 || sh <= 0 || sw > std::numeric_limits<int>::max() || sh > std::numeric_limits<int>::max())
+            return {};
+        return QSize(int(sw), int(sh));
     };
-    QImage cover;
-    QSize big;
-    bool alreadyDownscaled = false;
+    auto exceedsLimit = [&](qint64 w, qint64 h, qsizetype decodeKiB) {
+        const QSize shrunk = shrunkSize(w, h);
+        if (shrunk.isEmpty()) return true;
+        return maxResultKiB > 0 && gray8KiB(shrunk.width(), shrunk.height()) + decodeKiB > maxResultKiB;
+    };
     if (!existingRgb32.isNull()) {
-        if (exceedsLimit(existingRgb32.width(), existingRgb32.height())) return {};
-        cover = existingRgb32.convertToFormat(QImage::Format_Grayscale8);
-        if (cover.isNull()) return {};
-        cover.invertPixels();
-        if (cover.isNull()) return {};
-        big = cover.size() * upscale;
-    } else {
-        const QByteArray bytes = rawResourceBytes(plane, customBlob);
-        if (maxResultKiB > 0 && !bytes.isEmpty()) {
-            const QSize peeked = peekImageSize(reinterpret_cast<const uchar*>(bytes.constData()), bytes.size());
-            if (!peeked.isEmpty() && exceedsLimit(peeked.width(), peeked.height())) return {};
+        const int w = existingRgb32.width(), h = existingRgb32.height();
+        const QSize shrunk = shrunkSize(w, h);
+        if (shrunk.isEmpty() || exceedsLimit(w, h, 0)) return {};
+        return resampleGraySeparable(w, h, shrunk, false, [&](int sy, uchar* dst) -> const uchar* {
+            const auto* src = reinterpret_cast<const QRgb*>(existingRgb32.constScanLine(sy));
+            for (int x = 0; x < w; ++x) dst[x] = uchar(255 - qGray(src[x]));
+            return dst;
+        });
+    }
+    const QByteArray bytes = rawResourceBytes(plane, customBlob);
+    if (maxResultKiB > 0 && !bytes.isEmpty()) {
+        const auto* b = reinterpret_cast<const uchar*>(bytes.constData());
+        const BmpHeaderInfo bmp = peekBmpInfo(b, bytes.size());
+        if (bmp.valid) {
+            const bool direct4x4 = upscale == 1 && bmp.bitCount == 1 && bmp.compression == 0 &&
+                                   bmp.bottomUp && (bmp.width % 4 == 0) && (bmp.height % 4 == 0);
+            const qsizetype decodeKiB = direct4x4 ? 0
+                                      : (bmp.bitCount == 1 ? mono1KiB(bmp.width, bmp.height)
+                                                           : rgb32KiB(bmp.width, bmp.height));
+            if (exceedsLimit(bmp.width, bmp.height, decodeKiB)) return {};
+        } else {
+            const QSize peeked = peekImageSize(b, bytes.size());
+            if (!peeked.isEmpty() && exceedsLimit(peeked.width(), peeked.height(), rgb32KiB(peeked)))
+                return {};
         }
-        // Fast direct parse for bottom-up 1-bit uncompressed BMPs (all bundled HD masks/auras):
-        // skips QBmpHandler and full-size 1-bit QImage allocation, computing the exact 4x4 box downscale directly.
-        if (upscale == 1 && bytes.size() >= 62 && bytes[0] == 'B' && bytes[1] == 'M') {
-            const auto* b = reinterpret_cast<const uchar*>(bytes.constData());
-            const uint32_t offBits = readLE32(b + 10);
-            const uint32_t biSize = readLE32(b + 14);
-            const int32_t w = readLES32(b + 18);
-            const int32_t h = readLES32(b + 22);
-            const uint16_t planes = readLE16(b + 26);
-            const uint16_t bitCount = readLE16(b + 28);
-            const uint32_t compression = readLE32(b + 30);
-            if (biSize == 40 && planes == 1 && bitCount == 1 && compression == 0 &&
-                w > 0 && h > 0 && w <= maxDim && h <= maxDim && (w % 4 == 0) && (h % 4 == 0)) {
-                if (exceedsLimit(w, h)) return {};
-                const qsizetype stride = ((qsizetype(w) + 31) / 32) * 4;
-                if (qsizetype(offBits) + stride * h <= bytes.size()) {
-                    const uchar g0 = uchar(255 - qGray(b[56], b[55], b[54]));
-                    const uchar g1 = uchar(255 - qGray(b[60], b[59], b[58]));
-                    if ((g0 == 255 && g1 == 0) || (g0 == 0 && g1 == 255)) {
-                        static constexpr uchar pop4[16] = {0,1,1,2,1,2,2,3,1,2,2,3,2,3,3,4};
-                        static constexpr uchar lut17[17] = {
-                            0, 15, 31, 47, 63, 79, 95, 111, 127, 143, 159, 175, 191, 207, 223, 239, 255
-                        };
-                        const uchar xorMask = g0 == 255 ? 0xff : 0x00;
-                        const int sw = w / 4, sh = h / 4;
-                        const int pairs = sw / 2;
-                        const uchar* px = b + offBits;
-                        big = QSize(w, h);
-                        cover = QImage(sw, sh, QImage::Format_Grayscale8);
-                        if (cover.isNull()) return {};
-                        for (int y = 0; y < sh; ++y) {
-                            const uchar* r0 = px + qsizetype(h - 1 - (y * 4)) * stride;
-                            const uchar* r1 = r0 - stride;
-                            const uchar* r2 = r1 - stride;
-                            const uchar* r3 = r2 - stride;
-                            uchar* dst = cover.scanLine(y);
-                            for (int i = 0; i < pairs; ++i) {
-                                const uchar b0 = r0[i] ^ xorMask, b1 = r1[i] ^ xorMask;
-                                const uchar b2 = r2[i] ^ xorMask, b3 = r3[i] ^ xorMask;
-                                dst[2 * i]     = lut17[pop4[b0 >> 4]  + pop4[b1 >> 4]  + pop4[b2 >> 4]  + pop4[b3 >> 4]];
-                                dst[2 * i + 1] = lut17[pop4[b0 & 15]  + pop4[b1 & 15]  + pop4[b2 & 15]  + pop4[b3 & 15]];
-                            }
-                            if (sw & 1) {
-                                const int i = pairs;
-                                const uchar b0 = r0[i] ^ xorMask, b1 = r1[i] ^ xorMask;
-                                const uchar b2 = r2[i] ^ xorMask, b3 = r3[i] ^ xorMask;
-                                dst[sw - 1] = lut17[pop4[b0 >> 4] + pop4[b1 >> 4] + pop4[b2 >> 4] + pop4[b3 >> 4]];
-                            }
+    }
+    // Fast direct parse for bottom-up 1-bit uncompressed BMPs (all bundled HD masks/auras):
+    // skips QBmpHandler and full-size 1-bit QImage allocation, computing the exact 4x4 box downscale directly.
+    if (upscale == 1 && bytes.size() >= 62 && bytes[0] == 'B' && bytes[1] == 'M') {
+        const auto* b = reinterpret_cast<const uchar*>(bytes.constData());
+        const uint32_t offBits = readLE32(b + 10);
+        const uint32_t biSize = readLE32(b + 14);
+        const int32_t w = readLES32(b + 18);
+        const int32_t h = readLES32(b + 22);
+        const uint16_t planes = readLE16(b + 26);
+        const uint16_t bitCount = readLE16(b + 28);
+        const uint32_t compression = readLE32(b + 30);
+        if (biSize == 40 && planes == 1 && bitCount == 1 && compression == 0 &&
+            w > 0 && h > 0 && w <= maxDim && h <= maxDim && (w % 4 == 0) && (h % 4 == 0)) {
+            if (exceedsLimit(w, h, 0)) return {};
+            const qsizetype stride = ((qsizetype(w) + 31) / 32) * 4;
+            if (qsizetype(offBits) + stride * h <= bytes.size()) {
+                const uchar g0 = uchar(255 - qGray(b[56], b[55], b[54]));
+                const uchar g1 = uchar(255 - qGray(b[60], b[59], b[58]));
+                if ((g0 == 255 && g1 == 0) || (g0 == 0 && g1 == 255)) {
+                    static constexpr uchar pop4[16] = {0,1,1,2,1,2,2,3,1,2,2,3,2,3,3,4};
+                    static constexpr uchar lut17[17] = {
+                        0, 15, 31, 47, 63, 79, 95, 111, 127, 143, 159, 175, 191, 207, 223, 239, 255
+                    };
+                    const uchar xorMask = g0 == 255 ? 0xff : 0x00;
+                    const int sw = w / 4, sh = h / 4;
+                    const int pairs = sw / 2;
+                    const uchar* px = b + offBits;
+                    QImage cover(sw, sh, QImage::Format_Grayscale8);
+                    if (cover.isNull()) return {};
+                    for (int y = 0; y < sh; ++y) {
+                        const uchar* r0 = px + qsizetype(h - 1 - (y * 4)) * stride;
+                        const uchar* r1 = r0 - stride;
+                        const uchar* r2 = r1 - stride;
+                        const uchar* r3 = r2 - stride;
+                        uchar* dst = cover.scanLine(y);
+                        for (int i = 0; i < pairs; ++i) {
+                            const uchar b0 = r0[i] ^ xorMask, b1 = r1[i] ^ xorMask;
+                            const uchar b2 = r2[i] ^ xorMask, b3 = r3[i] ^ xorMask;
+                            dst[2 * i]     = lut17[pop4[b0 >> 4]  + pop4[b1 >> 4]  + pop4[b2 >> 4]  + pop4[b3 >> 4]];
+                            dst[2 * i + 1] = lut17[pop4[b0 & 15]  + pop4[b1 & 15]  + pop4[b2 & 15]  + pop4[b3 & 15]];
                         }
-                        alreadyDownscaled = true;
+                        if (sw & 1) {
+                            const int i = pairs;
+                            const uchar b0 = r0[i] ^ xorMask, b1 = r1[i] ^ xorMask;
+                            const uchar b2 = r2[i] ^ xorMask, b3 = r3[i] ^ xorMask;
+                            dst[sw - 1] = lut17[pop4[b0 >> 4] + pop4[b1 >> 4] + pop4[b2 >> 4] + pop4[b3 >> 4]];
+                        }
                     }
+                    return cover;
                 }
             }
         }
-        if (!alreadyDownscaled) {
-            QImage raw = decodeRawData(plane, bytes);
-            if (raw.isNull()) return {};
-            const int w = raw.width(), h = raw.height();
-            if (exceedsLimit(w, h)) return {};
-            big = raw.size() * upscale;
-            if (raw.format() == QImage::Format_Mono) {
-                const uchar g0 = uchar(255 - qGray(raw.color(0)));
-                const uchar g1 = uchar(255 - qGray(raw.color(1)));
-                cover = QImage(w, h, QImage::Format_Grayscale8);
-                if (cover.isNull()) return {};
-                const int fullBytes = w >> 3;
-                for (int y = 0; y < h; ++y) {
-                    const uchar* src = raw.constScanLine(y);
-                    uchar* dst = cover.scanLine(y);
-                    for (int i = 0; i < fullBytes; ++i) {
-                        const uchar bv = src[i];
-                        dst[0] = (bv & 0x80) ? g1 : g0;
-                        dst[1] = (bv & 0x40) ? g1 : g0;
-                        dst[2] = (bv & 0x20) ? g1 : g0;
-                        dst[3] = (bv & 0x10) ? g1 : g0;
-                        dst[4] = (bv & 0x08) ? g1 : g0;
-                        dst[5] = (bv & 0x04) ? g1 : g0;
-                        dst[6] = (bv & 0x02) ? g1 : g0;
-                        dst[7] = (bv & 0x01) ? g1 : g0;
-                        dst += 8;
-                    }
-                    for (int x = fullBytes << 3; x < w; ++x)
-                        *dst++ = (src[x >> 3] & (0x80 >> (x & 7))) ? g1 : g0;
-                }
-            } else {
-                cover = raw.convertToFormat(QImage::Format_Grayscale8);
-                if (cover.isNull()) return {};
-                cover.invertPixels();
-                if (cover.isNull()) return {};
+    }
+    // Stream directly from the decoded source into the compact soft mask without
+    // allocating an upscaled (e.g. 8192x8192) or 4-channel intermediate.
+    QImage raw = decodeRawData(plane, bytes);
+    if (raw.isNull()) return {};
+    const int w = raw.width(), h = raw.height();
+    const QSize shrunk = shrunkSize(w, h);
+    const qsizetype rawKiB = qsizetype(raw.sizeInBytes() / 1024) + 1;
+    if (shrunk.isEmpty() || exceedsLimit(w, h, rawKiB)) return {};
+    if (raw.format() == QImage::Format_Mono) {
+        const uchar g0 = uchar(255 - qGray(raw.color(0)));
+        const uchar g1 = uchar(255 - qGray(raw.color(1)));
+        const int fullBytes = w >> 3;
+        return resampleGraySeparable(w, h, shrunk, false, [&](int sy, uchar* dst) -> const uchar* {
+            const uchar* src = raw.constScanLine(sy);
+            uchar* out = dst;
+            for (int i = 0; i < fullBytes; ++i) {
+                const uchar bv = src[i];
+                out[0] = (bv & 0x80) ? g1 : g0;
+                out[1] = (bv & 0x40) ? g1 : g0;
+                out[2] = (bv & 0x20) ? g1 : g0;
+                out[3] = (bv & 0x10) ? g1 : g0;
+                out[4] = (bv & 0x08) ? g1 : g0;
+                out[5] = (bv & 0x04) ? g1 : g0;
+                out[6] = (bv & 0x02) ? g1 : g0;
+                out[7] = (bv & 0x01) ? g1 : g0;
+                out += 8;
             }
-        }
+            for (int x = fullBytes << 3; x < w; ++x)
+                *out++ = (src[x >> 3] & (0x80 >> (x & 7))) ? g1 : g0;
+            return dst;
+        });
     }
-    if (!alreadyDownscaled) {
-        if (upscale > 1) {
-            cover = cover.scaled(big, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-            if (cover.isNull()) return {};
-        }
-        const QSize shrunk = big / blocks;
-        if (shrunk.isEmpty()) return {};
-        cover = cover.scaled(shrunk, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-        if (cover.isNull()) return {};
+    if (raw.format() == QImage::Format_Grayscale8) {
+        return resampleGraySeparable(w, h, shrunk, false, [&](int sy, uchar* dst) -> const uchar* {
+            const uchar* src = raw.constScanLine(sy);
+            for (int x = 0; x < w; ++x) dst[x] = uchar(255 - src[x]);
+            return dst;
+        });
     }
-    return cover.format() == QImage::Format_Grayscale8 ? std::move(cover)
-                                                       : cover.convertToFormat(QImage::Format_Grayscale8);
+    const QImage rgb = raw.format() == QImage::Format_RGB32 ? raw : raw.convertToFormat(QImage::Format_RGB32);
+    if (rgb.isNull()) return {};
+    return resampleGraySeparable(w, h, shrunk, false, [&](int sy, uchar* dst) -> const uchar* {
+        const auto* src = reinterpret_cast<const QRgb*>(rgb.constScanLine(sy));
+        for (int x = 0; x < w; ++x) dst[x] = uchar(255 - qGray(src[x]));
+        return dst;
+    });
 }
 
 // Evaluate contrast-sharpened smooth coverage directly from the downscaled
@@ -611,8 +943,6 @@ QImage scaleCoverage(const QImage& soft, QSize size) {
     if (gray.isNull()) return {};
     const int sw = gray.width(), sh = gray.height();
     const int tw = size.width(), th = size.height();
-    QImage out(tw, th, QImage::Format_Grayscale8);
-    if (out.isNull()) return {};
 
     static constexpr auto contrastLut = [] {
         std::array<uchar, 256> lut{};
@@ -621,10 +951,26 @@ QImage scaleCoverage(const QImage& soft, QSize size) {
         return lut;
     }();
 
-    const int sxSamples = std::clamp(int(std::ceil(double(sw) / tw)) * 2, 2, 4);
-    const int sySamples = std::clamp(int(std::ceil(double(sh) / th)) * 2, 2, 4);
-    const int totalSamples = sxSamples * sySamples;
-    const int halfSamples = totalSamples / 2;
+    // When downscaling either axis, integrate exact area coverage over every source
+    // pixel in each destination footprint so thin strokes can never be skipped.
+    if (sw > tw || sh > th) {
+        const uchar* base = gray.constBits();
+        const qsizetype stride = gray.bytesPerLine();
+        return resampleGraySeparable(sw, sh, size, true, [&](int sy, uchar* dst) -> const uchar* {
+            const uchar* src = base + qsizetype(sy) * stride;
+            for (int sx = 0; sx < sw; ++sx) dst[sx] = contrastLut[src[sx]];
+            return dst;
+        });
+    }
+
+    // Upscaling or 1:1 on both axes (sw <= tw && sh <= th): 2x2 bilinear + contrast
+    // supersampling has step <= 0.5 source pixels so every source pixel contributes
+    // while keeping high-DPI silhouette curves sharp.
+    QImage out(tw, th, QImage::Format_Grayscale8);
+    if (out.isNull()) return {};
+    constexpr int sxSamples = 2, sySamples = 2;
+    constexpr int totalSamples = sxSamples * sySamples;
+    constexpr int halfSamples = totalSamples / 2;
 
     struct Coord { int i0, i1, frac; };
     std::vector<Coord> xCoords(size_t(tw) * sxSamples);
@@ -650,9 +996,9 @@ QImage scaleCoverage(const QImage& soft, QSize size) {
     const qsizetype stride = gray.bytesPerLine();
     for (int ty = 0; ty < th; ++ty) {
         uchar* dst = out.scanLine(ty);
-        const uchar* r0[4];
-        const uchar* r1[4];
-        int yf[4];
+        const uchar* r0[2];
+        const uchar* r1[2];
+        int yf[2];
         for (int ky = 0; ky < sySamples; ++ky) {
             const auto& yc = yCoords[size_t(ty) * sySamples + ky];
             r0[ky] = base + qsizetype(yc.i0) * stride;
@@ -809,44 +1155,209 @@ PortraitResult buildPortraitImage(const QImage& drawing, const QImage& maskIn, c
     }
     if (!colour) return {{}, true};
     if ((expectMask && maskIn.isNull()) || (expectAura && auraIn.isNull())) return {};
-    auto fitPlane = [&](const QImage& raw) -> QImage {
+    auto prepPlane = [&](const QImage& raw) -> QImage {
         if (raw.isNull()) return {};
-        if (raw.format() == QImage::Format_Mono) return raw;
-        QImage rgb = raw.format() == QImage::Format_RGB32 ? raw : raw.convertToFormat(QImage::Format_RGB32);
-        if (rgb.isNull()) return {};
-        return rgb.size() == drawing.size() ? rgb : rgb.scaled(drawing.size());
+        if (raw.format() == QImage::Format_Mono || raw.format() == QImage::Format_RGB32) return raw;
+        return raw.convertToFormat(QImage::Format_RGB32);
     };
-    const QImage mask = fitPlane(maskIn), aura = fitPlane(auraIn);
+    const QImage mask = prepPlane(maskIn), aura = prepPlane(auraIn);
     if ((expectMask && mask.isNull()) || (expectAura && aura.isNull())) return {};
-    const bool mMono = !mask.isNull() && mask.format() == QImage::Format_Mono;
-    const bool aMono = !aura.isNull() && aura.format() == QImage::Format_Mono;
-    const bool mBit0 = mMono && qGray(mask.color(0)) < 128, mBit1 = mMono && qGray(mask.color(1)) < 128;
-    const bool aBit0 = aMono && qGray(aura.color(0)) < 128, aBit1 = aMono && qGray(aura.color(1)) < 128;
-    const int mw = mask.width(), mh = mask.height();
-    const int aw = aura.width(), ah = aura.height();
+    const int w = drawing.width(), h = drawing.height();
     QImage cut(drawing.size(), QImage::Format_ARGB32);
     if (cut.isNull()) return {};
-    int minX = drawing.width(), minY = drawing.height(), maxX = -1, maxY = -1;
-    const int w = drawing.width(), h = drawing.height();
-    for (int y = 0; y < h; ++y) {
-        const auto* line = reinterpret_cast<const QRgb*>(drawing.constScanLine(y));
-        const uchar* mb = mMono ? mask.constScanLine(mh == h ? y : int(((qint64(y) * 2 + 1) * mh) / (2 * h))) : nullptr;
-        const uchar* ab = aMono ? aura.constScanLine(ah == h ? y : int(((qint64(y) * 2 + 1) * ah) / (2 * h))) : nullptr;
-        const auto* m = (!mask.isNull() && !mMono) ? reinterpret_cast<const QRgb*>(mask.constScanLine(y)) : nullptr;
-        const auto* a = (!aura.isNull() && !aMono) ? reinterpret_cast<const QRgb*>(aura.constScanLine(y)) : nullptr;
-        auto* target = reinterpret_cast<QRgb*>(cut.scanLine(y));
-        for (int x = 0; x < w; ++x) {
-            const int mx = mw == w ? x : int(((qint64(x) * 2 + 1) * mw) / (2 * w));
-            const int ax = aw == w ? x : int(((qint64(x) * 2 + 1) * aw) / (2 * w));
-            const bool inM = mMono ? ((mb[mx >> 3] & (0x80 >> (mx & 7))) ? mBit1 : mBit0) : (m && qGray(m[x]) < 128);
-            const bool inA = aMono ? ((ab[ax >> 3] & (0x80 >> (ax & 7))) ? aBit1 : aBit0) : (a && qGray(a[x]) < 128);
-            const bool inside = inM || inA || (mask.isNull() && aura.isNull() && qGray(line[x]) < 250);
-            target[x] = inside ? (line[x] | 0xff000000u) : 0;
-            if (inside) {
-                if (x < minX) minX = x;
-                if (x > maxX) maxX = x;
-                if (y < minY) minY = y;
-                if (y > maxY) maxY = y;
+    int minX = w, minY = h, maxX = -1, maxY = -1;
+
+    auto writePixel = [&](QRgb* target, const QRgb* line, int x, int y, uchar alpha) {
+        if (alpha) {
+            target[x] = (QRgb(alpha) << 24) | (line[x] & 0x00ffffffu);
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+        } else {
+            target[x] = 0;
+        }
+    };
+
+    if (mask.isNull() && aura.isNull()) {
+        for (int y = 0; y < h; ++y) {
+            const auto* line = reinterpret_cast<const QRgb*>(drawing.constScanLine(y));
+            auto* target = reinterpret_cast<QRgb*>(cut.scanLine(y));
+            for (int x = 0; x < w; ++x)
+                writePixel(target, line, x, y, qGray(line[x]) < 250 ? 255 : 0);
+        }
+    } else {
+        const bool hasM = !mask.isNull(), hasA = !aura.isNull();
+        const bool mMono = hasM && mask.format() == QImage::Format_Mono;
+        const bool aMono = hasA && aura.format() == QImage::Format_Mono;
+        const bool sameMonoSize = (!hasM || mMono) && (!hasA || aMono) &&
+                                  (!hasM || !hasA || mask.size() == aura.size());
+        const QSize monoSz = hasM ? mask.size() : aura.size();
+        const int kx = sameMonoSize && w > 0 && monoSz.width() % w == 0 ? monoSz.width() / w : 0;
+        const int ky = sameMonoSize && h > 0 && monoSz.height() % h == 0 ? monoSz.height() / h : 0;
+        const bool fastMonoBox = sameMonoSize && kx == ky && (kx == 1 || kx == 2 || kx == 4 || kx == 8);
+
+        if (fastMonoBox) {
+            const bool mBit0 = hasM && qGray(mask.color(0)) < 128;
+            const bool mBit1 = hasM && qGray(mask.color(1)) < 128;
+            const bool aBit0 = hasA && qGray(aura.color(0)) < 128;
+            const bool aBit1 = hasA && qGray(aura.color(1)) < 128;
+            const bool allDark = (hasM && mBit0 && mBit1) || (hasA && aBit0 && aBit1);
+            const bool useM = hasM && (mBit0 != mBit1);
+            const bool useA = hasA && (aBit0 != aBit1);
+            const uchar mXor = mBit0 ? 0xffu : 0x00u;
+            const uchar aXor = aBit0 ? 0xffu : 0x00u;
+            static constexpr uchar pop4[16] = {0,1,1,2,1,2,2,3,1,2,2,3,2,3,3,4};
+            static constexpr uchar pop2[4]  = {0,1,1,2};
+            for (int y = 0; y < h; ++y) {
+                const auto* line = reinterpret_cast<const QRgb*>(drawing.constScanLine(y));
+                auto* target = reinterpret_cast<QRgb*>(cut.scanLine(y));
+                if (allDark) {
+                    for (int x = 0; x < w; ++x) writePixel(target, line, x, y, 255);
+                    continue;
+                }
+                if (!useM && !useA) {
+                    std::memset(target, 0, size_t(w) * sizeof(QRgb));
+                    continue;
+                }
+                const uchar* mRows[8]{};
+                const uchar* aRows[8]{};
+                for (int dy = 0; dy < kx; ++dy) {
+                    if (useM) mRows[dy] = mask.constScanLine(y * kx + dy);
+                    if (useA) aRows[dy] = aura.constScanLine(y * kx + dy);
+                }
+                if (kx == 1) {
+                    for (int x = 0; x < w; ++x) {
+                        const uchar bit = uchar(0x80u >> (x & 7));
+                        const bool hit = (useM && ((mRows[0][x >> 3] ^ mXor) & bit)) ||
+                                         (useA && ((aRows[0][x >> 3] ^ aXor) & bit));
+                        writePixel(target, line, x, y, hit ? 255 : 0);
+                    }
+                } else if (kx == 8) {
+                    for (int x = 0; x < w; ++x) {
+                        int count = 0;
+                        for (int dy = 0; dy < 8; ++dy) {
+                            uchar bits = 0;
+                            if (useM) bits |= uchar(mRows[dy][x] ^ mXor);
+                            if (useA) bits |= uchar(aRows[dy][x] ^ aXor);
+                            count += std::popcount(bits);
+                        }
+                        const uchar alpha = count ? uchar(std::max(1, (count * 255 + 32) / 64)) : 0;
+                        writePixel(target, line, x, y, alpha);
+                    }
+                } else if (kx == 4) {
+                    for (int x = 0; x < w; ++x) {
+                        const int byteIdx = x >> 1;
+                        const int shift = (x & 1) ? 0 : 4;
+                        int count = 0;
+                        for (int dy = 0; dy < 4; ++dy) {
+                            uchar bits = 0;
+                            if (useM) bits |= uchar(mRows[dy][byteIdx] ^ mXor);
+                            if (useA) bits |= uchar(aRows[dy][byteIdx] ^ aXor);
+                            count += pop4[(bits >> shift) & 15];
+                        }
+                        const uchar alpha = count ? uchar(std::max(1, (count * 255 + 8) / 16)) : 0;
+                        writePixel(target, line, x, y, alpha);
+                    }
+                } else { // kx == 2
+                    for (int x = 0; x < w; ++x) {
+                        const int byteIdx = x >> 2;
+                        const int shift = 6 - 2 * (x & 3);
+                        int count = 0;
+                        for (int dy = 0; dy < 2; ++dy) {
+                            uchar bits = 0;
+                            if (useM) bits |= uchar(mRows[dy][byteIdx] ^ mXor);
+                            if (useA) bits |= uchar(aRows[dy][byteIdx] ^ aXor);
+                            count += pop2[(bits >> shift) & 3];
+                        }
+                        const uchar alpha = count ? uchar((count * 255 + 2) / 4) : 0;
+                        writePixel(target, line, x, y, alpha);
+                    }
+                }
+            }
+        } else {
+            // Exact area-averaged coverage for arbitrary plane dimensions or non-mono masks.
+            auto rasterPlaneMask = [&](const QImage& plane) -> QImage {
+                if (plane.isNull()) return {};
+                const int pw = plane.width(), ph = plane.height();
+                if (plane.format() == QImage::Format_Mono) {
+                    const uchar g0 = qGray(plane.color(0)) < 128 ? 255 : 0;
+                    const uchar g1 = qGray(plane.color(1)) < 128 ? 255 : 0;
+                    const int fullBytes = pw >> 3;
+                    return resampleGraySeparable(pw, ph, QSize(w, h), true, [&](int sy, uchar* dst) -> const uchar* {
+                        const uchar* src = plane.constScanLine(sy);
+                        uchar* out = dst;
+                        for (int i = 0; i < fullBytes; ++i) {
+                            const uchar bv = src[i];
+                            out[0] = (bv & 0x80) ? g1 : g0;
+                            out[1] = (bv & 0x40) ? g1 : g0;
+                            out[2] = (bv & 0x20) ? g1 : g0;
+                            out[3] = (bv & 0x10) ? g1 : g0;
+                            out[4] = (bv & 0x08) ? g1 : g0;
+                            out[5] = (bv & 0x04) ? g1 : g0;
+                            out[6] = (bv & 0x02) ? g1 : g0;
+                            out[7] = (bv & 0x01) ? g1 : g0;
+                            out += 8;
+                        }
+                        for (int x = fullBytes << 3; x < pw; ++x)
+                            *out++ = (src[x >> 3] & (0x80 >> (x & 7))) ? g1 : g0;
+                        return dst;
+                    });
+                }
+                return resampleGraySeparable(pw, ph, QSize(w, h), true, [&](int sy, uchar* dst) -> const uchar* {
+                    const auto* src = reinterpret_cast<const QRgb*>(plane.constScanLine(sy));
+                    for (int x = 0; x < pw; ++x) dst[x] = qGray(src[x]) < 128 ? 255 : 0;
+                    return dst;
+                });
+            };
+            QImage cov;
+            if (hasM && hasA && mask.size() == aura.size()) {
+                // Exact pixel-wise union before area averaging when dimensions match.
+                const int pw = mask.width(), ph = mask.height();
+                const bool mBit0 = mMono && qGray(mask.color(0)) < 128;
+                const bool mBit1 = mMono && qGray(mask.color(1)) < 128;
+                const bool aBit0 = aMono && qGray(aura.color(0)) < 128;
+                const bool aBit1 = aMono && qGray(aura.color(1)) < 128;
+                cov = resampleGraySeparable(pw, ph, QSize(w, h), true, [&](int sy, uchar* dst) -> const uchar* {
+                    const uchar* mb = mMono ? mask.constScanLine(sy) : nullptr;
+                    const uchar* ab = aMono ? aura.constScanLine(sy) : nullptr;
+                    const auto* mr = !mMono ? reinterpret_cast<const QRgb*>(mask.constScanLine(sy)) : nullptr;
+                    const auto* ar = !aMono ? reinterpret_cast<const QRgb*>(aura.constScanLine(sy)) : nullptr;
+                    for (int x = 0; x < pw; ++x) {
+                        const bool inM = mMono ? ((mb[x >> 3] & (0x80 >> (x & 7))) ? mBit1 : mBit0) : (qGray(mr[x]) < 128);
+                        const bool inA = aMono ? ((ab[x >> 3] & (0x80 >> (x & 7))) ? aBit1 : aBit0) : (qGray(ar[x]) < 128);
+                        dst[x] = (inM || inA) ? 255 : 0;
+                    }
+                    return dst;
+                });
+            } else if (hasM && hasA) {
+                const QImage covM = rasterPlaneMask(mask);
+                const QImage covA = rasterPlaneMask(aura);
+                if (covM.isNull() || covA.isNull()) return {};
+                for (int y = 0; y < h; ++y) {
+                    const auto* line = reinterpret_cast<const QRgb*>(drawing.constScanLine(y));
+                    const uchar* cm = covM.constScanLine(y);
+                    const uchar* ca = covA.constScanLine(y);
+                    auto* target = reinterpret_cast<QRgb*>(cut.scanLine(y));
+                    for (int x = 0; x < w; ++x) {
+                        const int u = cm[x] + ca[x] - (cm[x] * ca[x]) / 255;
+                        const uchar alpha = uchar(std::clamp(u, 0, 255));
+                        writePixel(target, line, x, y, alpha);
+                    }
+                }
+                if (maxX < minX || maxY < minY) return {{}, true};
+                QImage cropped = cut.copy(QRect(minX, minY, maxX - minX + 1, maxY - minY + 1));
+                const bool ok = !cropped.isNull();
+                return {std::move(cropped), ok};
+            } else {
+                cov = rasterPlaneMask(hasM ? mask : aura);
+            }
+            if (cov.isNull()) return {};
+            for (int y = 0; y < h; ++y) {
+                const auto* line = reinterpret_cast<const QRgb*>(drawing.constScanLine(y));
+                const uchar* c = cov.constScanLine(y);
+                auto* target = reinterpret_cast<QRgb*>(cut.scanLine(y));
+                for (int x = 0; x < w; ++x) writePixel(target, line, x, y, c[x]);
             }
         }
     }
@@ -867,8 +1378,9 @@ QImage buildBackdropTile(const QImage& detail, QRect srcRect, QSize physSize) {
     return tile;
 }
 
-// Estimate decoded plane KiB (RGB32 for images, Grayscale8 for soft masks)
-// without decompressing a bundled .rcc resource.
+// Estimate decoded plane working-set KiB (RGB32 for images, Grayscale8 result
+// plus any transient decoded source plane for soft masks) without decompressing
+// a bundled .rcc resource.
 qsizetype estimatePlaneKiB(const QString& name, const QByteArray& customBlob,
                            const QImage* cached, classic_panel::Dimensions baseSize,
                            int upscale, bool isMask, int hintScale = 0, QSize needed = {}) {
@@ -876,6 +1388,16 @@ qsizetype estimatePlaneKiB(const QString& name, const QByteArray& customBlob,
     const bool maybeJpeg = !isMask && (!customBlob.isEmpty() ? isJpegBytes(customBlob)
                                                              : name.endsWith(QStringLiteral(".jpg"), Qt::CaseInsensitive));
     const int blocks = upscale > 1 ? 5 : 4;
+    auto maskWorkKiB = [&](qint64 srcW, qint64 srcH, const BmpHeaderInfo* bmp) {
+        const qsizetype outKiB = gray8KiB((srcW * upscale) / blocks, (srcH * upscale) / blocks);
+        if (bmp && bmp->valid) {
+            const bool direct4x4 = upscale == 1 && bmp->bitCount == 1 && bmp->compression == 0 &&
+                                   bmp->bottomUp && (bmp->width % 4 == 0) && (bmp->height % 4 == 0);
+            if (direct4x4) return outKiB;
+            return outKiB + (bmp->bitCount == 1 ? mono1KiB(srcW, srcH) : rgb32KiB(srcW, srcH));
+        }
+        return outKiB + (upscale == 1 ? 0 : mono1KiB(srcW, srcH));
+    };
     auto sizeKiB = [&](qint64 w, qint64 h) {
         if (isMask) return gray8KiB(w / blocks, h / blocks);
         if (maybeJpeg && !needed.isEmpty() && w > 0 && h > 0 && w <= maxDim && h <= maxDim) {
@@ -886,18 +1408,33 @@ qsizetype estimatePlaneKiB(const QString& name, const QByteArray& customBlob,
         return rgb32KiB(w, h);
     };
     if (!customBlob.isEmpty()) {
-        const QSize sz = peekImageSize(reinterpret_cast<const uchar*>(customBlob.constData()), customBlob.size());
-        if (!sz.isEmpty()) return sizeKiB(qint64(sz.width()) * upscale, qint64(sz.height()) * upscale);
+        const auto* data = reinterpret_cast<const uchar*>(customBlob.constData());
+        if (isMask) {
+            const BmpHeaderInfo bmp = peekBmpInfo(data, customBlob.size());
+            if (bmp.valid) return maskWorkKiB(bmp.width, bmp.height, &bmp);
+            const QSize sz = peekImageSize(data, customBlob.size());
+            if (!sz.isEmpty()) return gray8KiB((qint64(sz.width()) * upscale) / blocks,
+                                               (qint64(sz.height()) * upscale) / blocks) + rgb32KiB(sz);
+        } else {
+            const QSize sz = peekImageSize(data, customBlob.size());
+            if (!sz.isEmpty()) return sizeKiB(qint64(sz.width()) * upscale, qint64(sz.height()) * upscale);
+        }
     } else if (!name.isEmpty()) {
         const QResource res(QStringLiteral(":/classic/") + name);
         if (res.isValid()) {
             if (res.compressionAlgorithm() == QResource::NoCompression) {
+                if (isMask) {
+                    const BmpHeaderInfo bmp = peekBmpInfo(res.data(), res.size());
+                    if (bmp.valid) return maskWorkKiB(bmp.width, bmp.height, &bmp);
+                }
                 const QSize sz = peekImageSize(res.data(), res.size());
                 if (!sz.isEmpty()) return sizeKiB(qint64(sz.width()) * upscale, qint64(sz.height()) * upscale);
             }
             const qint64 uncomp = res.uncompressedSize();
-            if (isMask && uncomp > 62)
-                return qsizetype(((uncomp - 62) * 8 * upscale * upscale) / (qint64(blocks) * blocks * 1024) + 1);
+            if (isMask && uncomp > 62) {
+                const qsizetype outKiB = qsizetype(((uncomp - 62) * 8 * upscale * upscale) / (qint64(blocks) * blocks * 1024) + 1);
+                return upscale == 1 ? outKiB : outKiB + qsizetype(uncomp / 1024) + 1;
+            }
             if (baseSize.width > 0 && baseSize.height > 0) {
                 const qint64 basePixels = qint64(baseSize.width) * baseSize.height;
                 int scale = hintScale > 0 ? hintScale : (upscale > 1 ? 1 : 4);
@@ -1040,9 +1577,42 @@ QImage ClassicArt::image(const QString& name, QSize needed) {
     return bitmap;
 }
 
+QSize ClassicArt::portraitDrawNeed(const ArtPose& face, QSize physBounds) {
+    if (physBounds.isEmpty()) return {};
+    const bool detail = !face.drawingHD.isEmpty();
+    const QString maskName = detail && !face.maskHD.isEmpty() ? face.maskHD : face.mask;
+    const QString auraName = detail && !face.auraHD.isEmpty() ? face.auraHD : face.aura;
+    if (maskName.isEmpty() && auraName.isEmpty()) {
+        const QString drawName = detail ? face.drawingHD : face.drawing;
+        if (!directRender_) {
+            if (const auto it = portraitBounds_.constFind(drawName); it != portraitBounds_.cend())
+                return portraitNeedSize(physBounds, it->norm, it->planeSize);
+        }
+        return physBounds;
+    }
+    const QString key = maskName + u'|' + auraName;
+    if (!directRender_) {
+        if (const auto it = portraitBounds_.constFind(key); it != portraitBounds_.cend())
+            return portraitNeedSize(physBounds, it->norm, it->planeSize);
+    }
+    auto blobOf = [](const QString& n) -> QByteArray {
+        if (n.isEmpty()) return {};
+        const auto it = customBlobs().constFind(n);
+        return it != customBlobs().cend() ? *it : QByteArray{};
+    };
+    const auto [norm, planeSize] = unionDarkBounds(maskName, blobOf(maskName), auraName, blobOf(auraName), face.size);
+    if (!directRender_) portraitBounds_.insert(key, {norm, planeSize});
+    return portraitNeedSize(physBounds, norm, planeSize);
+}
+
 const QImage* ClassicArt::portrait(const QString& avatar, const ArtPack& pack, QSize needed) {
-    const QSize drawNeed = portraitNeedSize(needed);
     const int index = neutral(pack.faces, -1);
+    auto needsRefine = [&](const QImage& cropped, const QImage& drawing) {
+        if (needed.isEmpty() || cropped.isNull() || drawing.isNull()) return false;
+        const QSizeF disp = QSizeF(cropped.size()).scaled(QSizeF(needed), Qt::KeepAspectRatio);
+        return cropped.width() < int(std::ceil(disp.width())) ||
+               cropped.height() < int(std::ceil(disp.height()));
+    };
     if (directRender_) {
         directPortrait_ = {};
         PortraitResult result;
@@ -1053,13 +1623,23 @@ const QImage* ClassicArt::portrait(const QString& avatar, const ArtPack& pack, Q
         } else {
             const ArtPose& face = pack.faces[index];
             const bool detail = !face.drawingHD.isEmpty();
-            const QImage drawing = image(detail ? face.drawingHD : face.drawing, drawNeed);
-            if (drawing.isNull()) return nullptr;
+            const QString drawName = detail ? face.drawingHD : face.drawing;
             const QString maskName = detail && !face.maskHD.isEmpty() ? face.maskHD : face.mask;
             const QString auraName = detail && !face.auraHD.isEmpty() ? face.auraHD : face.aura;
+            const QSize drawNeed = portraitDrawNeed(face, needed);
+            const QImage drawing = image(drawName, drawNeed);
+            if (drawing.isNull()) return nullptr;
             result = buildPortraitImage(drawing, maskName.isEmpty() ? QImage{} : loadRaw(maskName),
                                         auraName.isEmpty() ? QImage{} : loadRaw(auraName), false,
                                         !maskName.isEmpty(), !auraName.isEmpty());
+            if (maskName.isEmpty() && auraName.isEmpty() && result.definitive && needsRefine(result.image, drawing)) {
+                const QRectF obsNorm(0.0, 0.0, double(result.image.width()) / drawing.width(),
+                                     double(result.image.height()) / drawing.height());
+                const QSize refinedNeed = portraitNeedSize(needed, obsNorm, drawing.size());
+                const QImage refinedDraw = image(drawName, refinedNeed);
+                if (!refinedDraw.isNull() && refinedDraw.size() != drawing.size())
+                    result = buildPortraitImage(refinedDraw, {}, {}, false, false, false);
+            }
         }
         if (!result.definitive || result.image.isNull()) return nullptr;
         directPortrait_ = std::move(result.image);
@@ -1079,23 +1659,44 @@ const QImage* ClassicArt::portrait(const QString& avatar, const ArtPack& pack, Q
     const ArtPose& face = pack.faces[index];
     const bool detail = !face.drawingHD.isEmpty();
     const QString drawName = detail ? face.drawingHD : face.drawing;
+    const QString maskName = detail && !face.maskHD.isEmpty() ? face.maskHD : face.mask;
+    const QString auraName = detail && !face.auraHD.isEmpty() ? face.auraHD : face.aura;
+    QSize drawNeed = portraitDrawNeed(face, needed);
     if (const auto info = planeInfo_.constFind(drawName); info != planeInfo_.cend()) {
         const int denom = info->jpeg ? jpegDecodeDenom(info->size, drawNeed) : 1;
         if (auto it = portraits_.find({avatar, denom}); it != portraits_.end())
             return it->second.isNull() ? nullptr : &it->second;
     }
-    const QImage drawing = image(drawName, drawNeed);
+    QImage drawing = image(drawName, drawNeed);
     if (drawing.isNull()) return nullptr;
     int denom = 1;
     if (const auto info = planeInfo_.constFind(drawName); info != planeInfo_.cend() && info->jpeg)
         denom = jpegDecodeDenom(info->size, drawNeed);
     if (auto it = portraits_.find({avatar, denom}); it != portraits_.end())
         return it->second.isNull() ? nullptr : &it->second;
-    const QString maskName = detail && !face.maskHD.isEmpty() ? face.maskHD : face.mask;
-    const QString auraName = detail && !face.auraHD.isEmpty() ? face.auraHD : face.aura;
     PortraitResult result = buildPortraitImage(drawing, maskName.isEmpty() ? QImage{} : loadRaw(maskName),
                                                auraName.isEmpty() ? QImage{} : loadRaw(auraName), false,
                                                !maskName.isEmpty(), !auraName.isEmpty());
+    if (denom > 1 && maskName.isEmpty() && auraName.isEmpty() && result.definitive && needsRefine(result.image, drawing)) {
+        const QRectF obsNorm(0.0, 0.0, double(result.image.width()) / drawing.width(),
+                             double(result.image.height()) / drawing.height());
+        portraitBounds_.insert(drawName, {obsNorm, drawing.size()});
+        drawNeed = portraitNeedSize(needed, obsNorm, drawing.size());
+        const auto info = planeInfo_.constFind(drawName);
+        const int refinedDenom = (info != planeInfo_.cend() && info->jpeg) ? jpegDecodeDenom(info->size, drawNeed) : 1;
+        if (refinedDenom < denom) {
+            if (auto it = portraits_.find({avatar, refinedDenom}); it != portraits_.end())
+                return it->second.isNull() ? nullptr : &it->second;
+            const QImage refinedDraw = image(drawName, drawNeed);
+            if (!refinedDraw.isNull()) {
+                PortraitResult refined = buildPortraitImage(refinedDraw, {}, {}, false, false, false);
+                if (refined.definitive) {
+                    result = std::move(refined);
+                    denom = refinedDenom;
+                }
+            }
+        }
+    }
     if (!result.definitive) return nullptr;
     QImage& out = portraits_[{avatar, denom}];
     out = std::move(result.image);
@@ -1289,7 +1890,6 @@ void ClassicArt::prepare(const Prefetch& batch) {
         outlineSpecs.push_back({key, softMaskKey(plane, upscale), plane, upscale, size, {}});
     };
 
-    const QSize portraitDrawNeed = portraitNeedSize(batch.portraitSize);
     for (const QString& avatar : batch.portraits) {
         if (seenPortrait.contains(avatar)) continue;
         const ArtPack* pack = avatarPack(avatar);
@@ -1305,12 +1905,13 @@ void ClassicArt::prepare(const Prefetch& batch) {
             const bool detail = !face.drawingHD.isEmpty();
             const QString drawName = detail ? face.drawingHD : face.drawing;
             if (drawName.isEmpty()) continue;
+            const QSize drawNeed = portraitDrawNeed(face, batch.portraitSize);
             if (const auto info = planeInfo_.constFind(drawName); info != planeInfo_.cend()) {
-                const int d = info->jpeg ? jpegDecodeDenom(info->size, portraitDrawNeed) : 1;
+                const int d = info->jpeg ? jpegDecodeDenom(info->size, drawNeed) : 1;
                 if (portraits_.contains({avatar, d})) continue;
             }
             const int hint = detail ? inferMaskScale(face.maskHD, blobOf(face.maskHD), face.size) : 1;
-            const QString drawKey = noteImage(drawName, face.size, portraitDrawNeed, hint);
+            const QString drawKey = noteImage(drawName, face.size, drawNeed, hint);
             const QString mName = detail && !face.maskHD.isEmpty() ? face.maskHD : face.mask;
             const QString aName = detail && !face.auraHD.isEmpty() ? face.auraHD : face.aura;
             const auto monoKiB = [&](const QString& plane) -> qsizetype {
@@ -1320,7 +1921,7 @@ void ClassicArt::prepare(const Prefetch& batch) {
                 const QByteArray b = blobOf(plane);
                 return b.isEmpty() ? 64 : qsizetype(b.size() / 1024) + 1;
             };
-            portraitSpecs.push_back({avatar, drawKey, drawName, mName, aName, portraitDrawNeed, false,
+            portraitSpecs.push_back({avatar, drawKey, drawName, mName, aName, drawNeed, false,
                                      monoKiB(mName) + monoKiB(aName) + imgSpecs.value(drawKey).estKiB});
         }
     }
@@ -1532,13 +2133,15 @@ void ClassicArt::prepare(const Prefetch& batch) {
 
         struct W2Portrait {
             QString avatar, drawName, maskName, auraName;
-            QSize drawNeed;
+            QSize drawNeed, boxNeed;
             QByteArray drawBlob, maskBlob, auraBlob;
             QImage drawing;
             bool wholeBody{};
             int denom{1};
             QSize fullSize;
             bool isJpeg{};
+            QRectF obsNorm;
+            QSize obsPlaneSize;
             PortraitResult result;
         };
         struct W2DepPainting {
@@ -1583,10 +2186,11 @@ void ClassicArt::prepare(const Prefetch& batch) {
                 const auto& s = portraitSpecs[u.index];
                 int denom = 1;
                 QImage d = findImage(s.drawName, s.drawNeed, &denom);
-                w2Portraits.push_back({s.avatar, s.drawName, s.maskName, s.auraName, s.drawNeed,
-                                       d.isNull() ? blobOf(s.drawName) : QByteArray{},
+                const bool needBlob = d.isNull() || (!s.wholeBody && s.maskName.isEmpty() && s.auraName.isEmpty() && denom > 1);
+                w2Portraits.push_back({s.avatar, s.drawName, s.maskName, s.auraName, s.drawNeed, batch.portraitSize,
+                                       needBlob ? blobOf(s.drawName) : QByteArray{},
                                        blobOf(s.maskName), blobOf(s.auraName),
-                                       std::move(d), s.wholeBody, denom, {}, false, {}});
+                                       std::move(d), s.wholeBody, denom, {}, false, {}, {}, {}});
             } else if (u.kind == UnitKind::Backdrop) {
                 const auto& s = backdropSpecs[u.index];
                 QImage d = findImage(s.name, {});
@@ -1653,7 +2257,6 @@ void ClassicArt::prepare(const Prefetch& batch) {
                 auto& j = w2Portraits[idx];
                 if (j.drawing.isNull())
                     j.drawing = decodeRgb32(j.drawName, j.drawBlob, j.drawNeed, &j.fullSize, &j.denom, &j.isJpeg);
-                j.drawBlob.clear();
                 if (!j.drawing.isNull()) {
                     if (j.wholeBody) {
                         j.result = buildPortraitImage(j.drawing, {}, {}, true);
@@ -1661,9 +2264,31 @@ void ClassicArt::prepare(const Prefetch& batch) {
                         QImage m = j.maskName.isEmpty() ? QImage{} : decodeRawData(j.maskName, rawResourceBytes(j.maskName, j.maskBlob));
                         QImage a = j.auraName.isEmpty() ? QImage{} : decodeRawData(j.auraName, rawResourceBytes(j.auraName, j.auraBlob));
                         j.result = buildPortraitImage(j.drawing, m, a, false, !j.maskName.isEmpty(), !j.auraName.isEmpty());
+                        if (j.denom > 1 && j.maskName.isEmpty() && j.auraName.isEmpty() &&
+                            !j.boxNeed.isEmpty() && j.result.definitive && !j.result.image.isNull()) {
+                            const QSizeF disp = QSizeF(j.result.image.size()).scaled(QSizeF(j.boxNeed), Qt::KeepAspectRatio);
+                            if (j.result.image.width() < int(std::ceil(disp.width())) ||
+                                j.result.image.height() < int(std::ceil(disp.height()))) {
+                                j.obsNorm = QRectF(0.0, 0.0, double(j.result.image.width()) / j.drawing.width(),
+                                                   double(j.result.image.height()) / j.drawing.height());
+                                j.obsPlaneSize = j.drawing.size();
+                                const QSize refinedNeed = portraitNeedSize(j.boxNeed, j.obsNorm, j.obsPlaneSize);
+                                int refinedDenom = 1;
+                                QImage refinedDraw = decodeRgb32(j.drawName, j.drawBlob, refinedNeed,
+                                                                 &j.fullSize, &refinedDenom, &j.isJpeg);
+                                if (!refinedDraw.isNull() && refinedDenom < j.denom) {
+                                    PortraitResult refined = buildPortraitImage(refinedDraw, {}, {}, false, false, false);
+                                    if (refined.definitive) {
+                                        j.result = std::move(refined);
+                                        j.denom = refinedDenom;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 j.drawing = {};
+                j.drawBlob.clear();
                 j.maskBlob.clear();
                 j.auraBlob.clear();
             } else if (idx < nPort + nOut) {
@@ -1722,6 +2347,8 @@ void ClassicArt::prepare(const Prefetch& batch) {
 
         for (auto& j : w2Portraits) {
             if (!j.fullSize.isEmpty()) planeInfo_.insert(j.drawName, {j.fullSize, j.isJpeg});
+            if (!j.obsNorm.isEmpty() && !j.obsPlaneSize.isEmpty())
+                portraitBounds_.insert(j.drawName, {j.obsNorm, j.obsPlaneSize});
             if (j.result.definitive) portraits_[{j.avatar, j.denom}] = std::move(j.result.image);
         }
         auto insertSprite = [&](const QString& key, QImage& img) {
