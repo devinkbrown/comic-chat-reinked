@@ -16,7 +16,10 @@ assets/remastered/characters/<template>/). Paintings are drawn at 4x on the
 template's canvas, their alpha is the silhouette, and the white outline (the
 nimbus) is grown from it by "outline" pixels at 1x. A painting whose canvas had
 to grow left or up names the growth in 1x pixels beside it (faces2_003.json:
-{"dx": 2, "dy": 5}), and its joints move with it. The result is written to
+{"dx": 2, "dy": 5}), and its joints move with it. For a repainted neckline,
+character.json may set "joints": {"faces2_003.png": [84, 116]} to place
+the neck joint on the final 1x canvas without moving the balloon point.
+The result is written to
 clients/windows/comicart/<file>.avb. Run scripts/colour-icons.py on it after.
 Needs only the standard library.
 """
@@ -190,6 +193,10 @@ def build(folder):
     for r in records:
         first.setdefault((r["table"], r["image_offsets"][0]), f"{r['table']}_{r['index']:03d}.png")
     payloads, keys, shifts = [], {}, {}
+    joints = spec.get("joints", {})
+    unknown = joints.keys() - set(first.values())
+    if unknown:
+        raise SystemExit(f"unknown joint paintings: {sorted(unknown)}")
     for key, filename in first.items():
         path = folder / filename
         if not path.is_file():
@@ -231,6 +238,8 @@ def build(folder):
         for pair in ((0, 2) if table == "faces2" else (0,)):
             x, y = struct.unpack_from("<hh", out, start + 15 + 4 * pair)
             struct.pack_into("<hh", out, start + 15 + 4 * pair, x + dx, y + dy)
+        if first[key] in joints:
+            struct.pack_into("<hh", out, start + 15, *joints[first[key]])
         descriptor = start + size - 6
         out[descriptor:descriptor + 6] = bytes(6)  # plain DIBs, no palette
     # A placeholder icon (the neutral face); colour-icons.py --force replaces it.

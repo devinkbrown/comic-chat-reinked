@@ -1,0 +1,93 @@
+{
+  "name": "anna",
+  "file": "anna",
+  "template": "anna",
+  "copyright": "Comic Chat: Reinked 3.0",
+  "outline": 5,
+  "joints": {
+    "faces2_000.png": [
+      84,
+      116
+    ],
+    "faces2_001.png": [
+      93,
+      107
+    ],
+    "faces2_002.png": [
+      88,
+      116
+    ],
+    "faces2_004.png": [
+      87,
+      112
+    ],
+    "faces2_006.png": [
+      94,
+      111
+    ],
+    "faces2_007.png": [
+      81,
+      112
+    ],
+    "faces2_009.png": [
+      85,
+      110
+    ],
+    "faces2_010.png": [
+      89,
+      108
+    ],
+    "faces2_013.png": [
+      85,
+      110
+    ],
+    "faces2_016.png": [
+      86,
+      109
+    ],
+    "faces2_017.png": [
+      77,
+      113
+    ],
+    "torsos2_000.png": [
+      71,
+      24
+    ],
+    "torsos2_001.png": [
+      84,
+      25
+    ],
+    "torsos2_002.png": [
+      72,
+      15
+    ],
+    "torsos2_004.png": [
+      127,
+      19
+    ],
+    "torsos2_005.png": [
+      67,
+      6
+    ],
+    "torsos2_007.png": [
+      78,
+      15
+    ],
+    "torsos2_009.png": [
+      85,
+      14
+    ],
+    "torsos2_012.png": [
+      87,
+      24
+    ],
+    "torsos2_014.png": [
+      70,
+      21
+    ],
+    "torsos2_015.png": [
+      59,
+      15
+    ]
+  }
+}

@@ -78,7 +78,9 @@ python -m unittest discover -s scripts -p "test_*comic_art.py"
 
 The modern Bolo AVB includes 18 registered paintings covering all 12 original face records and all 11 original torso records. The archive shares a neutral face between records 0, 1 and 2, a sideways grin between faces 3 and 4, the hands-behind-back gesture between torsos 3 and 4, and the walking gesture between torsos 6 and 7. The remastered AVB keeps these shared references, all original attachment coordinates, emotion and intensity values, and the original mask and nimbus for each pose.
 
-Anna uses 11 distinct face paintings and 10 distinct torso paintings across her 18 face and 16 torso records. Her original two-bit monochrome resources contain the foreground, mask and nimbus together. The repacked AVB stores the exact original coverage and nimbus as separate bitmaps alongside the new drawings. Her registration, expression and gesture records retain their original values. To rebuild Anna, use the same command below with `anna.avb`, the `characters/anna` directory and a new output path.
+Anna uses 11 distinct face paintings and 10 torso paintings across 18 face and 16 torso records. The neck and collar belong to each torso. The head covers the top of the neck. The attachment points in `characters/anna/character.json` are absolute 1× coordinates on each painting. Shared poses use the same joint. The original `registration.json` describes the 1996 layers.
+
+To rebuild Anna at 4×, run `python scripts/build-character.py clients/windows/assets/remastered/characters/anna` and then `python scripts/colour-icons.py --force clients/windows/comicart/anna.avb`. The 8× pass above replaces the 4× detail planes and preserves the 1× bitmaps and joints.
 
 Armando uses nine distinct face paintings and nine distinct torso paintings across 12 face and 11 torso records. The paintings retain his original beret, round sunglasses, goatee, dark turtleneck and sandals. All 23 records retain their original anchors, emotion and intensity values, coverage masks and nimbus bitmaps. Use `armando.avb` and `characters/armando` in the rebuild command below.
 

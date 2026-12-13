@@ -19,6 +19,46 @@ legacy_probe = None
 
 
 class RegisteredLayerTests(unittest.TestCase):
+    def test_anna_neck_meets_every_jaw(self):
+        import io
+        builder = runpy.run_path(str(ROOT / "clients/portable/scripts/build_art_resources.py"))
+        data, report, palette = art["read_avatar"](ROOT / "clients/windows/comicart/anna.avb")
+        # Sample a narrow strip at the torso joint, using the renderer's
+        # head offset. Hair touching a collar alone can hide a missing neck.
+        faces, torsos = {}, {}
+        for record in report["pose_records"]:
+            face = record["table"] == "faces2"
+            layers = faces if face else torsos
+            key = (record["image_offsets"][0], tuple(record["anchors"]))
+            if key in layers:
+                continue
+            x, y, *offset = record["anchors"]
+            if face:
+                x -= offset[0]
+                y -= offset[1]
+            planes = builder["read_planes"](data, record, palette)
+            strips = {}
+            for suffix, scale in (("", 1), ("HD", 8)):
+                box = tuple(n * scale for n in (x - 3, y - 2, x + 3, y + 10))
+                def strip(name):
+                    with Image.open(io.BytesIO(planes[name + suffix])) as image:
+                        return image.crop(box)
+                strips[scale] = (strip("mask").convert("L"), None if face else strip("drawing").convert("RGB"))
+            layers[key] = strips
+        self.assertEqual((len(faces), len(torsos)), (11, 10))
+        for face, head in faces.items():
+            for torso, body in torsos.items():
+                for scale in (1, 8):
+                    with self.subTest(face=face, torso=torso, scale=scale):
+                        mask, drawing = body[scale]
+                        exposed = head[scale][0]  # white where the head leaves the torso visible
+                        self.assertIsNone(ImageChops.darker(mask, exposed).getbbox())
+                        # Skin is warmer than the cream knit beneath it.
+                        red, _, blue = drawing.split()
+                        warm = ImageChops.subtract(red, blue)
+                        skin = sum(warm.histogram(mask=exposed)[66:])
+                        self.assertGreater(skin, 20 * scale * scale)
+
     def test_jpeg_detail_plane_is_returned_as_the_jpeg(self):
         # An 8x painting ("CCHAT-J3") after a 2x2 base BMP: the reader hands back
         # the JPEG itself, and refuses one that is cut short or is not a JPEG.
