@@ -9,6 +9,7 @@ on:
       - '.github/scripts/test-secret-service.sh'
       - '.github/scripts/freebsd-test.sh'
       - '.github/scripts/log-steps.sh'
+      - '.github/scripts/bundle-macos-dylibs.py'
       - '.github/scripts/native-fixture-server.py'
       - 'clients/portable/**'
       - 'armortls/**'
@@ -22,6 +23,7 @@ on:
       - '.github/scripts/test-secret-service.sh'
       - '.github/scripts/freebsd-test.sh'
       - '.github/scripts/log-steps.sh'
+      - '.github/scripts/bundle-macos-dylibs.py'
       - '.github/scripts/native-fixture-server.py'
       - 'clients/portable/**'
       - 'armortls/**'
@@ -247,7 +249,7 @@ jobs:
       - name: Post the failing step's output
         if: failure()
         run: |
-          echo "::error title=Last output before the failure::$(tail -n 60 "$RUNNER_TEMP/steps.log" | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')"
+          echo "::error title=Last output before the failure::$(tail -c 3500 "$RUNNER_TEMP/steps.log" | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')"
           # Each failed test's own output, which ctest prints well before its summary.
           awk '/Test +#[0-9]+: .*Failed/{f=1} /^ *Start +[0-9]+:/{f=0} f' "$RUNNER_TEMP/steps.log" | grep -v 'propagateSizeHints' | head -n 80 > failed-tests.log || true
           if [ -s failed-tests.log ]; then echo "::error title=Failed tests' output::$(sed 's/%/%25/g; s/\r//g' failed-tests.log | awk '{printf "%s%%0A", $0}')"; fi
@@ -348,7 +350,6 @@ jobs:
           brew_lib="$(brew --prefix)/lib"
           "$qt/bin/macdeployqt" "Comic Chat Qt.app" -libpath="$brew_lib"
           "$qt/bin/macdeployqt" "Comic Chat.app" -libpath="$brew_lib"
-          test -f "Comic Chat.app/Contents/Frameworks/libjxl_cms.0.13.dylib"
           # The native app draws its comic page with Qt off screen.
           # Homebrew's qt is a meta-package: the platform plugins live in qtbase.
           plugin=$(find -L "$(brew --prefix qtbase)/" "$qt/" -path '*platforms/libqoffscreen.dylib' 2>/dev/null | head -n 1)
@@ -356,7 +357,10 @@ jobs:
           mkdir -p "Comic Chat.app/Contents/PlugIns/platforms"
           cp "$plugin" "Comic Chat.app/Contents/PlugIns/platforms/"
           chmod u+w "Comic Chat.app/Contents/PlugIns/platforms/libqoffscreen.dylib"
-          install_name_tool -add_rpath @loader_path/../../Frameworks "Comic Chat.app/Contents/PlugIns/platforms/libqoffscreen.dylib"
+          # Close all transitive Homebrew @rpath dylibs and normalize install names/rpaths.
+          python3 "$GITHUB_WORKSPACE/.github/scripts/bundle-macos-dylibs.py" "Comic Chat.app" "Comic Chat Qt.app"
+          test -f "Comic Chat.app/Contents/Frameworks/libjxl_cms.0.13.dylib"
+          test -f "Comic Chat.app/Contents/Frameworks/libbrotlicommon.1.dylib"
           otool -L "Comic Chat.app/Contents/PlugIns/platforms/libqoffscreen.dylib"
           # A Developer ID signature when one is configured, otherwise ad hoc.
           sh "$GITHUB_WORKSPACE/.github/scripts/sign-macos.sh" "$GITHUB_WORKSPACE/clients/portable/macos/entitlements.plist" \
@@ -375,7 +379,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/mac-shots"
           python3 .github/scripts/native-fixture-server.py 16667 120 &
           sleep 1
-          "build/portable-macos/Comic Chat.app/Contents/MacOS/Comic Chat" --self-test "$RUNNER_TEMP/mac-shots" 127.0.0.1 16667
+          status=0
+          "build/portable-macos/Comic Chat.app/Contents/MacOS/Comic Chat" --self-test "$RUNNER_TEMP/mac-shots" 127.0.0.1 16667 > "$RUNNER_TEMP/mac-selftest.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/mac-selftest.log"
+          if [ "$status" -ne 0 ]; then
+            echo "::error title=macOS self-test output::$(tail -c 3500 "$RUNNER_TEMP/mac-selftest.log" | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')"
+            exit "$status"
+          fi
           for shot in room rounded three-per-row text dark status connect settings settings-comics; do test -s "$RUNNER_TEMP/mac-shots/mac-$shot.png"; done
 
       - name: Upload the native app screenshots
@@ -395,4 +405,4 @@ jobs:
       - name: Post the failing step's output
         if: failure()
         run: |
-          echo "::error title=Last output before the failure::$(tail -n 60 "$RUNNER_TEMP/steps.log" | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')"
+          echo "::error title=Last output before the failure::$(tail -c 3500 "$RUNNER_TEMP/steps.log" | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')"
