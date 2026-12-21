@@ -5,7 +5,10 @@ import ctypes as ct
 import hashlib
 import ipaddress
 from pathlib import Path
+import shutil
+import socket
 import ssl
+import subprocess
 import time
 
 
@@ -44,6 +47,10 @@ def bind(path):
     dll.cc_armor_allow_unverified.restype = ct.c_char_p
     dll.cc_armor_peer_fingerprint.argtypes = [ct.c_void_p, ct.c_char_p]
     dll.cc_armor_peer_fingerprint.restype = ct.c_int
+    dll.cc_armor_session_info.argtypes = [ct.c_void_p, ct.POINTER(ct.c_uint16), ct.POINTER(ct.c_uint16)]
+    dll.cc_armor_session_info.restype = ct.c_int
+    dll.cc_armor_describe.argtypes = [ct.c_uint16, ct.c_uint16]
+    dll.cc_armor_describe.restype = ct.c_char_p
     return dll
 
 
@@ -109,6 +116,12 @@ def exchange(dll, context, name, ca, now, system=0, identity=None, unverified=Fa
         assert dll.cc_armor_peer_fingerprint(client, leaf) == 1
         if seen is not None:
             seen.append(leaf.raw)
+        group, suite = ct.c_uint16(), ct.c_uint16()
+        assert dll.cc_armor_session_info(client, ct.byref(group), ct.byref(suite)) == 1
+        desc = dll.cc_armor_describe(group.value, suite.value)
+        assert desc and b"TLS 1.3" in desc, (group.value, suite.value, desc)
+        if seen is not None:
+            pass
         message = b"PRIVMSG #armor :hello\r\n"
         check(dll.cc_armor_send(client, Bytes.wrap(message), ct.byref(out)))
         incoming.write(out.wire.read())
@@ -161,6 +174,60 @@ def mutual(dll, args, root, now):
             raise AssertionError("unexpected identity acceptance " + pem)
 
 
+def exchange_group(dll, cert, key, name, ca, now, expected_group, label):
+    openssl = shutil.which("openssl")
+    if not openssl:
+        print(f"skipped group {label}: openssl not found")
+        return
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    proc = subprocess.Popen(
+        [openssl, "s_server", "-accept", f"127.0.0.1:{port}", "-tls1_3",
+         "-cert", str(cert), "-key", str(key), "-groups", label, "-quiet"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    time.sleep(0.25)
+    try:
+        if proc.poll() is not None:
+            print(f"skipped group {label}: {proc.stderr.read().decode().strip()}")
+            return
+        sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+        sock.settimeout(5)
+        root = Bytes.wrap(ca)
+        client, out = ct.c_void_p(), Output()
+        def check(err):
+            if err:
+                raise ValueError(err.decode())
+        try:
+            check(dll.cc_armor_create(ct.byref(client), Bytes.wrap(name), ct.byref(root), 1, now, 0))
+            check(dll.cc_armor_start(client, ct.byref(out)))
+            sock.sendall(out.wire.read())
+            while not out.ready:
+                data = sock.recv(4096)
+                if not data:
+                    raise AssertionError(f"EOF during handshake for {label}: {proc.stderr.read().decode()}")
+                check(dll.cc_armor_receive(client, Bytes.wrap(data), ct.byref(out)))
+                if out.wire.size:
+                    sock.sendall(out.wire.read())
+            group, suite = ct.c_uint16(), ct.c_uint16()
+            assert dll.cc_armor_session_info(client, ct.byref(group), ct.byref(suite)) == 1
+            assert group.value == expected_group, (label, hex(group.value), hex(expected_group))
+            desc = dll.cc_armor_describe(group.value, suite.value).decode()
+            assert "post-quantum" in desc and label in desc, desc
+            print(f"negotiated {label}: {desc}")
+        finally:
+            dll.cc_armor_destroy(client)
+            sock.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("library", type=Path)
@@ -202,6 +269,12 @@ def main():
             raise AssertionError("unexpected certificate acceptance")
     if args.client_ca:
         mutual(dll, args, root, now)
+    for label, code in [
+        ("X25519MLKEM768", 0x11EC),
+        ("SecP256r1MLKEM768", 0x11EB),
+        ("SecP384r1MLKEM1024", 0x11ED),
+    ]:
+        exchange_group(dll, args.cert, args.key, b"localhost", root, now, code, label)
     print("TLS 1.3 verified, exchanged IRC records and authenticated shutdown")
 
 

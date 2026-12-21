@@ -16,10 +16,13 @@ namespace comic_script {
 
 class MircEngine {
 public:
-    MircEngine(Host& host, std::string dataFolder);
+    MircEngine(Host& host, std::string dataFolder, std::string scriptsFolder = {});
     ~MircEngine();
     MircEngine(const MircEngine&) = delete;
     MircEngine& operator=(const MircEngine&) = delete;
+
+    void setPermissions(const ScriptPermissions& permissions);
+    ScriptPermissions permissions() const;
 
     // Reads a script. Returns the problems found ("line 12: ..."); what could
     // be read is loaded even so.
@@ -27,6 +30,9 @@ public:
     void unload(const std::string& name);
     bool loaded(const std::string& name) const;
 
+    // Runs PARSELINE handlers on a raw IRC line. May rewrite line; returns true
+    // if a ^ handler halted processing of the line.
+    bool parseLine(bool incoming, std::string& line);
     // Runs the handlers for an event. True when a handler used /haltdef or
     // /halt in a ^ event, so the client should not show it.
     bool fire(const Event& event);

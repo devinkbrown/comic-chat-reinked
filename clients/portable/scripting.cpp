@@ -149,7 +149,8 @@ bool parseObject(const std::string& s, std::map<std::string, std::string>& out) 
         if (at < s.size() && s[at] == '"') {
             if (!string(value)) return false;
         } else if (at < s.size() && (s[at] == '[' || s[at] == '{')) {
-            int depth = 0;  // skipped: no command takes a list
+            const size_t start = at;
+            int depth = 0;
             bool inString = false;
             for (; at < s.size(); ++at) {
                 const char c = s[at];
@@ -158,6 +159,7 @@ bool parseObject(const std::string& s, std::map<std::string, std::string>& out) 
                 else if (c == '[' || c == '{') ++depth;
                 else if ((c == ']' || c == '}') && --depth == 0) { ++at; break; }
             }
+            value = s.substr(start, at - start);
         } else {
             const size_t start = at;
             while (at < s.size() && s[at] != ',' && s[at] != '}') ++at;
@@ -173,6 +175,71 @@ bool parseObject(const std::string& s, std::map<std::string, std::string>& out) 
 
 // ------------------------------------------------------------------ process scripts
 
+// Splits a JSON array of flat objects into a vector of maps.
+std::vector<std::map<std::string, std::string>> parseObjectArray(const std::string& arr) {
+    std::vector<std::map<std::string, std::string>> out;
+    size_t at = arr.find('[');
+    if (at == std::string::npos) return out;
+    ++at;
+    while (at < arr.size()) {
+        while (at < arr.size() && (arr[at] == ' ' || arr[at] == '\t' || arr[at] == ',' || arr[at] == '\r' || arr[at] == '\n')) ++at;
+        if (at >= arr.size() || arr[at] == ']') break;
+        if (arr[at] != '{') break;
+        const size_t start = at;
+        int depth = 0;
+        bool inStr = false;
+        for (; at < arr.size(); ++at) {
+            const char c = arr[at];
+            if (inStr) { if (c == '\\') ++at; else if (c == '"') inStr = false; continue; }
+            if (c == '"') inStr = true;
+            else if (c == '{' || c == '[') ++depth;
+            else if ((c == '}' || c == ']') && --depth == 0) { ++at; break; }
+        }
+        std::map<std::string, std::string> obj;
+        if (parseObject(arr.substr(start, at - start), obj)) out.push_back(std::move(obj));
+    }
+    return out;
+}
+
+std::vector<std::string> parseStringArray(const std::string& arr) {
+    std::vector<std::string> out;
+    size_t at = arr.find('[');
+    if (at == std::string::npos) return out;
+    ++at;
+    while (at < arr.size()) {
+        while (at < arr.size() && (arr[at] == ' ' || arr[at] == ',' || arr[at] == '\t')) ++at;
+        if (at >= arr.size() || arr[at] != '"') break;
+        ++at;
+        std::string item;
+        while (at < arr.size()) {
+            const char c = arr[at++];
+            if (c == '"') break;
+            if (c == '\\' && at < arr.size()) {
+                const char e = arr[at++];
+                if (e == 'n') item += '\n';
+                else if (e == 'r') item += '\r';
+                else if (e == 't') item += '\t';
+                else item += e;
+            } else item += c;
+        }
+        out.push_back(std::move(item));
+    }
+    return out;
+}
+
+struct ProcessMenu {
+    std::string kind;
+    std::string label;
+    std::string id;
+};
+
+struct ProcessTimer {
+    std::string name;
+    long long intervalMs = 1000;
+    long long nextMs = 0;
+    int reps = 0;  // 0 = forever
+};
+
 struct ProcessScript {
     std::string name;
     std::string language;
@@ -181,6 +248,9 @@ struct ProcessScript {
     std::string status = "Stopped";
     std::vector<std::string> runArgv;
     std::vector<std::string> aliases;
+    std::vector<ProcessMenu> menus;
+    std::vector<std::string> openDialogs;
+    std::map<std::string, ProcessTimer> timers;
     std::vector<std::string> compileErrors;
     int linesThisSecond = 0;
     long long secondStart = 0;
@@ -228,6 +298,15 @@ public:
     std::string activeChannel() const override { return host_.activeChannel(); }
     bool connected() const override { return host_.connected(); }
     std::string clientVersion() const override { return host_.clientVersion(); }
+    bool prompt(const PromptSpec& spec, PromptResult& result) override { return host_.prompt(spec, result); }
+    bool openDialog(const DialogSpec& spec, DialogCallback callback) override {
+        return host_.openDialog(spec, std::move(callback));
+    }
+    void updateDialog(const std::string& name, const DialogControl& control) override {
+        host_.updateDialog(name, control);
+    }
+    void closeDialog(const std::string& name) override { host_.closeDialog(name); }
+    std::unique_ptr<TlsSocketOps> createTlsSocket() override { return host_.createTlsSocket(); }
 
     std::vector<Member> members(const std::string& channel) const override {
         const auto room = rooms_.find(lowered(channel));
@@ -368,10 +447,56 @@ struct Manager::Impl {
     std::map<std::string, std::string> mircStatus;  // mIRC scripts: "Running" or the problems
     std::set<std::string> disabled;
     std::deque<std::string> logLines;
+    ScriptPermissions perms;
     bool started = false;
+    struct ActiveProcessMenu {
+        std::string scriptFile;
+        std::string id;
+        std::string kind;
+        std::string channel;
+        std::vector<std::string> selection;
+    };
+    std::map<int, ActiveProcessMenu> processMenuActions;
 
     Impl(Host& h, std::string f)
-        : host(h), rooms(h), folderText(std::move(f)), folder(pathOf(folderText)), engine(rooms, utf8((pathOf(folderText) / "data"))) {}
+        : host(h), rooms(h), folderText(std::move(f)), folder(pathOf(folderText)),
+          engine(rooms, utf8((pathOf(folderText) / "data")), folderText) {
+        readPermissions();
+        engine.setPermissions(perms);
+    }
+
+    void readPermissions() {
+        std::ifstream in(folder / ".permissions");
+        std::string line;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            const auto eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            const std::string k = lowered(line.substr(0, eq));
+            const bool v = line.substr(eq + 1) == "1" || lowered(line.substr(eq + 1)) == "true";
+            if (k == "sockets") perms.sockets = v;
+            else if (k == "run") perms.run = v;
+            else if (k == "dll" || k == "nativeplugins") perms.nativePlugins = v;
+        }
+    }
+
+    void writePermissions() {
+        std::error_code ignored;
+        fs::create_directories(folder, ignored);
+        std::ofstream out(folder / ".permissions", std::ios::binary | std::ios::trunc);
+        out << "sockets=" << (perms.sockets ? "1" : "0") << "\n";
+        out << "run=" << (perms.run ? "1" : "0") << "\n";
+        out << "dll=" << (perms.nativePlugins ? "1" : "0") << "\n";
+    }
+
+    void setPermission(const std::string& name, bool enabled) {
+        const std::string k = lowered(name);
+        if (k == "sockets" || k == "socket") perms.sockets = enabled;
+        else if (k == "run") perms.run = enabled;
+        else if (k == "dll" || k == "native" || k == "nativeplugins") perms.nativePlugins = enabled;
+        engine.setPermissions(perms);
+        writePermissions();
+    }
 
     void note(const std::string& line, bool show) {
         logLines.push_back(line);
@@ -506,6 +631,8 @@ struct Manager::Impl {
         p.state = ProcessScript::Running;
         p.status = "Running";
         p.aliases.clear();
+        p.menus.clear();
+        p.timers.clear();
         note("* " + p.name + ": started", false);
         Event start;
         start.type = "START";
@@ -528,6 +655,8 @@ struct Manager::Impl {
         mircStatus.erase(file);
         auto found = processes.find(file);
         if (found != processes.end()) {
+            for (const auto& d : found->second->openDialogs) host.closeDialog(d);
+            found->second->openDialogs.clear();
             found->second->process.stop();
             processes.erase(found);
         }
@@ -596,6 +725,136 @@ struct Manager::Impl {
             if (!name.empty() && std::find(p.aliases.begin(), p.aliases.end(), name) == p.aliases.end()) p.aliases.push_back(name);
             return;
         }
+        if (cmd == "menu") {
+            ProcessMenu pm{lowered(m["kind"]), m["label"], m["id"]};
+            if (!pm.kind.empty() && !pm.label.empty()) p.menus.push_back(std::move(pm));
+            return;
+        }
+        if (cmd == "prompt") {
+            PromptSpec spec;
+            spec.prompt = m["prompt"];
+            spec.title = m.count("title") && !m["title"].empty() ? m["title"] : p.name;
+            spec.initial = m["initial"];
+            spec.edit = m["edit"] == "true" || m["edit"] == "1";
+            spec.password = m["password"] == "true" || m["password"] == "1";
+            spec.yesNo = m["yes_no"] == "true" || m["yes_no"] == "1";
+            spec.yesNoCancel = m["yes_no_cancel"] == "true" || m["yes_no_cancel"] == "1";
+            spec.okCancel = m["ok_cancel"] == "true" || m["ok_cancel"] == "1";
+            PromptResult res;
+            host.prompt(spec, res);
+            p.process.write("{\"type\":\"reply\",\"req\":" + quote(m["req"]) +
+                            ",\"accepted\":" + (res.accepted ? "true" : "false") +
+                            ",\"cancelled\":" + (res.cancelled ? "true" : "false") +
+                            ",\"text\":" + quote(res.text) + "}");
+            return;
+        }
+        if (cmd == "dialog_open") {
+            DialogSpec spec;
+            spec.name = m["name"];
+            spec.title = m.count("title") ? m["title"] : spec.name;
+            if (m.count("w")) spec.w = std::max(120, std::atoi(m["w"].c_str()));
+            if (m.count("h")) spec.h = std::max(80, std::atoi(m["h"].c_str()));
+            spec.pixels = m["pixels"] == "true" || m["pixels"] == "1";
+            for (const auto& cm : parseObjectArray(m["controls"])) {
+                DialogControl c;
+                auto g = [&](const char* k) { auto it = cm.find(k); return it == cm.end() ? std::string() : it->second; };
+                c.kind = lowered(g("kind"));
+                c.id = std::atoi(g("id").c_str());
+                c.x = std::atoi(g("x").c_str());
+                c.y = std::atoi(g("y").c_str());
+                c.w = std::max(10, std::atoi(g("w").c_str()));
+                c.h = std::max(10, std::atoi(g("h").c_str()));
+                c.text = g("text");
+                c.style = g("style");
+                c.checked = g("checked") == "true" || g("checked") == "1";
+                c.enabled = g("enabled") != "false" && g("enabled") != "0";
+                c.visible = g("visible") != "false" && g("visible") != "0";
+                c.items = parseStringArray(g("items"));
+                if (cm.count("selected")) c.selected = std::atoi(g("selected").c_str());
+                if (c.id > 0 && !c.kind.empty()) spec.controls.push_back(std::move(c));
+            }
+            const std::string dlgName = spec.name;
+            const std::string scriptFile = p.name;
+            if (std::find(p.openDialogs.begin(), p.openDialogs.end(), dlgName) == p.openDialogs.end())
+                p.openDialogs.push_back(dlgName);
+            host.openDialog(spec, [this, scriptFile, dlgName](const std::string& ev, int id, const std::string& text,
+                                                              bool checked, int selected) {
+                auto found = processes.find(scriptFile);
+                if (found == processes.end() || found->second->state != ProcessScript::Running) return;
+                found->second->process.write(
+                    "{\"type\":\"dialog\",\"name\":" + quote(dlgName) +
+                    ",\"event\":" + quote(ev) +
+                    ",\"id\":" + std::to_string(id) +
+                    ",\"text\":" + quote(text) +
+                    ",\"checked\":" + (checked ? "true" : "false") +
+                    ",\"selected\":" + std::to_string(selected) + "}");
+                if (ev == "close") {
+                    auto& dlgs = found->second->openDialogs;
+                    dlgs.erase(std::remove(dlgs.begin(), dlgs.end(), dlgName), dlgs.end());
+                }
+            });
+            return;
+        }
+        if (cmd == "dialog_update") {
+            DialogControl c;
+            c.id = std::atoi(m["id"].c_str());
+            c.kind = lowered(m["kind"]);
+            c.text = m["text"];
+            c.checked = m["checked"] == "true" || m["checked"] == "1";
+            c.enabled = m["enabled"] != "false" && m["enabled"] != "0";
+            c.visible = m["visible"] != "false" && m["visible"] != "0";
+            c.items = parseStringArray(m["items"]);
+            if (m.count("selected")) c.selected = std::atoi(m["selected"].c_str());
+            host.updateDialog(m["name"], c);
+            return;
+        }
+        if (cmd == "dialog_close") {
+            const std::string dlgName = m["name"];
+            host.closeDialog(dlgName);
+            p.openDialogs.erase(std::remove(p.openDialogs.begin(), p.openDialogs.end(), dlgName), p.openDialogs.end());
+            return;
+        }
+        if (cmd == "query") {
+            const std::string what = lowered(m["what"]);
+            const std::string chan = m["channel"].empty() ? host.activeChannel() : m["channel"];
+            std::string body = "{\"type\":\"reply\",\"req\":" + quote(m["req"]);
+            if (what == "members") {
+                body += ",\"members\":[";
+                const auto list = rooms.members(chan);
+                for (size_t i = 0; i < list.size(); ++i)
+                    body += (i ? "," : "") + std::string("{\"nick\":") + quote(list[i].nick) +
+                            ",\"prefixes\":" + quote(list[i].prefixes) + "}";
+                body += "]";
+            } else if (what == "topic") {
+                body += ",\"topic\":" + quote(rooms.topic(chan));
+            } else if (what == "permissions") {
+                body += ",\"sockets\":" + std::string(perms.sockets ? "true" : "false") +
+                        ",\"run\":" + (perms.run ? "true" : "false") +
+                        ",\"dll\":" + (perms.nativePlugins ? "true" : "false");
+            } else {
+                body += ",\"me\":" + quote(host.me()) +
+                        ",\"network\":" + quote(rooms.network()) +
+                        ",\"server\":" + quote(host.server()) +
+                        ",\"active\":" + quote(host.activeChannel()) +
+                        ",\"connected\":" + (host.connected() ? "true" : "false") +
+                        ",\"folder\":" + quote(folderText);
+            }
+            body += "}";
+            p.process.write(body);
+            return;
+        }
+        if (cmd == "timer") {
+            const std::string tname = lowered(m["name"]);
+            if (!tname.empty()) {
+                const long long iv = std::max(50LL, std::atoll(m["interval_ms"].c_str()));
+                p.timers[tname] = {tname, iv, nowMs() + iv, std::atoi(m["reps"].c_str())};
+            }
+            return;
+        }
+        if (cmd == "timer_stop") {
+            p.timers.erase(lowered(m["name"]));
+            return;
+        }
         if (!host.connected() && (cmd == "say" || cmd == "action" || cmd == "notice" || cmd == "raw")) return;
         auto clean = [](std::string text) {
             for (char& c : text) if (c == '\r' || c == '\n' || c == '\0') c = ' ';
@@ -642,7 +901,9 @@ struct Manager::Impl {
         return isChannel(rest) ? rest : std::string();
     }
 
-    bool incoming(const std::string& line) {
+    bool incoming(const std::string& rawLine) {
+        std::string line = rawLine;
+        if (engine.parseLine(true, line)) return true;
         const auto parsed = ircv3::parse(line);
         if (!parsed) return false;
         const ircv3::Message& m = *parsed;
@@ -871,6 +1132,22 @@ struct Manager::Impl {
             host.echo(file.empty() ? "* " + error : "* Created " + utf8((folder / pathOf(file))));
             return true;
         }
+        if (sub == "permissions" || sub == "perms") {
+            host.echo("* Script permissions: sockets=" + std::string(perms.sockets ? "on" : "off") +
+                      " run=" + (perms.run ? "on" : "off") +
+                      " dll=" + (perms.nativePlugins ? "on" : "off"));
+            return true;
+        }
+        if (sub == "allow" || sub == "deny") {
+            const std::string what = lowered(rest);
+            if (what != "sockets" && what != "run" && what != "dll") {
+                host.echo("* Usage: /script " + sub + " sockets|run|dll");
+                return true;
+            }
+            setPermission(what, sub == "allow");
+            host.echo("* Script permission " + what + " is now " + (sub == "allow" ? "enabled" : "disabled"));
+            return true;
+        }
         const std::string file = findFile(rest);
         if (sub == "reload" && rest.empty()) { reload({}); host.echo("* Reloaded every script"); return true; }
         if (file.empty()) { host.echo("* No script named " + rest + ". /script list shows them."); return true; }
@@ -964,6 +1241,19 @@ struct Manager::Impl {
             }
             for (const auto& line : err) note("[" + p.name + "] " + line, true);
             if (p.state == ProcessScript::Running) {
+                std::vector<std::string> dueTimers;
+                for (const auto& [tn, tm] : p.timers)
+                    if (tm.nextMs <= now) dueTimers.push_back(tn);
+                for (const auto& tn : dueTimers) {
+                    auto it = p.timers.find(tn);
+                    if (it == p.timers.end()) continue;
+                    p.process.write("{\"type\":\"timer\",\"name\":" + quote(tn) + "}");
+                    if (it->second.reps == 1) p.timers.erase(it);
+                    else {
+                        if (it->second.reps > 1) --it->second.reps;
+                        it->second.nextMs = now + it->second.intervalMs;
+                    }
+                }
                 const int code = p.process.exitCode();
                 if (code != -1) {
                     p.process.read(out, err);
@@ -993,7 +1283,11 @@ Manager::Manager(Host& host, std::string folder) : impl_(std::make_unique<Impl>(
 // The host may already be going away here, so nothing is fired: clients call
 // stop() themselves while they can still show what scripts say.
 Manager::~Manager() {
-    for (auto& entry : impl_->processes) entry.second->process.stop();
+    for (auto& entry : impl_->processes) {
+        for (const auto& d : entry.second->openDialogs) impl_->host.closeDialog(d);
+        entry.second->openDialogs.clear();
+        entry.second->process.stop();
+    }
     try { impl_->engine.save(); } catch (...) {}
 }
 
@@ -1021,7 +1315,11 @@ void Manager::stop() {
     exit.type = "EXIT";
     m.engine.fire(exit);
     m.broadcast(exit);
-    for (auto& entry : m.processes) entry.second->process.stop();
+    for (auto& entry : m.processes) {
+        for (const auto& d : entry.second->openDialogs) m.host.closeDialog(d);
+        entry.second->openDialogs.clear();
+        entry.second->process.stop();
+    }
     m.processes.clear();
     for (const auto& file : m.files()) m.engine.unload(file);
     m.mircStatus.clear();
@@ -1084,14 +1382,52 @@ bool Manager::command(const std::string& line) { return impl_->command(line); }
 std::vector<MenuItem> Manager::menu(const std::string& kind, const std::vector<std::string>& selection,
                                     const std::string& channel) {
     if (!impl_->started) return {};
-    return impl_->engine.menu(kind, selection, channel);
+    auto items = impl_->engine.menu(kind, selection, channel);
+    impl_->processMenuActions.clear();
+    const std::string wantKind = lowered(kind);
+    int nextId = 100000;
+    for (const auto& [file, proc] : impl_->processes) {
+        if (proc->state != ProcessScript::Running) continue;
+        for (const auto& pm : proc->menus) {
+            if (pm.kind != wantKind && pm.kind != "*") continue;
+            if (pm.label == "-") {
+                items.push_back({"", 0, true, {}});
+                continue;
+            }
+            const int id = nextId++;
+            impl_->processMenuActions[id] = {file, pm.id, wantKind, channel, selection};
+            items.push_back({pm.label, id, false, {}});
+        }
+    }
+    return items;
 }
 
 bool Manager::runMenu(int id) {
     if (!impl_->started) return false;
+    auto it = impl_->processMenuActions.find(id);
+    if (it != impl_->processMenuActions.end()) {
+        const auto& act = it->second;
+        auto pf = impl_->processes.find(act.scriptFile);
+        if (pf != impl_->processes.end() && pf->second->state == ProcessScript::Running) {
+            std::string selJson = "[";
+            for (size_t i = 0; i < act.selection.size(); ++i) selJson += (i ? "," : "") + quote(act.selection[i]);
+            selJson += "]";
+            pf->second->process.write("{\"type\":\"menu\",\"id\":" + quote(act.id) +
+                                      ",\"kind\":" + quote(act.kind) +
+                                      ",\"channel\":" + quote(act.channel) +
+                                      ",\"selection\":" + selJson +
+                                      ",\"me\":" + quote(impl_->host.me()) +
+                                      ",\"network\":" + quote(impl_->rooms.network()) + "}");
+            return true;
+        }
+        return false;
+    }
     const bool ran = impl_->engine.runMenu(id);
     impl_->tick();
     return ran;
 }
+
+ScriptPermissions Manager::permissions() const { return impl_->perms; }
+void Manager::setPermission(const std::string& name, bool enabled) { impl_->setPermission(name, enabled); }
 
 } // namespace comic_script

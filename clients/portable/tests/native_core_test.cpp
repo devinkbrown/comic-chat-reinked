@@ -455,6 +455,13 @@ static void engineFlow(const char* argv0) {
     size_t opaque = 0;
     for (auto pixel : body.pixels) opaque += (pixel >> 24) != 0;
     CHECK(opaque > 1000);
+    const auto backdrops = engine.backdrops();
+    const std::string chosenBackdrop = backdrops.empty() ? std::string() : backdrops.front();
+    const Image preview = engine.scenePreview({}, chosenBackdrop, 2, 220, 120, 1);
+    CHECK(preview.width == 220 && preview.height == 120 && !preview.empty());
+    size_t previewOpaque = 0;
+    for (auto pixel : preview.pixels) previewOpaque += (pixel >> 24) != 0;
+    CHECK(previewOpaque == preview.pixels.size());
     std::string announcement;
     const std::string annotation = engine.annotate(2, 0, announcement);
     CHECK(annotation.rfind("(#", 0) == 0);

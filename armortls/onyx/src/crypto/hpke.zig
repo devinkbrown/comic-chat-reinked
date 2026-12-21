@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Devin Brown <112290843+devinkbrown@users.noreply.github.com>
+// SPDX-FileCopyrightText: 2026 Devin Brown <devin.kyle.brown@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! HPKE base mode for DHKEM(X25519, HKDF-SHA256) / HKDF-SHA256, parameterized
@@ -23,18 +23,32 @@
 //! the byte-exact behavior for both AEAD suites.
 const std = @import("std");
 const zig_compat = @import("zig_compat.zig");
+const xwing = @import("xwing.zig");
 
 const X25519 = std.crypto.dh.X25519;
+const MlKem768 = std.crypto.kem.ml_kem.MLKem768;
+const Shake256 = std.crypto.hash.sha3.Shake256;
 const HkdfSha256 = std.crypto.kdf.hkdf.HkdfSha256;
+const HmacSha256 = std.crypto.auth.hmac.sha2.HmacSha256;
 const testing = std.testing;
 
 pub const kem_id: u16 = 0x0020;
+pub const kem_id_x25519: u16 = kem_id;
+pub const kem_id_mlkem768: u16 = 0x0041;
+pub const kem_id_xwing: u16 = 0x647a;
 pub const kdf_id: u16 = 0x0001;
+pub const kdf_id_hkdf_sha256: u16 = kdf_id;
+pub const kdf_id_shake256: u16 = 0x0011;
 pub const aead_id_aes128_gcm: u16 = 0x0001;
 pub const aead_id_chacha20_poly1305: u16 = 0x0003;
 /// The default instantiation's AEAD id (ChaCha20-Poly1305), kept so existing
 /// callers reading `hpke.aead_id` keep their exact meaning.
 pub const aead_id: u16 = aead_id_chacha20_poly1305;
+
+pub const max_enc_len: usize = xwing.ciphertext_len; // 1120
+pub const max_public_key_len: usize = xwing.public_key_len; // 1216
+pub const max_secret_key_len: usize = MlKem768.seed_length; // 64
+pub const max_encaps_seed_len: usize = xwing.encaps_seed_len; // 64
 
 pub const public_key_len = X25519.public_length;
 pub const secret_key_len = X25519.secret_length;
@@ -56,6 +70,8 @@ pub const Error = error{
     InvalidPublicKey,
     InvalidEncapsulatedKey,
     MessageLimitReached,
+    OutputTooLong,
+    WrongRole,
 };
 
 pub const KeyPair = struct {
@@ -112,12 +128,14 @@ pub const SealedBase = struct {
 };
 
 pub fn encap(pk_r: PublicKey, io: std.Io) Error!Encapsulation {
-    const eph = KeyPair.generate(io);
+    var eph = KeyPair.generate(io);
+    defer eph.wipe();
     return encapWithKeyPair(pk_r, eph);
 }
 
 pub fn encapDeterministic(pk_r: PublicKey, eph_seed: [X25519.seed_length]u8) Error!Encapsulation {
-    const eph = try KeyPair.generateDeterministic(eph_seed);
+    var eph = try KeyPair.generateDeterministic(eph_seed);
+    defer eph.wipe();
     return encapWithKeyPair(pk_r, eph);
 }
 
@@ -132,12 +150,12 @@ fn encapWithKeyPair(pk_r: PublicKey, eph: KeyPair) Error!Encapsulation {
     var zz = X25519.scalarmult(eph.secret_key, pk_r) catch return error.InvalidPublicKey;
     defer secureZero(&zz);
     return .{
-        .shared_secret = extractAndExpand(zz, eph.public_key, pk_r),
+        .shared_secret = try extractAndExpand(zz, eph.public_key, pk_r),
         .enc = eph.public_key,
     };
 }
 
-fn extractAndExpand(zz: [X25519.shared_length]u8, enc: Enc, pk_r: PublicKey) SharedSecret {
+fn extractAndExpand(zz: [X25519.shared_length]u8, enc: Enc, pk_r: PublicKey) Error!SharedSecret {
     // RFC 9180 §4.1: eae_prk = LabeledExtract("", "eae_prk", dh). Pre-A6
     // builds used the non-standard label "dh" here (see the module header).
     var eae_prk = labeledExtractWithSuite(kem_suite_id, "", "eae_prk", &zz);
@@ -148,7 +166,7 @@ fn extractAndExpand(zz: [X25519.shared_length]u8, enc: Enc, pk_r: PublicKey) Sha
     @memcpy(kem_context[enc_len..], &pk_r);
 
     var shared_secret: SharedSecret = undefined;
-    labeledExpandWithSuite(kem_suite_id, &shared_secret, eae_prk, "shared_secret", &kem_context);
+    try labeledExpandWithSuite(kem_suite_id, &shared_secret, eae_prk, "shared_secret", &kem_context);
     return shared_secret;
 }
 
@@ -161,36 +179,31 @@ pub fn deriveKeyPair(ikm: []const u8) Error!KeyPair {
     var dkp_prk = labeledExtractWithSuite(kem_suite_id, "", "dkp_prk", ikm);
     defer secureZero(&dkp_prk);
     var sk: SecretKey = undefined;
-    labeledExpandWithSuite(kem_suite_id, &sk, dkp_prk, "sk", "");
+    try labeledExpandWithSuite(kem_suite_id, &sk, dkp_prk, "sk", "");
     errdefer secureZero(&sk);
     const pk = zig_compat.x25519RecoverPublicKey(sk) catch return error.InvalidPublicKey;
     return .{ .public_key = pk, .secret_key = sk };
 }
 
-// HPKE labeled KDF inputs (version label + suite id + label + ikm/info) are all
-// small and bounded, so build them in a fixed stack buffer — no allocator, no
-// page_allocator+catch-unreachable DoS/panic surface.
-const labeled_buf_len = 1024;
-
-fn concatInto(buf: []u8, parts: []const []const u8) []const u8 {
-    var n: usize = 0;
-    for (parts) |p| {
-        std.debug.assert(n + p.len <= buf.len);
-        @memcpy(buf[n..][0..p.len], p);
-        n += p.len;
-    }
-    return buf[0..n];
-}
-
+// HPKE labeled KDF inputs use streaming HMAC-SHA256 so arbitrary-length `info`
+// or `exporter_context` slices never overflow a fixed stack buffer.
 fn labeledExtractWithSuite(
     comptime label_suite_id: []const u8,
     salt: []const u8,
     label: []const u8,
     ikm: []const u8,
 ) [HkdfSha256.prk_length]u8 {
-    var buf: [labeled_buf_len]u8 = undefined;
-    const labeled_ikm = concatInto(&buf, &.{ hpke_version_label, label_suite_id, label, ikm });
-    return HkdfSha256.extract(salt, labeled_ikm);
+    const zero_salt: [HmacSha256.mac_length]u8 = @splat(0);
+    const hmac_key = if (salt.len == 0) &zero_salt else salt;
+    var h = HmacSha256.init(hmac_key);
+    defer secureZero(&h);
+    h.update(hpke_version_label);
+    h.update(label_suite_id);
+    h.update(label);
+    h.update(ikm);
+    var prk: [HkdfSha256.prk_length]u8 = undefined;
+    h.final(&prk);
+    return prk;
 }
 
 fn labeledExpandWithSuite(
@@ -199,13 +212,30 @@ fn labeledExpandWithSuite(
     prk: [HkdfSha256.prk_length]u8,
     label: []const u8,
     info: []const u8,
-) void {
-    std.debug.assert(out.len <= std.math.maxInt(u16));
+) Error!void {
+    if (out.len > 255 * HmacSha256.mac_length) return error.OutputTooLong;
     var len_bytes: [2]u8 = undefined;
     std.mem.writeInt(u16, &len_bytes, @intCast(out.len), .big);
-    var buf: [labeled_buf_len]u8 = undefined;
-    const labeled_info = concatInto(&buf, &.{ &len_bytes, hpke_version_label, label_suite_id, label, info });
-    HkdfSha256.expand(out, labeled_info, prk);
+    var t_prev: [HmacSha256.mac_length]u8 = undefined;
+    defer secureZero(&t_prev);
+    var offset: usize = 0;
+    var counter: u8 = 1;
+    while (offset < out.len) : (counter +%= 1) {
+        var h = HmacSha256.init(&prk);
+        defer secureZero(&h);
+        if (counter > 1) h.update(&t_prev);
+        h.update(&len_bytes);
+        h.update(hpke_version_label);
+        h.update(label_suite_id);
+        h.update(label);
+        h.update(info);
+        const ctr_byte = [_]u8{counter};
+        h.update(&ctr_byte);
+        h.final(&t_prev);
+        const take = @min(HmacSha256.mac_length, out.len - offset);
+        @memcpy(out[offset..][0..take], t_prev[0..take]);
+        offset += take;
+    }
 }
 
 fn i2osp2(comptime value: u16) [2]u8 {
@@ -244,8 +274,8 @@ pub fn Suite(comptime AeadType: type, comptime suite_aead_id: u16) type {
             prk: [HkdfSha256.prk_length]u8,
             label: []const u8,
             info: []const u8,
-        ) void {
-            labeledExpandWithSuite(suite_id, out, prk, label, info);
+        ) Error!void {
+            return labeledExpandWithSuite(suite_id, out, prk, label, info);
         }
 
         pub const KeySchedule = struct {
@@ -269,9 +299,9 @@ pub fn Suite(comptime AeadType: type, comptime suite_aead_id: u16) type {
                 defer secureZero(&secret);
 
                 var schedule: @This() = undefined;
-                SuiteSelf.labeledExpand(&schedule.key, secret, "key", &context);
-                SuiteSelf.labeledExpand(&schedule.base_nonce, secret, "base_nonce", &context);
-                SuiteSelf.labeledExpand(&schedule.exporter_secret, secret, "exp", &context);
+                SuiteSelf.labeledExpand(&schedule.key, secret, "key", &context) catch unreachable;
+                SuiteSelf.labeledExpand(&schedule.base_nonce, secret, "base_nonce", &context) catch unreachable;
+                SuiteSelf.labeledExpand(&schedule.exporter_secret, secret, "exp", &context) catch unreachable;
                 return schedule;
             }
 
@@ -279,9 +309,8 @@ pub fn Suite(comptime AeadType: type, comptime suite_aead_id: u16) type {
             ///   Export(exporter_context, L) =
             ///       LabeledExpand(exporter_secret, "sec", exporter_context, L)
             /// `out.len` (L) must not exceed 255 * Nh (HKDF-SHA256: 8160).
-            pub fn exportSecret(self: *const @This(), out: []u8, exporter_context: []const u8) void {
-                std.debug.assert(out.len <= 255 * HkdfSha256.prk_length);
-                SuiteSelf.labeledExpand(out, self.exporter_secret, "sec", exporter_context);
+            pub fn exportSecret(self: *const @This(), out: []u8, exporter_context: []const u8) Error!void {
+                return SuiteSelf.labeledExpand(out, self.exporter_secret, "sec", exporter_context);
             }
 
             pub fn wipe(self: *@This()) void {
@@ -291,21 +320,28 @@ pub fn Suite(comptime AeadType: type, comptime suite_aead_id: u16) type {
             }
         };
 
+        pub const Role = enum { sender, receiver };
+
         pub const Context = struct {
             key: SuiteSelf.Key,
             base_nonce: SuiteSelf.Nonce,
+            role: Role,
             seq: u128 = 0,
 
-            pub fn init(schedule: SuiteSelf.KeySchedule) @This() {
-                return .{ .key = schedule.key, .base_nonce = schedule.base_nonce };
+            pub fn init(schedule: SuiteSelf.KeySchedule, role: Role) @This() {
+                return .{ .key = schedule.key, .base_nonce = schedule.base_nonce, .role = role };
             }
 
             pub fn setupBaseS(shared_secret: SharedSecret, info: []const u8) @This() {
-                return @This().init(SuiteSelf.KeySchedule.derive(shared_secret, info));
+                var sched = SuiteSelf.KeySchedule.derive(shared_secret, info);
+                defer sched.wipe();
+                return @This().init(sched, .sender);
             }
 
             pub fn setupBaseR(shared_secret: SharedSecret, info: []const u8) @This() {
-                return @This().init(SuiteSelf.KeySchedule.derive(shared_secret, info));
+                var sched = SuiteSelf.KeySchedule.derive(shared_secret, info);
+                defer sched.wipe();
+                return @This().init(sched, .receiver);
             }
 
             pub fn seal(
@@ -314,10 +350,12 @@ pub fn Suite(comptime AeadType: type, comptime suite_aead_id: u16) type {
                 aad: []const u8,
                 pt: []const u8,
             ) (std.mem.Allocator.Error || Error)!Ciphertext {
-                const nonce = try self.nextNonce();
+                if (self.role != .sender) return error.WrongRole;
+                const nonce = try self.peekNonce();
                 const out = try allocator.alloc(u8, pt.len + SuiteSelf.tag_len);
                 const tag: *[SuiteSelf.tag_len]u8 = out[pt.len..][0..SuiteSelf.tag_len];
                 SuiteSelf.Aead.encrypt(out[0..pt.len], tag, pt, aad, nonce, self.key);
+                self.seq += 1;
                 return .{ .bytes = out };
             }
 
@@ -327,15 +365,21 @@ pub fn Suite(comptime AeadType: type, comptime suite_aead_id: u16) type {
                 aad: []const u8,
                 ct: []const u8,
             ) (std.mem.Allocator.Error || Error)!Plaintext {
+                if (self.role != .receiver) return error.WrongRole;
                 if (ct.len < SuiteSelf.tag_len) return error.AuthenticationFailed;
                 const msg_len = ct.len - SuiteSelf.tag_len;
-                const nonce = try self.nextNonce();
+                const nonce = try self.peekNonce();
                 const out = try allocator.alloc(u8, msg_len);
-                errdefer allocator.free(out);
+                errdefer {
+                    std.crypto.secureZero(u8, out);
+                    allocator.free(out);
+                }
                 const tag: [SuiteSelf.tag_len]u8 = ct[msg_len..][0..SuiteSelf.tag_len].*;
                 SuiteSelf.Aead.decrypt(out, ct[0..msg_len], tag, aad, nonce, self.key) catch {
                     return error.AuthenticationFailed;
                 };
+                // RFC 9180 §5.2: increment seq only after AEAD authentication succeeds.
+                self.seq += 1;
                 return .{ .bytes = out };
             }
 
@@ -345,11 +389,9 @@ pub fn Suite(comptime AeadType: type, comptime suite_aead_id: u16) type {
                 self.seq = 0;
             }
 
-            fn nextNonce(self: *@This()) Error!SuiteSelf.Nonce {
+            fn peekNonce(self: *const @This()) Error!SuiteSelf.Nonce {
                 if (self.seq > SuiteSelf.max_sequence) return error.MessageLimitReached;
-                const nonce = SuiteSelf.nonceFromSeq(self.base_nonce, self.seq);
-                self.seq += 1;
-                return nonce;
+                return SuiteSelf.nonceFromSeq(self.base_nonce, self.seq);
             }
         };
 
@@ -744,7 +786,7 @@ fn checkRfc9180BaseVector(comptime S: type, v: Rfc9180BaseVector) !void {
         const ctx_bytes = try hexAlloc(allocator, e.context);
         defer allocator.free(ctx_bytes);
         var exported: [32]u8 = undefined;
-        schedule.exportSecret(&exported, ctx_bytes);
+        try schedule.exportSecret(&exported, ctx_bytes);
         try expectHex(allocator, e.value, &exported);
     }
 
@@ -812,11 +854,477 @@ test "tls HPKE DHKEM uses the RFC 9180 eae_prk label (A6 regression)" {
     for ([_][]const u8{ "eae_prk", "dh" }, &by_label) |label, *out| {
         var prk = labeledExtractWithSuite(kem_suite_id, "", label, &zz);
         defer secureZero(&prk);
-        labeledExpandWithSuite(kem_suite_id, out, prk, "shared_secret", &kem_context);
+        try labeledExpandWithSuite(kem_suite_id, out, prk, "shared_secret", &kem_context);
     }
     var got = try decap(enc, sk_rm);
     defer secureZero(&got);
     try testing.expectEqualSlices(u8, &hexBytes("0bbe78490412b4bbea4812666f7916932b828bba79942424abb65244930d69a7"), &by_label[0]);
     try testing.expectEqualSlices(u8, &by_label[0], &got);
     try testing.expect(!std.mem.eql(u8, &by_label[1], &got));
+}
+
+test "HPKE handles info and exporter_context larger than 1024 bytes without overflow" {
+    const allocator = testing.allocator;
+    var r = try KeyPair.generateDeterministic(testSeed(0x61));
+    defer r.wipe();
+    var large_info: [2048]u8 = undefined;
+    @memset(&large_info, 0x5a);
+    var large_ctx: [2048]u8 = undefined;
+    @memset(&large_ctx, 0xa5);
+
+    var kem = try encapDeterministic(r.public_key, testSeed(0x62));
+    defer kem.wipe();
+    var sched = KeySchedule.derive(kem.shared_secret, &large_info);
+    defer sched.wipe();
+    var exported: [32]u8 = undefined;
+    try sched.exportSecret(&exported, &large_ctx);
+
+    var sealed = try sealBaseDeterministic(allocator, r.public_key, &large_info, "aad", "large info ok", testSeed(0x63));
+    defer sealed.deinit(allocator);
+    const opened = try openBase(allocator, sealed.enc, r.secret_key, &large_info, "aad", sealed.ct);
+    defer opened.deinit(allocator);
+    try testing.expectEqualSlices(u8, "large info ok", opened.bytes);
+}
+
+test "HPKE Context.open does not advance seq when AEAD authentication fails" {
+    const allocator = testing.allocator;
+    var r = try KeyPair.generateDeterministic(testSeed(0x71));
+    defer r.wipe();
+    var kem = try encapDeterministic(r.public_key, testSeed(0x72));
+    defer kem.wipe();
+    var shared_r = try decap(kem.enc, r.secret_key);
+    defer secureZero(&shared_r);
+
+    var sender = Context.setupBaseS(kem.shared_secret, "seq-auth");
+    defer sender.wipe();
+    var receiver = Context.setupBaseR(shared_r, "seq-auth");
+    defer receiver.wipe();
+
+    const ct1 = try sender.seal(allocator, "aad1", "msg1");
+    defer ct1.deinit(allocator);
+    var bad = try allocator.dupe(u8, ct1.bytes);
+    defer allocator.free(bad);
+    bad[0] ^= 0xff;
+
+    try expectOpenFails(receiver.open(allocator, "aad1", bad));
+    try testing.expectEqual(@as(u128, 0), receiver.seq);
+
+    const pt1 = try receiver.open(allocator, "aad1", ct1.bytes);
+    defer pt1.deinit(allocator);
+    try testing.expectEqualSlices(u8, "msg1", pt1.bytes);
+    try testing.expectEqual(@as(u128, 1), receiver.seq);
+}
+
+test "HPKE Context enforces sender/receiver Role and rejects oversized exportSecret" {
+    const allocator = testing.allocator;
+    var r = try KeyPair.generateDeterministic(testSeed(0x81));
+    defer r.wipe();
+    var kem = try encapDeterministic(r.public_key, testSeed(0x82));
+    defer kem.wipe();
+    var shared_r = try decap(kem.enc, r.secret_key);
+    defer secureZero(&shared_r);
+
+    var sender = Context.setupBaseS(kem.shared_secret, "role");
+    defer sender.wipe();
+    var receiver = Context.setupBaseR(shared_r, "role");
+    defer receiver.wipe();
+
+    try testing.expectError(error.WrongRole, sender.open(allocator, "", "fake"));
+    try testing.expectError(error.WrongRole, receiver.seal(allocator, "", "fake"));
+
+    var sched = KeySchedule.derive(kem.shared_secret, "role");
+    defer sched.wipe();
+    var big_out: [255 * 32 + 1]u8 = undefined;
+    try testing.expectError(error.OutputTooLong, sched.exportSecret(&big_out, "ctx"));
+}
+
+// ── Generalized PQ HPKE (X25519 0x0020, ML-KEM-768 0x0041, X-Wing 0x647a) ───
+// Supports HKDF-SHA256 (0x0001, two-stage) and SHAKE256 (0x0011, one-stage,
+// draft-ietf-hpke-hpke / draft-ietf-hpke-pq) with AES-128-GCM (0x0001) or
+// ChaCha20-Poly1305 (0x0003).
+
+pub fn kemSupported(id: u16) bool {
+    return id == kem_id_x25519 or id == kem_id_mlkem768 or id == kem_id_xwing;
+}
+
+pub fn kdfSupported(id: u16) bool {
+    return id == kdf_id_hkdf_sha256 or id == kdf_id_shake256;
+}
+
+pub fn aeadSupported(id: u16) bool {
+    return id == aead_id_aes128_gcm or id == aead_id_chacha20_poly1305;
+}
+
+pub fn kemPublicKeyLen(id: u16) ?usize {
+    return switch (id) {
+        kem_id_x25519 => X25519.public_length, // 32
+        kem_id_mlkem768 => MlKem768.PublicKey.encoded_length, // 1184
+        kem_id_xwing => xwing.public_key_len, // 1216
+        else => null,
+    };
+}
+
+pub fn kemEncLen(id: u16) ?usize {
+    return switch (id) {
+        kem_id_x25519 => X25519.public_length, // 32
+        kem_id_mlkem768 => MlKem768.ciphertext_length, // 1088
+        kem_id_xwing => xwing.ciphertext_len, // 1120
+        else => null,
+    };
+}
+
+pub fn kemSecretKeyLen(id: u16) ?usize {
+    return switch (id) {
+        kem_id_x25519 => X25519.secret_length, // 32
+        kem_id_mlkem768 => MlKem768.seed_length, // 64
+        kem_id_xwing => xwing.secret_key_len, // 32
+        else => null,
+    };
+}
+
+pub fn kemEncapsSeedLen(id: u16) ?usize {
+    return switch (id) {
+        kem_id_x25519 => X25519.seed_length, // 32
+        kem_id_mlkem768 => MlKem768.encaps_seed_length, // 32
+        kem_id_xwing => xwing.encaps_seed_len, // 64
+        else => null,
+    };
+}
+
+pub const AnyEncapsulation = struct {
+    shared_secret: SharedSecret,
+    enc_buf: [max_enc_len]u8 = @splat(0),
+    enc_len: u16,
+
+    pub fn encSlice(self: *const AnyEncapsulation) []const u8 {
+        return self.enc_buf[0..self.enc_len];
+    }
+
+    pub fn wipe(self: *AnyEncapsulation) void {
+        secureZero(&self.shared_secret);
+    }
+};
+
+pub fn derivePublicKeyAny(id: u16, sk: []const u8, out: []u8) Error![]const u8 {
+    switch (id) {
+        kem_id_x25519 => {
+            if (sk.len != X25519.secret_length or out.len < X25519.public_length) return error.InvalidPublicKey;
+            const pk = zig_compat.x25519RecoverPublicKey(sk[0..X25519.secret_length].*) catch return error.InvalidPublicKey;
+            @memcpy(out[0..X25519.public_length], &pk);
+            return out[0..X25519.public_length];
+        },
+        kem_id_mlkem768 => {
+            if (sk.len != MlKem768.seed_length or out.len < MlKem768.PublicKey.encoded_length) return error.InvalidPublicKey;
+            var kp = MlKem768.KeyPair.generateDeterministic(sk[0..MlKem768.seed_length].*) catch return error.InvalidPublicKey;
+            defer secureZero(std.mem.asBytes(&kp.secret_key));
+            const pk = kp.public_key.toBytes();
+            @memcpy(out[0..pk.len], &pk);
+            return out[0..pk.len];
+        },
+        kem_id_xwing => {
+            if (sk.len != xwing.secret_key_len or out.len < xwing.public_key_len) return error.InvalidPublicKey;
+            var kp = xwing.KeyPair.generateDeterministic(sk[0..xwing.secret_key_len].*) catch return error.InvalidPublicKey;
+            defer kp.wipe();
+            @memcpy(out[0..kp.public_key.len], &kp.public_key);
+            return out[0..kp.public_key.len];
+        },
+        else => return error.InvalidPublicKey,
+    }
+}
+
+pub fn encapAnyDeterministic(id: u16, pk_r: []const u8, seed: []const u8) Error!AnyEncapsulation {
+    switch (id) {
+        kem_id_x25519 => {
+            if (pk_r.len != X25519.public_length or seed.len < X25519.seed_length) return error.InvalidPublicKey;
+            var res = try encapDeterministic(pk_r[0..X25519.public_length].*, seed[0..X25519.seed_length].*);
+            defer res.wipe();
+            var out: AnyEncapsulation = .{ .shared_secret = res.shared_secret, .enc_len = X25519.public_length };
+            @memcpy(out.enc_buf[0..X25519.public_length], &res.enc);
+            return out;
+        },
+        kem_id_mlkem768 => {
+            if (pk_r.len != MlKem768.PublicKey.encoded_length or seed.len < MlKem768.encaps_seed_length) return error.InvalidPublicKey;
+            const pk = MlKem768.PublicKey.fromBytes(pk_r[0..MlKem768.PublicKey.encoded_length]) catch return error.InvalidPublicKey;
+            var enc = pk.encapsDeterministic(seed[0..MlKem768.encaps_seed_length]);
+            defer secureZero(&enc.shared_secret);
+            var out: AnyEncapsulation = .{ .shared_secret = enc.shared_secret, .enc_len = MlKem768.ciphertext_length };
+            @memcpy(out.enc_buf[0..enc.ciphertext.len], &enc.ciphertext);
+            return out;
+        },
+        kem_id_xwing => {
+            if (pk_r.len != xwing.public_key_len or seed.len < xwing.encaps_seed_len) return error.InvalidPublicKey;
+            var enc = xwing.encapsulateDeterministic(pk_r[0..xwing.public_key_len].*, seed[0..xwing.encaps_seed_len].*) catch return error.InvalidPublicKey;
+            defer enc.wipe();
+            var out: AnyEncapsulation = .{ .shared_secret = enc.shared.declassify(), .enc_len = xwing.ciphertext_len };
+            @memcpy(out.enc_buf[0..enc.ciphertext.len], &enc.ciphertext);
+            return out;
+        },
+        else => return error.InvalidPublicKey,
+    }
+}
+
+pub fn decapAny(id: u16, enc: []const u8, sk_r: []const u8) Error!SharedSecret {
+    switch (id) {
+        kem_id_x25519 => {
+            if (enc.len != X25519.public_length or sk_r.len != X25519.secret_length) return error.InvalidEncapsulatedKey;
+            return decap(enc[0..X25519.public_length].*, sk_r[0..X25519.secret_length].*);
+        },
+        kem_id_mlkem768 => {
+            if (enc.len != MlKem768.ciphertext_length or sk_r.len != MlKem768.seed_length) return error.InvalidEncapsulatedKey;
+            var kp = MlKem768.KeyPair.generateDeterministic(sk_r[0..MlKem768.seed_length].*) catch return error.InvalidPublicKey;
+            defer secureZero(std.mem.asBytes(&kp.secret_key));
+            return kp.secret_key.decaps(enc[0..MlKem768.ciphertext_length]) catch return error.InvalidEncapsulatedKey;
+        },
+        kem_id_xwing => {
+            if (enc.len != xwing.ciphertext_len or sk_r.len != xwing.secret_key_len) return error.InvalidEncapsulatedKey;
+            var sk = xwing.SecretKey.init(sk_r[0..xwing.secret_key_len].*);
+            defer sk.wipe();
+            var ss = xwing.decapsulate(&sk, enc[0..xwing.ciphertext_len].*) catch return error.InvalidEncapsulatedKey;
+            defer ss.wipe();
+            return ss.declassify();
+        },
+        else => return error.InvalidEncapsulatedKey,
+    }
+}
+
+fn hpkeSuiteId(id_kem: u16, id_kdf: u16, id_aead: u16) [10]u8 {
+    var out: [10]u8 = undefined;
+    @memcpy(out[0..4], "HPKE");
+    std.mem.writeInt(u16, out[4..6], id_kem, .big);
+    std.mem.writeInt(u16, out[6..8], id_kdf, .big);
+    std.mem.writeInt(u16, out[8..10], id_aead, .big);
+    return out;
+}
+
+fn labeledExtractDyn(suite_id: [10]u8, salt: []const u8, label: []const u8, ikm: []const u8) [HkdfSha256.prk_length]u8 {
+    const zero_salt: [HmacSha256.mac_length]u8 = @splat(0);
+    const hmac_key = if (salt.len == 0) &zero_salt else salt;
+    var h = HmacSha256.init(hmac_key);
+    defer secureZero(&h);
+    h.update(hpke_version_label);
+    h.update(&suite_id);
+    h.update(label);
+    h.update(ikm);
+    var prk: [HkdfSha256.prk_length]u8 = undefined;
+    h.final(&prk);
+    return prk;
+}
+
+fn labeledExpandDyn(suite_id: [10]u8, out: []u8, prk: [HkdfSha256.prk_length]u8, label: []const u8, info: []const u8) Error!void {
+    if (out.len > 255 * HmacSha256.mac_length) return error.OutputTooLong;
+    var len_bytes: [2]u8 = undefined;
+    std.mem.writeInt(u16, &len_bytes, @intCast(out.len), .big);
+    var t_prev: [HmacSha256.mac_length]u8 = undefined;
+    defer secureZero(&t_prev);
+    var offset: usize = 0;
+    var counter: u8 = 1;
+    while (offset < out.len) : (counter +%= 1) {
+        var h = HmacSha256.init(&prk);
+        defer secureZero(&h);
+        if (counter > 1) h.update(&t_prev);
+        h.update(&len_bytes);
+        h.update(hpke_version_label);
+        h.update(&suite_id);
+        h.update(label);
+        h.update(info);
+        const ctr_byte = [_]u8{counter};
+        h.update(&ctr_byte);
+        h.final(&t_prev);
+        const take = @min(HmacSha256.mac_length, out.len - offset);
+        @memcpy(out[offset..][0..take], t_prev[0..take]);
+        offset += take;
+    }
+}
+
+/// One-stage SHAKE256 `LabeledDerive` (draft-ietf-hpke-hpke / draft-ietf-hpke-pq):
+///   SHAKE256(ikm || "HPKE-v1" || suite_id || u16_be(label.len) || label || u16_be(L) || context, L)
+fn labeledDeriveShake256(suite_id: [10]u8, ikm: []const u8, label: []const u8, context_parts: []const []const u8, out: []u8) void {
+    var xof = Shake256.init(.{});
+    defer secureZero(&xof);
+    xof.update(ikm);
+    xof.update(hpke_version_label);
+    xof.update(&suite_id);
+    var lbl_len: [2]u8 = undefined;
+    std.mem.writeInt(u16, &lbl_len, @intCast(label.len), .big);
+    xof.update(&lbl_len);
+    xof.update(label);
+    var out_len: [2]u8 = undefined;
+    std.mem.writeInt(u16, &out_len, @intCast(out.len), .big);
+    xof.update(&out_len);
+    for (context_parts) |part| xof.update(part);
+    xof.squeeze(out);
+}
+
+/// Runtime-dispatched HPKE base-mode context supporting all combinations of
+/// KEM in {0x0020, 0x0041, 0x647a}, KDF in {0x0001, 0x0011}, and AEAD in {0x0001, 0x0003}.
+pub const AnyContext = struct {
+    aead_id: u16,
+    key: [32]u8 = @splat(0),
+    key_len: u8,
+    base_nonce: [12]u8,
+    exporter_secret: [64]u8 = @splat(0),
+    exporter_secret_len: u8,
+    role: Role,
+    seq: u128 = 0,
+
+    pub const Role = enum { sender, receiver };
+
+    pub fn setupBaseS(id_kem: u16, id_kdf: u16, id_aead: u16, shared_secret: SharedSecret, info: []const u8) Error!AnyContext {
+        return setupBase(id_kem, id_kdf, id_aead, shared_secret, info, .sender);
+    }
+
+    pub fn setupBaseR(id_kem: u16, id_kdf: u16, id_aead: u16, shared_secret: SharedSecret, info: []const u8) Error!AnyContext {
+        return setupBase(id_kem, id_kdf, id_aead, shared_secret, info, .receiver);
+    }
+
+    fn setupBase(id_kem: u16, id_kdf: u16, id_aead: u16, shared_secret: SharedSecret, info: []const u8, role: Role) Error!AnyContext {
+        if (!kemSupported(id_kem) or !kdfSupported(id_kdf) or !aeadSupported(id_aead)) return error.InvalidPublicKey;
+        const nk: usize = if (id_aead == aead_id_aes128_gcm) 16 else 32;
+        const nn: usize = 12;
+        const suite_id = hpkeSuiteId(id_kem, id_kdf, id_aead);
+        var ctx: AnyContext = .{
+            .aead_id = id_aead,
+            .key_len = @intCast(nk),
+            .base_nonce = undefined,
+            .exporter_secret_len = if (id_kdf == kdf_id_shake256) 64 else 32,
+            .role = role,
+        };
+        if (id_kdf == kdf_id_hkdf_sha256) {
+            const zero = [_]u8{};
+            var psk_id_hash = labeledExtractDyn(suite_id, &zero, "psk_id_hash", &zero);
+            defer secureZero(&psk_id_hash);
+            var info_hash = labeledExtractDyn(suite_id, &zero, "info_hash", info);
+            defer secureZero(&info_hash);
+            var context: [1 + 32 + 32]u8 = undefined;
+            context[0] = 0; // mode_base
+            @memcpy(context[1..33], &psk_id_hash);
+            @memcpy(context[33..65], &info_hash);
+            var secret = labeledExtractDyn(suite_id, &shared_secret, "secret", &zero);
+            defer secureZero(&secret);
+            try labeledExpandDyn(suite_id, ctx.key[0..nk], secret, "key", &context);
+            try labeledExpandDyn(suite_id, &ctx.base_nonce, secret, "base_nonce", &context);
+            try labeledExpandDyn(suite_id, ctx.exporter_secret[0..32], secret, "exp", &context);
+        } else {
+            // One-stage SHAKE256 KDF (Nh = 64), mode_base with empty psk & psk_id.
+            // secrets = u16_be(0) || u16_be(ss.len) || ss
+            var secrets: [2 + 2 + shared_secret_len]u8 = undefined;
+            defer secureZero(&secrets);
+            std.mem.writeInt(u16, secrets[0..2], 0, .big); // empty psk
+            std.mem.writeInt(u16, secrets[2..4], shared_secret_len, .big);
+            @memcpy(secrets[4..], &shared_secret);
+
+            var mode_and_psk_id: [3]u8 = .{ 0, 0, 0 }; // mode_base(0) + empty psk_id length(2)
+            var info_len_buf: [2]u8 = undefined;
+            if (info.len > std.math.maxInt(u16)) return error.OutputTooLong;
+            std.mem.writeInt(u16, &info_len_buf, @intCast(info.len), .big);
+
+            var derived: [32 + 12 + 64]u8 = undefined;
+            defer secureZero(&derived);
+            const total = nk + nn + 64;
+            labeledDeriveShake256(suite_id, &secrets, "secret", &.{ &mode_and_psk_id, &info_len_buf, info }, derived[0..total]);
+            @memcpy(ctx.key[0..nk], derived[0..nk]);
+            @memcpy(&ctx.base_nonce, derived[nk .. nk + nn]);
+            @memcpy(&ctx.exporter_secret, derived[nk + nn .. total]);
+        }
+        return ctx;
+    }
+
+    pub fn seal(self: *AnyContext, allocator: std.mem.Allocator, aad: []const u8, pt: []const u8) (std.mem.Allocator.Error || Error)!Ciphertext {
+        if (self.role != .sender) return error.WrongRole;
+        if (self.seq > std.math.maxInt(u96)) return error.MessageLimitReached;
+        const nonce = ChaCha20Poly1305.nonceFromSeq(self.base_nonce, self.seq);
+        const out = try allocator.alloc(u8, pt.len + tag_len);
+        const tag: *[tag_len]u8 = out[pt.len..][0..tag_len];
+        if (self.aead_id == aead_id_aes128_gcm) {
+            std.crypto.aead.aes_gcm.Aes128Gcm.encrypt(out[0..pt.len], tag, pt, aad, nonce, self.key[0..16].*);
+        } else {
+            std.crypto.aead.chacha_poly.ChaCha20Poly1305.encrypt(out[0..pt.len], tag, pt, aad, nonce, self.key);
+        }
+        self.seq += 1;
+        return .{ .bytes = out };
+    }
+
+    pub fn open(self: *AnyContext, allocator: std.mem.Allocator, aad: []const u8, ct: []const u8) (std.mem.Allocator.Error || Error)!Plaintext {
+        if (self.role != .receiver) return error.WrongRole;
+        if (ct.len < tag_len) return error.AuthenticationFailed;
+        if (self.seq > std.math.maxInt(u96)) return error.MessageLimitReached;
+        const msg_len = ct.len - tag_len;
+        const nonce = ChaCha20Poly1305.nonceFromSeq(self.base_nonce, self.seq);
+        const out = try allocator.alloc(u8, msg_len);
+        errdefer {
+            std.crypto.secureZero(u8, out);
+            allocator.free(out);
+        }
+        const tag: [tag_len]u8 = ct[msg_len..][0..tag_len].*;
+        const ok = if (self.aead_id == aead_id_aes128_gcm) blk: {
+            std.crypto.aead.aes_gcm.Aes128Gcm.decrypt(out, ct[0..msg_len], tag, aad, nonce, self.key[0..16].*) catch break :blk false;
+            break :blk true;
+        } else blk: {
+            std.crypto.aead.chacha_poly.ChaCha20Poly1305.decrypt(out, ct[0..msg_len], tag, aad, nonce, self.key) catch break :blk false;
+            break :blk true;
+        };
+        if (!ok) return error.AuthenticationFailed;
+        self.seq += 1;
+        return .{ .bytes = out };
+    }
+
+    pub fn wipe(self: *AnyContext) void {
+        secureZero(&self.key);
+        secureZero(&self.base_nonce);
+        secureZero(&self.exporter_secret);
+        self.seq = 0;
+    }
+};
+
+test "PQ HPKE AnyContext round-trips all KEM x KDF x AEAD combinations and rejects tamper" {
+    const allocator = testing.allocator;
+    const kems = [_]u16{ kem_id_x25519, kem_id_mlkem768, kem_id_xwing };
+    const kdfs = [_]u16{ kdf_id_hkdf_sha256, kdf_id_shake256 };
+    const aeads = [_]u16{ aead_id_aes128_gcm, aead_id_chacha20_poly1305 };
+
+    for (kems) |id_kem| {
+        var sk_buf: [max_secret_key_len]u8 = @splat(0x42);
+        defer secureZero(&sk_buf);
+        const sk = sk_buf[0..kemSecretKeyLen(id_kem).?];
+        var pk_buf: [max_public_key_len]u8 = undefined;
+        const pk = try derivePublicKeyAny(id_kem, sk, &pk_buf);
+        var eph_seed: [max_encaps_seed_len]u8 = @splat(0x73);
+        defer secureZero(&eph_seed);
+        var enc = try encapAnyDeterministic(id_kem, pk, eph_seed[0..kemEncapsSeedLen(id_kem).?]);
+        defer enc.wipe();
+        var ss_r = try decapAny(id_kem, enc.encSlice(), sk);
+        defer secureZero(&ss_r);
+        try testing.expectEqualSlices(u8, &enc.shared_secret, &ss_r);
+
+        for (kdfs) |id_kdf| {
+            for (aeads) |id_aead| {
+                var sender = try AnyContext.setupBaseS(id_kem, id_kdf, id_aead, enc.shared_secret, "pq-ech-info");
+                defer sender.wipe();
+                var receiver = try AnyContext.setupBaseR(id_kem, id_kdf, id_aead, ss_r, "pq-ech-info");
+                defer receiver.wipe();
+
+                const ct0 = try sender.seal(allocator, "aad0", "hello pq hpke");
+                defer ct0.deinit(allocator);
+                const ct1 = try sender.seal(allocator, "aad1", "second message");
+                defer ct1.deinit(allocator);
+
+                try testing.expectError(error.AuthenticationFailed, receiver.open(allocator, "wrong-aad", ct0.bytes));
+                try testing.expectEqual(@as(u128, 0), receiver.seq);
+
+                const pt0 = try receiver.open(allocator, "aad0", ct0.bytes);
+                defer pt0.deinit(allocator);
+                try testing.expectEqualStrings("hello pq hpke", pt0.bytes);
+                const pt1 = try receiver.open(allocator, "aad1", ct1.bytes);
+                defer pt1.deinit(allocator);
+                try testing.expectEqualStrings("second message", pt1.bytes);
+
+                // Wrong key must fail.
+                var wrong_ss = ss_r;
+                wrong_ss[0] ^= 0xff;
+                var bad_rx = try AnyContext.setupBaseR(id_kem, id_kdf, id_aead, wrong_ss, "pq-ech-info");
+                defer bad_rx.wipe();
+                try testing.expectError(error.AuthenticationFailed, bad_rx.open(allocator, "aad0", ct0.bytes));
+            }
+        }
+    }
 }

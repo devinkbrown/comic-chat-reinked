@@ -53,9 +53,16 @@ flood = static_library('comic_chat_flood', 'floodguard.cpp', install: false)
 flood_test = executable('floodguard_test', 'tests/floodguard_test.cpp', link_with: flood)
 test('floodguard', flood_test)
 # Scripting: mIRC inside the client; Python, JavaScript, Java and Rust as processes.
-script = static_library('comic_chat_script', 'scripting.cpp', 'msl.cpp', 'hashing.cpp', 'script_process.cpp', 'script_api.cpp',
-  dependencies: [ircv3_dep, dependency('threads')], install: false)
-script_dep = declare_dependency(link_with: script, dependencies: [ircv3_dep, dependency('threads')], include_directories: include_directories('.'))
+script_deps = [ircv3_dep, dependency('threads')]
+if host_machine.system() == 'windows'
+  script_deps += meson.get_compiler('cpp').find_library('ws2_32')
+elif host_machine.system() in ['linux', 'freebsd']
+  script_deps += meson.get_compiler('cpp').find_library('dl', required: false)
+endif
+script = static_library('comic_chat_script', 'scripting.cpp', 'msl.cpp', 'hashing.cpp',
+  'script_process.cpp', 'script_api.cpp', 'script_sockets.cpp', 'script_native.cpp',
+  dependencies: script_deps, install: false)
+script_dep = declare_dependency(link_with: script, dependencies: script_deps, include_directories: include_directories('.'))
 test('scripting', executable('scripting_test', 'tests/scripting_test.cpp', dependencies: script_dep), timeout: 300)
 sysinfo_dep = declare_dependency(link_with: [sysinfo, flood, script], dependencies: sysinfo_deps + [dependency('threads')], include_directories: include_directories('.'))
 sysinfo_test = executable('sysinfo_test', 'tests/sysinfo_test.cpp', dependencies: sysinfo_dep)
@@ -215,14 +222,27 @@ if not qt_app.disabled()
       native_call = declare_dependency(dependencies: call_deps,
         link_with: static_library('comic_native_call', 'native/room_call.cpp', dependencies: call_deps,
           cpp_args: qt_media.found() ? media_args + ['-DCOMIC_CHAT_NATIVE_CALLS'] : []))
+      protected_deps = [qt6_widgets, ircv3_dep, armor_dep]
+      native_protected = declare_dependency(dependencies: protected_deps,
+        link_with: static_library('comic_native_protected',
+          ['native/protected_bridge.cpp', 'protected_room.cpp', 'armor_session.cpp', 'onyx_group.cpp',
+           'onyx_backup.cpp', 'onyx_directory.cpp', 'onyx_vault.cpp', 'onyx_members.cpp'],
+          dependencies: protected_deps))
+      native_core_test = executable('native_core_test', 'tests/native_core_test.cpp',
+        dependencies: [native_engine, native_session, native_call, native_protected],
+        link_depends: art_bundle, install: false)
+      test('native_core', native_core_test, env: ['QT_QPA_PLATFORM=offscreen'], timeout: 120)
+      native_tls_test = executable('native_tls_test', 'tests/native_tls_test.cpp',
+        dependencies: [native_session, qt6_widgets], install: false)
+      test('native_tls', native_tls_test, timeout: 60)
     endif
 
     if native_host in ['linux', 'freebsd'] and gtk4.found()
       # Protected Onyx rooms: the Qt client's protected room and device review,
       # off screen, behind the GTK app's own windows.
       executable('comic-chat-gtk',
-        ['native/gtk/main.cpp', 'native/protected_bridge.cpp', 'protected_room.cpp', 'armor_session.cpp', 'onyx_group.cpp', 'onyx_backup.cpp', 'onyx_directory.cpp', 'onyx_vault.cpp', 'onyx_members.cpp'],
-        dependencies: [native_call, native_engine, native_session, gtk4],
+        ['native/gtk/main.cpp'],
+        dependencies: [native_call, native_engine, native_session, native_protected, gtk4],
         link_depends: art_bundle,
         install: true,
       )
@@ -237,7 +257,7 @@ if not qt_app.disabled()
       mac_app = executable('comic-chat-mac', 'native/macos/main.mm',
         # The macOS SDK headers use enum arithmetic that C++26 rejects.
         objcpp_args: ['-std=c++23', '-fobjc-arc'],
-        dependencies: [native_call, native_engine, native_session,
+        dependencies: [native_call, native_engine, native_session, native_protected,
                        dependency('appleframeworks', modules: ['Cocoa', 'Network', 'Security', 'UniformTypeIdentifiers'])],
       )
       app_icns = custom_target('app_icns',
@@ -261,6 +281,8 @@ if not qt_app.disabled()
 
     if host_machine.system() in ['linux', 'freebsd']
       install_data('../windows/assets/remastered/comic-chat-app.png', rename: 'comic-chat-portable.png',
+                   install_dir: get_option('datadir') / 'pixmaps')
+      install_data('../windows/assets/remastered/comic-chat-app.png', rename: 'comic-chat-gtk.png',
                    install_dir: get_option('datadir') / 'pixmaps')
       install_data('../../armortls/onyx/LICENSE', rename: 'ArmorTLS-AGPL.txt',
                    install_dir: get_option('datadir') / 'licenses' / 'comic-chat-portable')

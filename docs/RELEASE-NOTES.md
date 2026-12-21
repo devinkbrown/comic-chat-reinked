@@ -3,6 +3,52 @@
 *This release is dedicated, with thanks, to all of the former MSN staff, and
 especially to Koach and Stormy.*
 
+## Updated in 3.0.2
+
+- **ArmorTLS v0.2.0 post-quantum encryption**: upgraded the bundled ArmorTLS
+  engine to hybrid post-quantum TLS 1.3 (`X25519MLKEM768`,
+  `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`) while preserving Comic Chat's
+  device directory, CadenceVis delta, and CadenceVox ADPCM modules plus leaf
+  certificate SHA-256 pinning and RFC 6066 IP literal SNI handling.
+- **Full cross-platform scripting & plugin parity** (Windows MFC, Qt 6, macOS
+  AppKit, GTK 4):
+  - Built-in mIRC interpreter now supports `dialog` tables (`/dialog`, `/did`,
+    `/didtok`, `$dialog`, `$did`, `$didwm`, `$didtok`, `$dname`, `$devent`,
+    `on *:DIALOG:`), `$input(...)` prompts, `on *:PARSELINE:`/`/parseline`,
+    non-blocking TCP/UDP/ArmorTLS sockets (`/sock*`, `$sock*`), `@window` text
+    buffers and offscreen RGBA `/draw*` picture buffers with BMP `/drawsave`,
+    and opt-in `/run` and `$dll`/`$dllcall`/`/dll` native plugin loading.
+  - Python, JavaScript, Java, and Rust helper libraries gained `menu`,
+    `prompt`, `dialog_open`/`dialog_update`/`dialog_close`/`on_dialog`,
+    `members`, `topic`, `state`, and `timer`/`stop_timer`.
+  - All 5 popup menu kinds (`menubar`, `nicklist`, `channel`, `query`, `status`)
+    and per-folder `<scripts>/.permissions` toggles (`sockets`, `/run`, `$dll`)
+    are wired into every client's Scripts dialog and `/script permissions`.
+- **Combined Character & Background live-preview selector** across Qt, macOS,
+  and GTK (`View › Character & Background…`) with live pose/emotion preview,
+  searchable character and backdrop lists, thumbnail previews, Randomize, and
+  `.avb`/`.bgb` import. Backdrop selection persists across restarts.
+- **Full feature parity on macOS AppKit**: added Protected Onyx rooms and
+  device verification, Advanced TLS (client cert PEM, SASL EXTERNAL, SHA-256
+  pinning), typing notices, IRCv3 replies/reactions/edits/redactions, Load
+  Older Messages, Mark Room Read, Give/Take Voice, Comic Font, and Save Comic
+  as PDF.
+- **Comic strip & art polish**:
+  - Capped close-up zoom (`1.25×`) in `classic_panel::layoutBodies()` so torsos,
+    arms, and gestures stay framed on every platform.
+  - Fixed **Koach** avatar neck alignment (`koach.avb`, 6 `faces2` anchor
+    offsets adjusted while preserving lossless 8× JPEG XL planes).
+  - Bundled 8× paintings losslessly recompressed as JPEG XL (`CCHAT-X3`).
+- **UI polish**:
+  - Instant descriptive hover hints in the toolbar tooltips and status bar on
+    macOS, Qt, and GTK.
+  - Fixed the padlock Query button leaving the bottom status bar stuck on
+    `"Choose a member first"` (transient status flashes auto-clear, and Query/
+    Whois/Ignore prompt when no member is selected).
+  - **Room Call** is now hidden on non-Onyx servers across all four clients.
+
+---
+
 Comic Chat: Reinked 3.0 is the first release under one name and one version
 across every client. It brings the 1996 comic-strip chat client to Windows,
 macOS, Linux and FreeBSD, with remastered art, modern secure IRC and native

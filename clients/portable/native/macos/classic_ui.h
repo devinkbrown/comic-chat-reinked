@@ -11,7 +11,7 @@ static NSColor* CCRGB(int r, int g, int b) {
     return [NSColor colorWithSRGBRed:r / 255.0 green:g / 255.0 blue:b / 255.0 alpha:1];
 }
 // A colour with the Windows client's light and dark values.
-static NSColor* CCPair(NSColor* light, NSColor* dark) {
+[[maybe_unused]] static NSColor* CCPair(NSColor* light, NSColor* dark) {
     return [NSColor colorWithName:nil dynamicProvider:^NSColor*(NSAppearance* appearance) {
         NSString* best = [appearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
         return [best isEqualToString:NSAppearanceNameDarkAqua] ? dark : light;
@@ -106,6 +106,8 @@ static NSColor* CCThemeColor(unsigned c) { return CCRGB(int(c >> 16), int((c >> 
 @property(nonatomic) BOOL checked;
 @property(nonatomic, strong) NSColor* paper;
 @property(nonatomic) BOOL primary;  // filled with the accent, picture and title
+@property(nonatomic, copy) NSString* statusHint;
+@property(nonatomic, copy) void (^onHover)(NSString* hint);
 @end
 @implementation CCFlatButton {
     BOOL _hover;
@@ -123,12 +125,20 @@ static NSColor* CCThemeColor(unsigned c) { return CCRGB(int(c >> 16), int((c >> 
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
     if (_area) [self removeTrackingArea:_area];
-    _area = [[NSTrackingArea alloc] initWithRect:self.bounds
-        options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInActiveApp owner:self userInfo:nil];
+    _area = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+        options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInActiveApp | NSTrackingInVisibleRect owner:self userInfo:nil];
     [self addTrackingArea:_area];
 }
-- (void)mouseEntered:(NSEvent*)event { _hover = YES; self.needsDisplay = YES; }
-- (void)mouseExited:(NSEvent*)event { _hover = NO; self.needsDisplay = YES; }
+- (void)mouseEntered:(NSEvent*)event {
+    _hover = YES;
+    self.needsDisplay = YES;
+    if (self.onHover) self.onHover(self.statusHint ?: self.toolTip);
+}
+- (void)mouseExited:(NSEvent*)event {
+    _hover = NO;
+    self.needsDisplay = YES;
+    if (self.onHover) self.onHover(nil);
+}
 - (void)drawRect:(NSRect)dirty {
     NSColor* paper = self.paper ?: CCFaceColor();
     const BOOL on = self.checked || self.highlighted;
@@ -263,6 +273,7 @@ static NSColor* CCThemeColor(unsigned c) { return CCRGB(int(c >> 16), int((c >> 
 @property(nonatomic) BOOL listMode;
 @property(nonatomic, readonly) NSInteger selectedIndex;
 @property(nonatomic, copy) void (^opened)(NSInteger index);  // double-click
+@property(nonatomic, copy) void (^onSelect)(NSInteger index);  // single-click
 @property(nonatomic, copy) NSMenu* (^menuFor)(NSInteger index);  // right-click
 - (void)showNames:(NSArray<NSString*>*)names pictures:(NSArray<NSImage*>*)pictures marks:(NSArray<NSImage*>*)marks
             plain:(NSIndexSet*)plain away:(NSIndexSet*)away;
@@ -318,6 +329,7 @@ static NSColor* CCThemeColor(unsigned c) { return CCRGB(int(c >> 16), int((c >> 
     _selected = sender.title;
     _selectedIndex = sender.tag;
     for (CCMemberCell* cell in self.subviews) cell.checked = cell == sender;
+    if (self.onSelect) self.onSelect(_selectedIndex);
 }
 - (void)arrange {
     const CGFloat width = NSWidth(self.enclosingScrollView ? self.enclosingScrollView.contentView.bounds : self.bounds);
@@ -506,6 +518,7 @@ static NSColor* CCThemeColor(unsigned c) { return CCRGB(int(c >> 16), int((c >> 
 @property(nonatomic, copy) void (^recolour)(void);  // the system turned light or dark
 @property(nonatomic, strong) CCPanelView *toolbar, *tabs, *statusBar;
 @property(nonatomic, strong) CCFrameView *conversation, *say, *members, *body;
+@property(nonatomic, strong) NSView* notice;
 @property(nonatomic, strong) NSArray<NSView*>* toolItems;  // buttons; NSNull-free, separators are plain views
 @property(nonatomic, strong) NSTextField *status, *security, *count, *lag;
 @property(nonatomic) BOOL showsSide, textMode, hidesMembers;
@@ -545,6 +558,7 @@ static NSColor* CCThemeColor(unsigned c) { return CCRGB(int(c >> 16), int((c >> 
     self.toolbar.frame = NSMakeRect(0, 0, width, toolHeight);
     CGFloat x = 6;
     for (NSView* item in self.toolItems) {
+        if (item.hidden) continue;
         if ([item isKindOfClass:NSButton.class]) {
             NSButton* button = (NSButton*)item;
             button.image.size = NSMakeSize(icon, icon);
@@ -568,7 +582,10 @@ static NSColor* CCThemeColor(unsigned c) { return CCRGB(int(c >> 16), int((c >> 
     const CGFloat body = std::max<CGFloat>(0, bottom - top), inner = width - 4;
     const CGFloat left = self.showsSide ? std::round(inner * _leftShare) : inner;
     const CGFloat say = std::min(_sayHeight, body / 2);
-    self.conversation.frame = NSMakeRect(2, top, left, std::max<CGFloat>(0, body - say - 4));
+    const CGFloat noteH = self.notice && !self.notice.hidden ? 20 : 0;
+    const CGFloat noteGap = noteH > 0 ? noteH + 2 : 0;
+    self.conversation.frame = NSMakeRect(2, top, left, std::max<CGFloat>(0, body - say - noteGap - 4));
+    if (self.notice) self.notice.frame = NSMakeRect(2, bottom - say - noteH - 2, left, noteH);
     self.say.frame = NSMakeRect(2, bottom - say, left, say);
     const CGFloat sideX = 2 + left + 4, side = std::max<CGFloat>(0, width - sideX - 2);
     self.members.hidden = !self.showsSide || self.hidesMembers;
@@ -580,7 +597,8 @@ static NSColor* CCThemeColor(unsigned c) { return CCRGB(int(c >> 16), int((c >> 
     if (self.plain) {  // a regular client: edge to edge, a narrow member list
         const CGFloat under = toolHeight + 29, floor = height - 24, list = self.showsSide && !self.hidesMembers ? 180 : 0;
         const CGFloat wide = width - (list > 0 ? list + 1 : 0);
-        self.conversation.frame = NSMakeRect(0, under, wide, std::max<CGFloat>(0, floor - under - 45));
+        self.conversation.frame = NSMakeRect(0, under, wide, std::max<CGFloat>(0, floor - under - noteGap - 45));
+        if (self.notice) self.notice.frame = NSMakeRect(0, floor - 44 - noteH - 1, wide, noteH);
         self.say.frame = NSMakeRect(0, floor - 44, wide, 44);
         self.members.frame = NSMakeRect(width - list, under, list, std::max<CGFloat>(0, floor - under));
         self.members.hidden = list == 0;

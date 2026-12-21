@@ -211,6 +211,8 @@ OBJS= $(VIEW_OBJ) $(NAV_OBJ) $(PAIR_OBJ) \
 	"$(INTDIR)\hashing.obj" \
 	"$(INTDIR)\script_process.obj" \
 	"$(INTDIR)\script_api.obj" \
+	"$(INTDIR)\script_sockets.obj" \
+	"$(INTDIR)\script_native.obj" \
 	"$(INTDIR)\MainFrm.obj" \
 	"$(INTDIR)\memblst.obj" \
 	"$(INTDIR)\mfcbind.obj" \
@@ -379,6 +381,12 @@ icchat_i.c icchat.h : base\icchat.idl
 
 "$(INTDIR)\script_api.obj" : ..\portable\script_api.cpp ..\portable\script_api.h
 	$(CPP) $(SCRIPT_PROJ) ..\portable\script_api.cpp
+
+"$(INTDIR)\script_sockets.obj" : ..\portable\script_sockets.cpp ..\portable\script_sockets.h ..\portable\scripting.h
+	$(CPP) $(SCRIPT_PROJ) ..\portable\script_sockets.cpp
+
+"$(INTDIR)\script_native.obj" : ..\portable\script_native.cpp ..\portable\script_native.h
+	$(CPP) $(SCRIPT_PROJ) ..\portable\script_native.cpp
 
 "$(INTDIR)\ircsock.obj" : ..\portable\ircv3.h
 

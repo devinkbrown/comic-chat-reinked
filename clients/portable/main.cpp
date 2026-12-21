@@ -3,6 +3,8 @@
 #include "floodguard.h"
 #include "scripting.h"
 #include "qt_dialogs.h"
+#include "armor_script_tls.h"
+#include <QSslConfiguration>
 #include "portable_help.h"
 #include <QDesktopServices>
 #include <QSystemTrayIcon>
@@ -480,6 +482,7 @@ public:
             auto* button = new QToolButton;
             button->setIcon(ClassicArt::uiIcon(glyph));
             button->setToolTip(tip);
+            button->setStatusTip(tip);
             button->setAutoRaise(true);
             button->setIconSize(QSize(18, 18));
             button->setFixedSize(28, 28);
@@ -488,9 +491,9 @@ public:
             balloons.append(button);
             return button;
         };
-        composeButton("glyphs/think", tr("Think"), [this] { sendAs(classic_wire::Mode::think); });
-        composeButton("icons/whisper", tr("Whisper: opens a query with the selected member"), [this] { whisperSelected(); });
-        composeButton("glyphs/action", tr("Action: say what you do"), [this] {
+        composeButton("glyphs/think", tr("Think — Show your message as a thought balloon"), [this] { sendAs(classic_wire::Mode::think); });
+        composeButton("icons/whisper", tr("Whisper — Open a private query with the selected member"), [this] { whisperSelected(); });
+        composeButton("glyphs/action", tr("Action — Describe what you do (/me)"), [this] {
             if (!input->toPlainText().trimmed().startsWith("/me ", Qt::CaseInsensitive)) {
                 QTextCursor start(input->document());
                 start.insertText("/me ");
@@ -1581,6 +1584,7 @@ private:
         auto make = [this](const char* glyph, const QString& text, const QString& tip) {
             auto* action = new QAction(ClassicArt::uiIcon(glyph), text, this);
             action->setToolTip(tip);
+            action->setStatusTip(tip);
             return action;
         };
         auto tool = [bar, make](const char* glyph, const QString& text, const QString& tip) {
@@ -1588,13 +1592,13 @@ private:
             bar->addAction(action);
             return action;
         };
-        auto *connectAction = tool("icons/notif", "Connect", tr("Connect"));
+        auto *connectAction = tool("icons/notif", "Connect", tr("Connect — Choose an IRC server and connect"));
         connect(connectAction, &QAction::triggered, this, [this] {
             showConnectDialog();
         });
-        auto* disconnectAction = tool("glyphs/unplug", tr("&Disconnect"), tr("Disconnect"));
+        auto* disconnectAction = tool("glyphs/unplug", tr("&Disconnect"), tr("Disconnect — Close the current server connection"));
         connect(disconnectAction, &QAction::triggered, this, [this] { disconnectNow(); });
-        auto *joinAction = tool("glyphs/enter", "Join channel", tr("Enter Room"));
+        auto *joinAction = tool("glyphs/enter", "Join channel", tr("Enter Room — Join an existing chat room"));
         connect(joinAction, &QAction::triggered, this, [this] {
             if (attachmentMode == AttachmentMode::resume) return;
             if (!registered) { statusBar()->showMessage("Connect and register before joining a channel"); return; }
@@ -1604,19 +1608,19 @@ private:
             if (!channel.startsWith('#') && !channel.startsWith('&')) channel.prepend('#');
             joinRoom(channel);
         });
-        auto* leaveAction = tool("glyphs/exit", tr("Leave channel"), tr("Leave Room"));
+        auto* leaveAction = tool("glyphs/exit", tr("Leave channel"), tr("Leave Room — Leave the current chat room"));
         connect(leaveAction, &QAction::triggered, this, [this] {
             if (front == Front::query) { closeQuery(queryOf(frontPeer)); return; }
             if (!registered || !joined || currentChannel.isEmpty()) { statusBar()->showMessage(tr("You are not in a channel")); return; }
             leaveRoom(activePage);
         });
-        auto* createAction = tool("glyphs/newroom", tr("&Create Room..."), tr("Create Room"));
+        auto* createAction = tool("glyphs/newroom", tr("&Create Room..."), tr("Create Room — Create and join a new chat room"));
         connect(createAction, &QAction::triggered, this, [this] { showCreateRoom(); });
         bar->addSeparator();
         // View: the original Comic Strip / Plain Text pair.
         auto* views=new QActionGroup(this);
-        comicViewAction=tool("glyphs/comic", tr("Comic strip"), tr("Comic Strip"));
-        textViewAction=tool("glyphs/textmode", tr("Plain text"), tr("Plain Text"));
+        comicViewAction=tool("glyphs/comic", tr("Comic strip"), tr("Comic Strip — View conversation as comic strip panels"));
+        textViewAction=tool("glyphs/textmode", tr("Plain text"), tr("Plain Text — View conversation as a classic IRC text log"));
         for (auto* a : {comicViewAction,textViewAction}) { a->setCheckable(true); views->addAction(a); }
         comicViewAction->setShortcut(QKeySequence(tr("Ctrl+Shift+C")));
         textViewAction->setShortcut(QKeySequence(tr("Ctrl+Shift+T")));
@@ -1624,39 +1628,42 @@ private:
         connect(comicViewAction,&QAction::triggered,this,[this]{ showTextView(false); });
         connect(textViewAction,&QAction::triggered,this,[this]{ showTextView(true); });
         bar->addSeparator();
-        auto* listAction = tool("glyphs/rooms", tr("Room &List..."), tr("Room List"));
+        auto* listAction = tool("glyphs/rooms", tr("Room &List..."), tr("Room List — Browse chat rooms on the server"));
         listAction->setShortcut(QKeySequence(tr("Ctrl+L")));
         connect(listAction, &QAction::triggered, this, [this] { showRoomList(); });
         bar->addSeparator();
         favoritesMenu = new QMenu(tr("F&avorites"), this);
         favoritesMenu->setIcon(ClassicArt::uiIcon("glyphs/favorites"));
-        favoritesMenu->menuAction()->setToolTip(tr("Favorites"));
+        favoritesMenu->menuAction()->setToolTip(tr("Favorites — Open or manage favorite chat rooms"));
+        favoritesMenu->menuAction()->setStatusTip(tr("Favorites — Open or manage favorite chat rooms"));
         connect(favoritesMenu, &QMenu::aboutToShow, this, [this] { fillFavorites(); });
         bar->addAction(favoritesMenu->menuAction());
         if (auto* button = qobject_cast<QToolButton*>(bar->widgetForAction(favoritesMenu->menuAction())))
             button->setPopupMode(QToolButton::InstantPopup);
         bar->addSeparator();
-        awayAction = tool("glyphs/coffee", tr("&Away"), tr("Away from Keyboard"));
+        awayAction = tool("glyphs/coffee", tr("&Away"), tr("Away from Keyboard — Mark yourself away or back"));
         awayAction->setCheckable(true);
         connect(awayAction, &QAction::triggered, this, [this] { toggleAway(); });
-        auto* whoisAction = tool("glyphs/profile", tr("Whois"), tr("Whois"));
+        auto* whoisAction = tool("glyphs/profile", tr("Whois"), tr("Whois — Look up server info for a member"));
         connect(whoisAction, &QAction::triggered, this, [this] {
             if (!registered) { statusBar()->showMessage(tr("Connect to a server first")); return; }
             memberAction("whois", personTarget(tr("Whois"), tr("Nickname to ask about:")));
         });
-        auto* ignoreAction = tool("glyphs/ignored", tr("Ignore"), tr("Ignore"));
+        auto* ignoreAction = tool("glyphs/ignored", tr("Ignore"), tr("Ignore — Mute or unmute messages from a member"));
         connect(ignoreAction, &QAction::triggered, this, [this] {
             if (!registered) { statusBar()->showMessage(tr("Connect to a server first")); return; }
             memberAction("ignore", personTarget(tr("Ignore"), tr("Nickname to ignore, or to stop ignoring:")));
         });
-        auto* queryAction = tool("glyphs/private", tr("&Query"), tr("Query"));
+        auto* queryAction = tool("glyphs/private", tr("&Query"), tr("Query — Start a private chat window with a member"));
         connect(queryAction, &QAction::triggered, this, [this] {
             if (!registered) { statusBar()->showMessage(tr("Connect to a server first")); return; }
             whisperSelected();
         });
 #ifdef COMIC_CHAT_MULTIMEDIA
-        bar->addSeparator();
-        callAction = tool("glyphs/call", tr("Room call"), tr("Room Call"));
+        callSeparatorAction = bar->addSeparator();
+        callAction = tool("glyphs/call", tr("Room call"), tr("Room Call — Start or join a voice/video call in this room"));
+        callSeparatorAction->setVisible(false);
+        callAction->setVisible(false);
         connect(callAction, &QAction::triggered, this, [this] {
             if (mediaCall) { mediaCall->raise(); mediaCall->activateWindow(); return; }
             if (!canCall(currentChannel)) {
@@ -1733,8 +1740,9 @@ private:
         backdrop->hide();
         backdrop->setObjectName("backdropChooser");
         backdrop->addItems(canvas->backdrops());
-        backdrop->setCurrentText("room");
+        backdrop->setCurrentText(QSettings().value("backdrop", "room").toString());
         connect(backdrop, &QComboBox::currentTextChanged, this, [this](const QString& name) {
+            QSettings().setValue("backdrop", name);
             forEachCanvas([&](ComicCanvas& comic) { comic.setBackdrop(name); });
         });
         markReadAction = make("glyphs/check", tr("Mark channel read"), tr("Mark channel read"));
@@ -1917,6 +1925,53 @@ private:
         };
         addTextTheme(tr("Automatic"), "auto");
         for (const auto& t : comic_native::kTextThemes) addTextTheme(QString::fromUtf8(t.name), QString::fromUtf8(t.id));
+        auto* artPickerAction = view->addAction(tr("Character && &Background…"));
+        artPickerAction->setObjectName("characterBackdropAction");
+        connect(artPickerAction, &QAction::triggered, this, [this] {
+            forEachCanvas([](ComicCanvas& comic) { comic.refreshArt(); });
+            const QString savedChar = QSettings().value("character", canvas->localAvatarName()).toString();
+            CharacterBackdropDialog dlg(
+                this,
+                canvas->artwork().avatars,
+                canvas->backdrops(),
+                savedChar,
+                canvas->currentBackdrop(),
+                [this](const QString& av, const QString& bg, int emotion, const QSize& sz) {
+                    const qreal dpr = devicePixelRatioF();
+                    QPixmap pm((sz * dpr).expandedTo(QSize(1, 1)));
+                    pm.setDevicePixelRatio(dpr);
+                    pm.fill(QColor(0xf4, 0xee, 0xdd));
+                    QPainter p(&pm);
+                    p.setRenderHint(QPainter::SmoothPixmapTransform);
+                    canvas->drawScenePreview(p, QRect(QPoint(0, 0), sz), av, bg, emotion);
+                    p.end();
+                    return pm;
+                },
+                [this](const QString& av) {
+                    const qreal dpr = devicePixelRatioF();
+                    QPixmap pm(QSize(28, 28) * dpr);
+                    pm.setDevicePixelRatio(dpr);
+                    pm.fill(QColor(0xf4, 0xee, 0xdd));
+                    QPainter p(&pm);
+                    p.setRenderHint(QPainter::SmoothPixmapTransform);
+                    canvas->drawCharacter(p, QRect(0, 0, 28, 28), av, -1);
+                    p.end();
+                    return QIcon(pm);
+                });
+            if (dlg.exec() != QDialog::Accepted) return;
+            const QString ch = dlg.selectedCharacter();
+            const QString bg = dlg.selectedBackdrop();
+            if (!ch.isEmpty()) {
+                QSettings().setValue("character", ch);
+                forEachCanvas([&](ComicCanvas& comic) { comic.selectLocalAvatar(ch); });
+                lastPoseAvatar = ch;
+            }
+            if (!bg.isEmpty()) {
+                QSettings().setValue("backdrop", bg);
+                backdropBox->setCurrentText(bg);
+                forEachCanvas([&](ComicCanvas& comic) { comic.setBackdrop(bg); });
+            }
+        });
         auto* backdrops = view->addMenu(tr("Back&drop"));
         connect(backdrops, &QMenu::aboutToShow, this, [this, backdrops] {
             backdrops->clear();
@@ -2908,6 +2963,11 @@ private:
         else  // Status: commands, offline too until you have connected once.
             ready = serverName.isEmpty() || (live && (pendingChannel.isEmpty() || !pages.isEmpty()));
         setComposerEnabled(ready);
+        if (callAction) {
+            const bool onyx = registered && roomPolicy.active();
+            callAction->setVisible(onyx);
+            if (callSeparatorAction) callSeparatorAction->setVisible(onyx);
+        }
     }
 
     bool maySendTo(std::string_view channel) {
@@ -4214,7 +4274,8 @@ private:
     }
     void messageMenu(QMenu& menu, const TextTranscript::Entry& entry) {
         messageTagMenu(menu, entry);
-        addScriptMenu(menu, joined ? "channel" : "status");
+        if (front == Front::query) addScriptMenu(menu, "query", {frontPeer.toStdString()});
+        else addScriptMenu(menu, joined ? "channel" : "status");
     }
     void messageTagMenu(QMenu& menu, const TextTranscript::Entry& entry) {
         if (!roomTagsAvailable() || !tagSafeId(entry.id)) return;
@@ -4486,8 +4547,11 @@ private:
         if (registered) {
             client.network = (networkName.isEmpty() ? serverName : networkName).toStdString();
             if (!useTls) client.security = "not encrypted";
-            else if (armor && !armor->protection().isEmpty())
-                client.security = armor->protection().toStdString() + (armor->postQuantum() ? ", post-quantum" : "");
+            else if (armor && !armor->protection().isEmpty()) {
+                const QString prot = armor->protection();
+                client.security = prot.toStdString() +
+                    (armor->postQuantum() && !prot.contains(QStringLiteral("post-quantum")) ? ", post-quantum" : "");
+            }
             else client.security = "TLS";
             if (connectedClock.isValid()) client.connectedSeconds = connectedClock.elapsed() / 1000;
             client.bytesIn = statBytesIn;
@@ -5040,6 +5104,7 @@ private:
     EmotionWheel *wheel = nullptr;
     QHBoxLayout *composeTools = nullptr;
     QAction *callAction = nullptr;
+    QAction *callSeparatorAction = nullptr;
     bool textModeOn = false;
     classic_wire::Mode composeMode = classic_wire::Mode::say;
     std::optional<SavedServer> connectPreset;
@@ -5186,11 +5251,60 @@ private:
         bool connected() const override { return online(); }
         std::vector<comic_script::Member> members(const std::string& channel) const override {
             std::vector<comic_script::Member> out;
-            for (const auto& nick : w.session.members(channel)) out.push_back({nick, {}});
+            for (const auto& nick : w.session.members(channel)) {
+                const char sym = w.session.symbol(channel, nick);
+                out.push_back({nick, sym ? std::string(1, sym) : std::string()});
+            }
             return out;
+        }
+        std::string topic(const std::string&) const override { return w.roomTopic.toStdString(); }
+        bool prompt(const comic_script::PromptSpec& spec, comic_script::PromptResult& res) override {
+            const QString title = QString::fromStdString(spec.title.empty() ? "Script Input" : spec.title);
+            const QString text = QString::fromStdString(spec.prompt);
+            if (spec.edit || spec.password) {
+                bool ok = false;
+                const QString ans = QInputDialog::getText(&w, title, text,
+                    spec.password ? QLineEdit::Password : QLineEdit::Normal,
+                    QString::fromStdString(spec.initial), &ok);
+                res.accepted = ok;
+                res.cancelled = !ok;
+                res.text = ans.toStdString();
+                return true;
+            }
+            if (spec.yesNo || spec.yesNoCancel) {
+                auto btns = spec.yesNoCancel ? (QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel)
+                                             : (QMessageBox::Yes | QMessageBox::No);
+                const auto r = QMessageBox::question(&w, title, text, btns);
+                res.cancelled = (r == QMessageBox::Cancel);
+                res.accepted = (r == QMessageBox::Yes);
+                return true;
+            }
+            const auto r = QMessageBox::information(&w, title, text,
+                spec.okCancel ? (QMessageBox::Ok | QMessageBox::Cancel) : QMessageBox::Ok);
+            res.cancelled = (r == QMessageBox::Cancel);
+            res.accepted = (r == QMessageBox::Ok);
+            return true;
+        }
+        bool openDialog(const comic_script::DialogSpec& spec, comic_script::DialogCallback cb) override {
+            return w.scriptDialogs.open(spec, std::move(cb));
+        }
+        void updateDialog(const std::string& name, const comic_script::DialogControl& c) override {
+            w.scriptDialogs.update(name, c);
+        }
+        void closeDialog(const std::string& name) override { w.scriptDialogs.close(name); }
+        std::unique_ptr<comic_script::TlsSocketOps> createTlsSocket() override {
+            return std::make_unique<comic_script::ArmorScriptTls>([] {
+                std::vector<std::string> roots;
+                for (const auto& cert : QSslConfiguration::defaultConfiguration().caCertificates()) {
+                    const QByteArray der = cert.toDer();
+                    if (!der.isEmpty()) roots.emplace_back(der.constData(), size_t(der.size()));
+                }
+                return roots;
+            });
         }
         std::string clientVersion() const override { return COMIC_CHAT_PRODUCT_VERSION " (Qt)"; }
     };
+    ScriptDialogHost scriptDialogs{this};
     ScriptHost scriptHost{*this};
     std::unique_ptr<comic_script::Manager> scripts;
     QTimer scriptTimer;

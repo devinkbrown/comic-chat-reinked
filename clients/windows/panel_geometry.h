@@ -158,7 +158,9 @@ Camera layoutBodies(std::span<Body> bodies, int panelWidth, int panelHeight, Zoo
             total += body.width;
         }
     } else if (total && maxHead && zoomEnabled()) {
-        zoom = (std::min)(static_cast<double>(panelWidth) / total, maxHeight / (maxHead * 1.2));
+        // Keep close-ups subtle so characters' torsos, arms and gestures stay framed.
+        constexpr double maxCloseUpZoom = 1.25;
+        zoom = (std::min)({static_cast<double>(panelWidth) / total, maxHeight / (maxHead * 1.2), maxCloseUpZoom});
         if (zoom < 1.1) zoom = 1.0;
         total = 0;
         for (auto& body : bodies) {

@@ -99,6 +99,9 @@ public:
     // opaque backdrop, so pass the colour the picture will sit on.
     Image character(const std::string& avatar, int emotion, int width, int height, double scale,
                     std::uint32_t background = 0xffffffff);
+    // Combined character + background preview panel for pickers.
+    Image scenePreview(const std::string& avatar, const std::string& backdropName, int emotion,
+                       int width, int height, double scale);
     // Toolbar and wheel glyphs from the remastered art, such as "glyphs/happy".
     Image icon(const std::string& name, int size, double scale);
     // The application icon.

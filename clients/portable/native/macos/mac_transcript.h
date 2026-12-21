@@ -26,11 +26,14 @@ static NSColor* CCHex(unsigned c) {
 }
 // The person a run of text names, for its menu and double-click.
 static NSString* const CCNickAttribute = @"CCNick";
+// The IRCv3 msgid of a message line, for Reply / React / Edit / Remove menus.
+static NSString* const CCMsgIdAttribute = @"CCMsgId";
 
 @interface CCRecord : NSObject
-@property(nonatomic) BOOL message, action, mine, mention;
+@property(nonatomic) BOOL message, action, mine, mention, edited;
 @property(nonatomic) CCLine kind;
-@property(nonatomic, copy) NSString *nick, *rank, *text;
+@property(nonatomic, copy) NSString *nick, *rank, *text, *msgId, *replyQuote;
+@property(nonatomic, strong) NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* reactions;
 @property(nonatomic, strong) NSDate* time;
 @end
 @implementation CCRecord
@@ -42,6 +45,13 @@ static NSString* const CCNickAttribute = @"CCNick";
 // text carries the IRC formatting codes; the Comic Chat annotation is gone.
 - (void)message:(NSString*)nick text:(NSString*)text action:(BOOL)action
              me:(NSString*)me rank:(NSString*)rank time:(NSDate*)time;
+- (void)message:(NSString*)nick text:(NSString*)text action:(BOOL)action
+             me:(NSString*)me rank:(NSString*)rank time:(NSDate*)time
+          msgId:(NSString*)msgId replyQuote:(NSString*)replyQuote;
+- (CCRecord*)recordForId:(NSString*)msgId;
+- (BOOL)editId:(NSString*)msgId text:(NSString*)text;
+- (BOOL)reactId:(NSString*)msgId nick:(NSString*)nick emoji:(NSString*)emoji add:(BOOL)add;
+- (BOOL)removeId:(NSString*)msgId;
 // One event line. A notice's text starts with "-sender- ".
 - (void)line:(CCLine)kind text:(NSString*)text;
 - (void)clear;
@@ -235,7 +245,25 @@ static const int CCNickWidth = 14, CCNickEnd = 21, CCTextStart = 23;
             [self putName:shown full:r.nick style:who into:row];
             [self put:@"\t" style:who into:row];
         }
+        if (r.replyQuote.length) {
+            NSDictionary* quoteStyle = [self style:t.muted size:size - 1 weight:NSFontWeightRegular];
+            [self put:[NSString stringWithFormat:@"↪ %@  ", r.replyQuote] style:quoteStyle into:row];
+        }
         [self putText:r.text base:base into:row];
+        if (r.edited) {
+            [self put:@" (edited)" style:[self style:t.muted size:size - 1.5 weight:NSFontWeightRegular] into:row];
+        }
+        if (r.reactions.count) {
+            NSArray<NSString*>* keys = [r.reactions.allKeys sortedArrayUsingSelector:@selector(compare:)];
+            for (NSString* emoji in keys) {
+                NSArray<NSString*>* whoReacted = r.reactions[emoji];
+                if (!whoReacted.count) continue;
+                NSMutableDictionary* badge = [[self style:t.accent size:size - 1 weight:NSFontWeightRegular] mutableCopy];
+                badge[NSToolTipAttributeName] = [whoReacted componentsJoinedByString:@", "];
+                [self put:[NSString stringWithFormat:@"  [%@ %lu]", emoji, (unsigned long)whoReacted.count] style:badge into:row];
+            }
+        }
+        if (r.msgId.length) [row addAttribute:CCMsgIdAttribute value:r.msgId range:NSMakeRange(0, row.length)];
     } else {
         unsigned colour = t.event, mark = t.muted;
         NSString* sign = @"--";
@@ -310,12 +338,19 @@ static const int CCNickWidth = 14, CCNickEnd = 21, CCTextStart = 23;
 }
 - (void)message:(NSString*)nick text:(NSString*)text action:(BOOL)action
              me:(NSString*)me rank:(NSString*)rank time:(NSDate*)time {
+    [self message:nick text:text action:action me:me rank:rank time:time msgId:nil replyQuote:nil];
+}
+- (void)message:(NSString*)nick text:(NSString*)text action:(BOOL)action
+             me:(NSString*)me rank:(NSString*)rank time:(NSDate*)time
+          msgId:(NSString*)msgId replyQuote:(NSString*)replyQuote {
     CCRecord* r = [[CCRecord alloc] init];
     r.message = YES;
     r.action = action;
     r.nick = nick ?: @"";
     r.rank = rank;
     r.text = text ?: @"";
+    r.msgId = msgId.length ? msgId : nil;
+    r.replyQuote = replyQuote.length ? replyQuote : nil;
     r.time = time ?: NSDate.date;
     r.mine = me && nick && [nick caseInsensitiveCompare:me] == NSOrderedSame;
     if (!r.mine && me.length) {
@@ -324,6 +359,53 @@ static const int CCNickWidth = 14, CCNickEnd = 21, CCTextStart = 23;
         r.mention = [text rangeOfString:pattern options:NSRegularExpressionSearch | NSCaseInsensitiveSearch].location != NSNotFound;
     }
     [self add:r];
+}
+- (CCRecord*)recordForId:(NSString*)msgId {
+    if (!msgId.length) return nil;
+    for (CCRecord* r in _records.reverseObjectEnumerator)
+        if (r.msgId && [r.msgId isEqualToString:msgId]) return r;
+    return nil;
+}
+- (BOOL)editId:(NSString*)msgId text:(NSString*)text {
+    CCRecord* r = [self recordForId:msgId];
+    if (!r) return NO;
+    r.text = text ?: @"";
+    r.edited = YES;
+    [self redraw];
+    return YES;
+}
+- (BOOL)reactId:(NSString*)msgId nick:(NSString*)nick emoji:(NSString*)emoji add:(BOOL)add {
+    CCRecord* r = [self recordForId:msgId];
+    if (!r || !nick.length || !emoji.length) return NO;
+    if (!r.reactions) r.reactions = [NSMutableDictionary dictionary];
+    NSMutableArray<NSString*>* who = r.reactions[emoji];
+    if (add) {
+        if (!who) { who = [NSMutableArray array]; r.reactions[emoji] = who; }
+        for (NSString* existing in who)
+            if ([existing caseInsensitiveCompare:nick] == NSOrderedSame) return NO;
+        [who addObject:nick];
+    } else if (who) {
+        NSIndexSet* matches = [who indexesOfObjectsPassingTest:^BOOL(NSString* obj, NSUInteger, BOOL*) {
+            return [obj caseInsensitiveCompare:nick] == NSOrderedSame;
+        }];
+        if (!matches.count) return NO;
+        [who removeObjectsAtIndexes:matches];
+        if (!who.count) [r.reactions removeObjectForKey:emoji];
+    } else {
+        return NO;
+    }
+    [self redraw];
+    return YES;
+}
+- (BOOL)removeId:(NSString*)msgId {
+    if (!msgId.length) return NO;
+    NSUInteger idx = [_records indexOfObjectWithOptions:NSEnumerationReverse passingTest:^BOOL(CCRecord* r, NSUInteger, BOOL*) {
+        return r.msgId && [r.msgId isEqualToString:msgId];
+    }];
+    if (idx == NSNotFound) return NO;
+    [_records removeObjectAtIndex:idx];
+    [self redraw];
+    return YES;
 }
 - (void)line:(CCLine)kind text:(NSString*)text {
     if (!text.length) return;
@@ -339,9 +421,17 @@ static const int CCNickWidth = 14, CCNickEnd = 21, CCTextStart = 23;
 // Right-click on a name gives the member menu; double-click opens a query.
 @interface CCChatText : NSTextView
 @property(nonatomic, copy) NSMenu* (^menuForName)(NSString* name);  // nil: not a person
+@property(nonatomic, copy) NSMenu* (^menuForMessage)(NSString* msgId);  // nil: no message actions
+@property(nonatomic, copy) NSMenu* (^menuForBackground)(void);  // context menu on empty transcript space
 @property(nonatomic, copy) void (^openName)(NSString* name);
 @end
 @implementation CCChatText
+- (NSString*)msgIdAt:(NSEvent*)event {
+    const NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    const NSUInteger at = [self characterIndexForInsertionAtPoint:p];
+    if (at >= self.string.length) return nil;
+    return [self.textStorage attribute:CCMsgIdAttribute atIndex:at effectiveRange:nil];
+}
 - (NSString*)nameAt:(NSEvent*)event {
     const NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
     const NSUInteger at = [self characterIndexForInsertionAtPoint:p];
@@ -362,8 +452,23 @@ static const int CCNickWidth = 14, CCNickEnd = 21, CCTextStart = 23;
 }
 - (NSMenu*)menuForEvent:(NSEvent*)event {
     NSString* word = [self nameAt:event];
+    NSString* msgId = [self msgIdAt:event];
+    // Right-clicking directly on a nick keeps the member menu; otherwise offer message actions.
+    const NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    const NSUInteger at = [self characterIndexForInsertionAtPoint:p];
+    const BOOL onNickCol = at < self.string.length && [self.textStorage attribute:CCNickAttribute atIndex:at effectiveRange:nil] != nil;
+    if (onNickCol && word && self.menuForName) {
+        if (NSMenu* m = self.menuForName(word)) return m;
+    }
+    if (msgId && self.menuForMessage) {
+        if (NSMenu* m = self.menuForMessage(msgId)) return m;
+    }
     NSMenu* menu = word && self.menuForName ? self.menuForName(word) : nil;
-    return menu ?: [super menuForEvent:event];
+    if (menu) return menu;
+    if (self.menuForBackground) {
+        if (NSMenu* bg = self.menuForBackground()) return bg;
+    }
+    return [super menuForEvent:event];
 }
 - (void)mouseDown:(NSEvent*)event {
     if (event.clickCount == 2) {

@@ -1,6 +1,7 @@
 """Build the Comic Chat ArmorTLS shared library with the pinned Zig compiler."""
 
 import argparse
+import os
 import platform
 import subprocess
 from pathlib import Path
@@ -23,6 +24,14 @@ def main():
     args.output.parent.mkdir(parents=True, exist_ok=True)
     cmd = [args.zig, "build-lib", "-O", "ReleaseSafe", "--name", "comic_chat_armor"]
     cmd.extend(["-static", "-fcompiler-rt", "-fPIC"] if args.static else ["-dynamic"])
+    if not args.target and target == "macos":
+        native_arch = {"arm64": "aarch64", "aarch64": "aarch64", "x86_64": "x86_64", "amd64": "x86_64"}.get(platform.machine().lower())
+        mac_ver = os.environ.get("MACOSX_DEPLOYMENT_TARGET", "").strip()
+        if not mac_ver:
+            raw_ver = platform.mac_ver()[0]
+            mac_ver = f"{raw_ver.split('.')[0]}.0" if raw_ver else ""
+        if native_arch and mac_ver:
+            args.target = f"{native_arch}-macos.{mac_ver}"
     if not args.target and args.static and target == "windows":
         native_arch = {"amd64": "x86_64", "x86": "x86", "arm64": "aarch64"}.get(platform.machine().lower())
         if native_arch is None:

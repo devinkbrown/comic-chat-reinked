@@ -42,6 +42,7 @@ class ProtectedRoom : public QDialog {
     bool matches(QByteArray name) const { return !selected.isEmpty() && members.canonical(name) == selected; }
     bool submit(QByteArrayView encoded);
     QByteArray sealValidated(QByteArrayView encoded);
+    using QDialog::open;
     QByteArray open(const ircv3::Message &);
     void remember(const ircv3::Message &, bool matchedHistory = false, bool opened = false);
     void openStored();

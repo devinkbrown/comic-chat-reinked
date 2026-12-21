@@ -297,8 +297,9 @@ void IrcSession::handleTls(const char* error, const void* output) {
         const bool known = cc_armor_session_info(tls_, &group, &suite) == 1;
         const char* text = known ? cc_armor_describe(group, suite) : nullptr;
         const std::string protection = text ? text : "TLS 1.3";
-        protection_ = protection + (known && group == 0x11EC ? ", post-quantum" : "");
-        if (events_.secured) events_.secured(protection, !options_.insecure, known && group == 0x11EC);
+        const bool pq = known && cc_armor_group_is_post_quantum(group);
+        protection_ = protection + (pq && protection.find("post-quantum") == std::string::npos ? ", post-quantum" : "");
+        if (events_.secured) events_.secured(protection, !options_.insecure, pq);
         if (events_.status)
             events_.status((options_.insecure ? "Encrypted, certificate not checked (SHA-256 " + serverFp_ + "): "
                             : !options_.pinned.empty() ? std::string("Encrypted, trusted certificate: ")

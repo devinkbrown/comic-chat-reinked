@@ -10,7 +10,15 @@ fn trapInvariant(_: []const u8, _: ?usize) noreturn {
 }
 pub const panic = if (builtin.os.tag == .windows) std.debug.simple_panic else std.debug.FullPanic(trapInvariant);
 const tls = @import("onyx/src/crypto/tls_client.zig");
+const supported_groups = @import("onyx/src/proto/supported_groups.zig");
 const client_identity = @import("client_identity.zig");
+const default_hybrid_groups = [_]supported_groups.NamedGroup{
+    .x25519mlkem768,
+    .x25519,
+    .secp256r1,
+    .secp256r1mlkem768,
+    .secp384r1mlkem1024,
+};
 const mem = std.heap.page_allocator;
 const Bytes = extern struct {
     data: ?[*]const u8 = null,
@@ -132,6 +140,8 @@ fn create(host: Bytes, roots: ?[*]const Bytes, count: usize, now: i64, system: c
     c.* = .{ .anchors = arena, .engine = try tls.Client.init(mem, .{
         .server_name = name,
         .trust_anchors = anchors,
+        .groups = &default_hybrid_groups,
+        .initial_share_count = 3,
         .now_unix_seconds = now,
         .windows_chain_policy = system != 0,
     }) };
@@ -211,8 +221,8 @@ export fn cc_armor_allow_unverified(c: *Client) ErrorName {
 /// e.g. 0x11EC X25519MLKEM768 and 0x1302 TLS_AES_256_GCM_SHA384).
 export fn cc_armor_session_info(c: *Client, group: *u16, suite: *u16) c_int {
     const chosen = c.engine.selected_suite orelse return 0;
-    if (c.engine.selected_group == 0) return 0;
-    group.* = c.engine.selected_group;
+    const g = c.engine.negotiatedGroup() orelse return 0;
+    group.* = g.toInt();
     suite.* = @intFromEnum(chosen);
     return 1;
 }
@@ -220,8 +230,14 @@ export fn cc_armor_session_info(c: *Client, group: *u16, suite: *u16) c_int {
 export fn cc_armor_describe(group: u16, suite: u16) ?[*:0]const u8 {
     const groups = [_]struct { id: u16, name: []const u8 }{
         .{ .id = 0x11EC, .name = "X25519MLKEM768 (post-quantum)" },
+        .{ .id = 0x11EB, .name = "SecP256r1MLKEM768 (post-quantum)" },
+        .{ .id = 0x11ED, .name = "SecP384r1MLKEM1024 (post-quantum)" },
+        .{ .id = 0x0200, .name = "ML-KEM-512 (post-quantum)" },
+        .{ .id = 0x0201, .name = "ML-KEM-768 (post-quantum)" },
+        .{ .id = 0x0202, .name = "ML-KEM-1024 (post-quantum)" },
         .{ .id = 0x001D, .name = "X25519" },
         .{ .id = 0x0017, .name = "P-256" },
+        .{ .id = 0x0018, .name = "P-384" },
     };
     const suites = [_]struct { id: u16, name: []const u8 }{
         .{ .id = 0x1302, .name = "AES-256-GCM" },

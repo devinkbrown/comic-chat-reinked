@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Devin Brown <112290843+devinkbrown@users.noreply.github.com>
+// SPDX-FileCopyrightText: 2026 Devin Brown <devin.kyle.brown@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! TLS 1.3 `signature_algorithms` extension inner codec (RFC 8446 §4.2.3).
@@ -41,6 +41,17 @@ pub const SignatureScheme = enum(u16) {
     rsa_pss_rsae_sha256 = 0x0804,
     /// RSASSA-PKCS1-v1_5 with SHA-256.
     rsa_pkcs1_sha256 = 0x0401,
+    /// IANA TLS SignatureScheme registry, draft-ietf-tls-mldsa-06.
+    mldsa44 = 0x0904,
+    mldsa65 = 0x0905,
+    mldsa87 = 0x0906,
+    /// RFC 10073 / draft-ietf-tls-composite-mldsa.
+    mldsa44_ed25519_sha512 = 0x090a,
+    mldsa65_ed25519_sha512 = 0x090b,
+    mldsa44_ecdsa_p256_sha256 = 0x090c,
+    mldsa65_ecdsa_p256_sha512 = 0x090d,
+    mldsa65_ecdsa_p384_sha512 = 0x090e,
+    mldsa87_ecdsa_p384_sha512 = 0x090f,
     _,
 
     /// Wrap a raw wire `u16` as a `SignatureScheme` (total over the enum).

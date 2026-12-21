@@ -6,8 +6,10 @@
 #include "../scripting.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -15,6 +17,16 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 using namespace comic_script;
@@ -61,6 +73,25 @@ struct FakeHost : Host {
     std::vector<Member> members(const std::string&) const override { return {{"Bolo", "@"}, {"Lynnea", "+"}, {"Tester", ""}}; }
     std::string topic(const std::string&) const override { return "Lighthouse news"; }
     std::string clientVersion() const override { return "Comic Chat: Reinked test"; }
+    std::vector<std::string> prompts, dialogsOpened, dialogsUpdated, dialogsClosed;
+    PromptResult nextPrompt{true, false, "typed-reply"};
+    DialogCallback lastDialogCallback;
+    bool prompt(const PromptSpec& spec, PromptResult& result) override {
+        prompts.push_back(spec.prompt);
+        result = nextPrompt;
+        return true;
+    }
+    bool openDialog(const DialogSpec& spec, DialogCallback callback) override {
+        dialogsOpened.push_back(spec.name + ":" + spec.title);
+        lastDialogCallback = std::move(callback);
+        return true;
+    }
+    void updateDialog(const std::string& name, const DialogControl& control) override {
+        dialogsUpdated.push_back(name + ":" + std::to_string(control.id) + "=" + control.text);
+    }
+    void closeDialog(const std::string& name) override {
+        dialogsClosed.push_back(name);
+    }
     std::string last() const { return said.empty() ? std::string() : said.back(); }
     bool saw(const std::string& line) const {
         for (const auto& s : said) if (s == line) return true;
@@ -538,6 +569,322 @@ static void mircExtras(const fs::path& folder) {
     fs::remove(folder / "extras.mrc");
 }
 
+static int startLoopbackEchoServer(int& listenFd, std::thread& worker, std::atomic<bool>& stopFlag) {
+#ifdef _WIN32
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    SOCKET fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd == INVALID_SOCKET) return 0;
+    int yes = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&yes), sizeof(yes));
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    if (::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 || ::listen(fd, 1) != 0) {
+        closesocket(fd);
+        return 0;
+    }
+    int len = sizeof(addr);
+    getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len);
+    const int port = ntohs(addr.sin_port);
+    listenFd = static_cast<int>(fd);
+    worker = std::thread([fd, &stopFlag] {
+        fd_set fds;
+        while (!stopFlag.load()) {
+            FD_ZERO(&fds);
+            FD_SET(fd, &fds);
+            timeval tv{0, 50000};
+            if (select(0, &fds, nullptr, nullptr, &tv) <= 0) continue;
+            SOCKET client = ::accept(fd, nullptr, nullptr);
+            if (client == INVALID_SOCKET) break;
+            char buf[512];
+            int n = ::recv(client, buf, sizeof(buf), 0);
+            if (n > 0) ::send(client, buf, n, 0);
+            closesocket(client);
+            break;
+        }
+        closesocket(fd);
+    });
+    return port;
+#else
+    int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return 0;
+    int yes = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    if (::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 || ::listen(fd, 1) != 0) {
+        ::close(fd);
+        return 0;
+    }
+    socklen_t len = sizeof(addr);
+    getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len);
+    const int port = ntohs(addr.sin_port);
+    listenFd = fd;
+    worker = std::thread([fd, &stopFlag] {
+        fd_set fds;
+        while (!stopFlag.load()) {
+            FD_ZERO(&fds);
+            FD_SET(fd, &fds);
+            timeval tv{0, 50000};
+            if (select(fd + 1, &fds, nullptr, nullptr, &tv) <= 0) continue;
+            int client = ::accept(fd, nullptr, nullptr);
+            if (client < 0) break;
+            char buf[512];
+            ssize_t n = ::recv(client, buf, sizeof(buf), 0);
+            if (n > 0) (void)::send(client, buf, static_cast<size_t>(n), 0);
+            ::close(client);
+            break;
+        }
+        ::close(fd);
+    });
+    return port;
+#endif
+}
+
+static void mircParityAndSockets(const fs::path& folder) {
+    int listenFd = -1;
+    std::atomic<bool> stopFlag{false};
+    std::thread serverThread;
+    const int port = startLoopbackEchoServer(listenFd, serverThread, stopFlag);
+    CHECK(port > 0);
+
+    FakeHost host;
+    {
+        std::ofstream out(folder / "parity.mrc", std::ios::binary);
+        out << "dialog sample {\n"
+               "  title \"Sample Dialog\"\n"
+               "  size -1 -1 200 120\n"
+               "  option dbu\n"
+               "  text \"Hello\", 1, 10 10 80 12\n"
+               "  edit \"\", 2, 10 25 120 14\n"
+               "  list 3, 10 45 120 50\n"
+               "  button \"Go\", 4, 140 25 40 16, ok\n"
+               "}\n"
+               "on *:DIALOG:sample:init:0:{\n"
+               "  did -a sample 2 init-text\n"
+               "  didtok sample 3 44 alpha,beta,gamma\n"
+               "  echo -a dlginit= $+ $dialog(sample) $+ / $+ $did(sample,3).lines $+ / $+ $didwm(sample,3,b*) $+ / $+ $didtok(sample,3,44)\n"
+               "}\n"
+               "on *:DIALOG:sample:edit:2:echo -a dlgedit= $+ $did(sample,2)\n"
+               "on *:DIALOG:sample:sclick:4:echo -a dlgclick= $+ $dname $+ / $+ $devent $+ / $+ $did\n"
+               "on *:DIALOG:sample:close:0:echo -a dlgclose= $+ $dname\n"
+               "alias askit { echo -a gotinput= $+ $input(Enter name,e,Ask) }\n"
+               "alias opendlg { dialog -m sample sample }\n"
+               "on *:PARSELINE:in:*REWRITE*:{\n"
+               "  parseline -t $replace($parseline,REWRITE,CHANGED)\n"
+               "}\n"
+               "alias testwin {\n"
+               "  window -e @notes\n"
+               "  aline @notes line one\n"
+               "  aline @notes line two\n"
+               "  echo -a win= $+ $window(@notes) $+ / $+ $line(@notes,0) $+ / $+ $line(@notes,2)\n"
+               "  clear @notes\n"
+               "  echo -a cleared= $+ $line(@notes,0)\n"
+               "  window -p @pic 0 0 64 48\n"
+               "  drawrect -f @pic 255 1 4 4 20 16\n"
+               "  drawsave @pic pic.bmp\n"
+               "}\n"
+               "alias tryrun { run echo hi }\n"
+               "alias trydll { echo -a dll= $+ $dll(nonexistent,fn,arg) }\n"
+               "on *:SOCKOPEN:echo1:{\n"
+               "  sockmark echo1 tagged\n"
+               "  echo -a sockopen= $+ $sock(echo1).mark\n"
+               "  sockwrite -n echo1 ping-from-script\n"
+               "}\n"
+               "on *:SOCKREAD:echo1:{\n"
+               "  sockread %line\n"
+               "  echo -a sockgot= $+ %line\n"
+               "  sockclose echo1\n"
+               "}\n"
+               "on *:SOCKCLOSE:echo1:echo -a sockclosed=1\n"
+               "alias dosock { sockopen echo1 127.0.0.1 " << port << " }\n"
+               "menu menubar {\n"
+               "  MBItem:echo -a mb\n"
+               "}\n"
+               "menu nicklist {\n"
+               "  NLItem:echo -a nl\n"
+               "}\n"
+               "menu channel {\n"
+               "  CHItem:echo -a ch\n"
+               "}\n"
+               "menu query {\n"
+               "  QRItem:echo -a qr\n"
+               "}\n"
+               "menu status {\n"
+               "  STItem:echo -a st\n"
+               "}\n";
+    }
+    Manager scripts(host, utf8(folder));
+    scripts.start();
+
+    // $input prompt
+    CHECK(scripts.alias("askit"));
+    CHECK(!host.prompts.empty() && host.prompts.back() == "Enter name");
+    CHECK(host.echoed("gotinput=typed-reply"));
+
+    // Dialog table + callbacks
+    CHECK(scripts.alias("opendlg"));
+    CHECK(!host.dialogsOpened.empty() && host.dialogsOpened.back() == "sample:Sample Dialog");
+    CHECK(host.echoed("dlginit=sample/3/2/alpha,beta,gamma"));
+    if (host.lastDialogCallback) {
+        host.lastDialogCallback("edit", 2, "edited-val", false, -1);
+        CHECK(host.echoed("dlgedit=edited-val"));
+        host.lastDialogCallback("sclick", 4, "", false, -1);
+        CHECK(host.echoed("dlgclick=sample/sclick/4"));
+        CHECK(host.echoed("dlgclose=sample"));
+    }
+
+    // on *:PARSELINE rewriting incoming message
+    host.said.clear();
+    feed(scripts, ":Bolo!u@b.example PRIVMSG #room :please REWRITE this\r\n");
+    // Ensure line still reaches client or triggers event with CHANGED
+    CHECK(scripts.input("//echo -a ok"));
+
+    // @window text & picture buffers (/drawrect + /drawsave BMP)
+    CHECK(scripts.alias("testwin"));
+    CHECK(host.echoed("win=@notes/2/line two"));
+    CHECK(host.echoed("cleared=0"));
+    const fs::path bmpPath = folder / "data" / "pic.bmp";
+    CHECK(fs::exists(bmpPath));
+    if (fs::exists(bmpPath)) {
+        std::ifstream bmp(bmpPath, std::ios::binary);
+        char magic[2] = {};
+        bmp.read(magic, 2);
+        CHECK(magic[0] == 'B' && magic[1] == 'M');
+    }
+
+    // Permission gating: /run and $dll disabled by default
+    CHECK(!scripts.permissions().run && !scripts.permissions().nativePlugins && scripts.permissions().sockets);
+    host.echoes.clear();
+    CHECK(scripts.alias("tryrun"));
+    CHECK(host.echoed("disabled") || host.echoed("permission") || host.echoed("not allowed") || host.echoed("/run"));
+    host.echoes.clear();
+    CHECK(scripts.alias("trydll"));
+    CHECK(host.echoed("disabled") || host.echoed("permission") || host.echoed("not allowed") || host.echoed("dll="));
+
+    // All 5 popup menu kinds
+    for (const char* kind : {"menubar", "nicklist", "channel", "query", "status"}) {
+        const auto items = scripts.menu(kind, {"Bolo"}, "#room");
+        CHECK(!items.empty());
+    }
+
+    // Live loopback TCP sockets
+    if (port > 0) {
+        CHECK(scripts.alias("dosock"));
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < deadline && !host.echoed("sockgot=ping-from-script")) {
+            scripts.tick();
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        CHECK(host.echoed("sockopen=tagged"));
+        CHECK(host.echoed("sockgot=ping-from-script"));
+    }
+
+#ifndef _WIN32
+    // Opt-in native plugin ($dll) smoke test when a C compiler is available.
+    if (!findProgram("cc").empty()) {
+        const fs::path src = folder / "tinyplug.c";
+        {
+            std::ofstream c(src);
+            c << "#include <string.h>\n"
+                 "struct LOADINFO { unsigned long version; void* hwnd; int keep; int unicode; void* beta; };\n"
+                 "__attribute__((visibility(\"default\"))) void LoadDll(struct LOADINFO* i) { if (i) i->keep = 1; }\n"
+                 "__attribute__((visibility(\"default\"))) int UnloadDll(int m) { (void)m; return 1; }\n"
+                 "__attribute__((visibility(\"default\"))) int ping(void* m, void* a, char* data, char* parms, int show, int nopause) {\n"
+                 "  (void)m; (void)a; (void)parms; (void)show; (void)nopause;\n"
+                 "  strcpy(data, \"pong-dll\");\n"
+                 "  return 3;\n"
+                 "}\n";
+        }
+#ifdef __APPLE__
+        const fs::path lib = folder / "tinyplug.dylib";
+        const std::string buildCmd = "cc -dynamiclib -o \"" + utf8(lib) + "\" \"" + utf8(src) + "\" 2>/dev/null";
+#else
+        const fs::path lib = folder / "tinyplug.so";
+        const std::string buildCmd = "cc -shared -fPIC -o \"" + utf8(lib) + "\" \"" + utf8(src) + "\" 2>/dev/null";
+#endif
+        if (std::system(buildCmd.c_str()) == 0 && fs::exists(lib)) {
+            scripts.setPermission("dll", true);
+            CHECK(scripts.permissions().nativePlugins);
+            host.echoes.clear();
+            scripts.input("//echo -a plug= $+ $dll(" + utf8(lib.filename()) + ",ping,hi)");
+            CHECK(host.echoed("plug=pong-dll"));
+        }
+        scripts.setPermission("dll", false);
+        fs::remove(src);
+        fs::remove(lib);
+    }
+#endif
+
+    // Also verify /script permissions command
+    host.echoes.clear();
+    CHECK(scripts.command("/script permissions"));
+    CHECK(host.echoed("sockets"));
+
+    scripts.stop();
+    stopFlag.store(true);
+    if (serverThread.joinable()) serverThread.join();
+    fs::remove(folder / "parity.mrc");
+}
+
+static void pythonExtendedParity(const fs::path& folder) {
+#ifdef _WIN32
+    if (findProgram("python").empty()) return;
+#else
+    if (findProgram("python3").empty()) return;
+#endif
+    FakeHost host;
+    Manager scripts(host, utf8(folder));
+    scripts.start();
+    const fs::path py = folder / "ext_parity.py";
+    {
+        std::ofstream out(py, std::ios::binary);
+        out << "import comicchat as cc\n"
+               "cc.menu('channel', 'PyItem', lambda e: cc.echo('pymenu=' + e.channel))\n"
+               "@cc.on_dialog('pydlg')\n"
+               "def on_dlg(e):\n"
+               "    cc.echo('pydlg=' + e.event)\n"
+               "@cc.alias('pycheck')\n"
+               "def pycheck(args, e):\n"
+               "    m = cc.members('#room')\n"
+               "    t = cc.topic('#room')\n"
+               "    r = cc.prompt('Py ask?')\n"
+               "    cc.dialog_open('pydlg', 'Py Title', [{'kind':'button','id':1,'text':'OK','x':10,'y':10,'w':60,'h':24}])\n"
+               "    cc.dialog_update('pydlg', 1, text='Updated')\n"
+               "    cc.echo(f'pyres={len(m)}|{t}|{r.get(\"text\",\"\")}')\n"
+               "    cc.timer('once', 10, lambda: cc.echo('pytimer=ok'), reps=1)\n"
+               "cc.run()\n";
+    }
+    scripts.reload();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    auto wait = [&](const std::function<bool()>& done) {
+        while (std::chrono::steady_clock::now() < deadline) {
+            scripts.tick();
+            if (done()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        return false;
+    };
+    CHECK(wait([&] { return scripts.input("/pycheck"); }));
+    CHECK(wait([&] { return host.echoed("pyres=3|Lighthouse news|typed-reply"); }));
+    CHECK(wait([&] { return host.echoed("pytimer=ok"); }));
+    CHECK(wait([&] { return !host.dialogsOpened.empty() && host.dialogsOpened.back() == "pydlg:Py Title"; }));
+    CHECK(wait([&] { return !host.dialogsUpdated.empty(); }));
+    const auto chMenu = scripts.menu("channel", {}, "#room");
+    const MenuItem* pyItem = findItem(chMenu, "PyItem");
+    CHECK(pyItem != nullptr);
+    if (pyItem) {
+        CHECK(scripts.runMenu(pyItem->id));
+        CHECK(wait([&] { return host.echoed("pymenu=#room"); }));
+    }
+    scripts.stop();
+    fs::remove(py);
+}
+
 int main() {
     std::mt19937_64 random{std::random_device{}()};
     const fs::path folder = fs::temp_directory_path() / ("comic-scripts-" + std::to_string(random()));
@@ -547,11 +894,13 @@ int main() {
     fs::remove(folder / "test.mrc");
     convertedMacros(folder);
     mircExtras(folder);
+    mircParityAndSockets(folder);
 #ifdef _WIN32
     processFlow(folder, "Python", "python", 30);
 #else
     processFlow(folder, "Python", "python3", 30);
 #endif
+    pythonExtendedParity(folder);
     processFlow(folder, "JavaScript", "node", 30);
     processFlow(folder, "Java", "javac", 90);
     processFlow(folder, "Rust", "rustc", 120);

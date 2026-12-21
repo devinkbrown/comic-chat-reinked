@@ -35,6 +35,9 @@ jobs:
           mkdir release
           # Fixed names, so .../releases/latest/download/<name> always works.
           cp artifacts/comic-chat-macos/comic-chat-macos.dmg release/ComicChat-Reinked-macOS.dmg
+          cp artifacts/comic-chat-linux/ComicChat-Reinked-Linux-x86_64.tar.gz release/
+          cp artifacts/comic-chat-linux/ComicChat-Reinked-Linux-x86_64.deb release/
+          cp artifacts/comic-chat-freebsd/ComicChat-Reinked-FreeBSD-amd64.tar.gz release/
           cp artifacts/comic-chat-unofficial-modern-builds-*/*.zip release/
           cd release
           sha256sum * > SHA256SUMS.txt

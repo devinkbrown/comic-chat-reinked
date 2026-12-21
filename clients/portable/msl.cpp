@@ -6,6 +6,8 @@
 #include "msl.h"
 
 #include "hashing.h"
+#include "script_native.h"
+#include "script_sockets.h"
 
 #include <algorithm>
 #include <cctype>
@@ -583,6 +585,7 @@ struct MenuDef {
 struct Script {
     std::string name;
     std::vector<MenuDef> menus;
+    std::vector<DialogSpec> dialogs;
     std::vector<Alias> aliases;
     std::vector<Handler> handlers;
     std::vector<std::pair<std::string, bool>> groups;
@@ -733,10 +736,12 @@ Body parseBody(const std::string& text, int firstLine) {
 
 // Fields of "on level:EVENT:...:" after EVENT, before the commands.
 int fieldsAfter(const std::string& event) {
-    static const std::set<std::string> two = {"TEXT", "ACTION", "NOTICE"};
+    static const std::set<std::string> three = {"DIALOG"};
+    static const std::set<std::string> two = {"TEXT", "ACTION", "NOTICE", "PARSELINE"};
     static const std::set<std::string> none = {"QUIT", "NICK", "CONNECT", "DISCONNECT", "START", "EXIT", "LOAD",
                                                "UNLOAD", "LOGON", "CONNECTFAIL", "ACTIVE", "APPACTIVE", "BACK",
                                                "PING", "PONG", "USERMODE", "NOTIFY", "UNOTIFY"};
+    if (three.count(event)) return 3;
     if (two.count(event)) return 2;
     if (none.count(event)) return 0;
     return 1;
@@ -888,10 +893,15 @@ std::vector<std::string> parseScript(const std::string& name, const std::string&
                 ok = ok && field(eventName);
                 handler.event = upperOf(trim(eventName));
                 const int count = fieldsAfter(handler.event);
-                if (ok && count == 2) ok = field(handler.match) && field(handler.target);
-                else if (ok && count == 1) {
-                    static const std::set<std::string> matchEvents = {"SNOTICE", "CTCPREPLY", "SIGNAL", "WALLOPS", "ERROR",
-                                                                      "HOTLINK"};
+                if (ok && count == 3) {
+                    ok = field(handler.target) && field(handler.extra) && field(handler.match);
+                } else if (ok && count == 2) {
+                    if (handler.event == "PARSELINE") ok = field(handler.target) && field(handler.match);
+                    else ok = field(handler.match) && field(handler.target);
+                } else if (ok && count == 1) {
+                    static const std::set<std::string> matchEvents = {
+                        "SNOTICE", "CTCPREPLY", "SIGNAL", "WALLOPS", "ERROR", "HOTLINK",
+                        "SOCKOPEN", "SOCKREAD", "SOCKWRITE", "SOCKCLOSE", "SOCKLISTEN", "UDPREAD"};
                     ok = field(matchEvents.count(handler.event) ? handler.match : handler.target);
                 }
             } else if (keyword == "ctcp") {
@@ -969,9 +979,82 @@ std::vector<std::string> parseScript(const std::string& name, const std::string&
             continue;
         }
         if (keyword == "dialog") {
+            DialogSpec spec;
+            const std::string header = afterFirstWord(line);
+            const auto hw = words(header);
+            size_t hIdx = 0;
+            if (hIdx < hw.size() && hw[hIdx][0] == '-') ++hIdx;
+            if (hIdx >= hw.size()) {
+                problems.push_back("line " + std::to_string(lineNumber) + ": dialog needs a name");
+                continue;
+            }
+            spec.name = hw[hIdx];
+            spec.title = spec.name;
             int first = lineNumber;
-            collect(index, afterFirstWord(afterFirstWord(line)), first);
-            problems.push_back("line " + std::to_string(lineNumber) + ": dialog tables are not supported; use menus or echo");
+            const std::string bodyText = collect(index, afterFirstWord(header), first);
+            std::istringstream din(bodyText);
+            std::string dline;
+            while (std::getline(din, dline)) {
+                dline = trim(dline);
+                if (dline.empty() || dline[0] == ';') continue;
+                const std::string dk = lowerOf(firstWord(dline));
+                const std::string drest = trim(afterFirstWord(dline));
+                auto unquote = [](std::string s) {
+                    s = trim(s);
+                    if (s.size() >= 2 && s.front() == '"' && s.back() == '"') return s.substr(1, s.size() - 2);
+                    return s;
+                };
+                if (dk == "title") {
+                    spec.title = unquote(drest);
+                } else if (dk == "size") {
+                    const auto nums = words(drest);
+                    if (nums.size() >= 4) {
+                        spec.x = int(toInteger(nums[0]));
+                        spec.y = int(toInteger(nums[1]));
+                        spec.w = std::max(80, int(toInteger(nums[2])));
+                        spec.h = std::max(60, int(toInteger(nums[3])));
+                    }
+                } else if (dk == "option") {
+                    if (lowerOf(drest).find("pixels") != std::string::npos) spec.pixels = true;
+                } else if (dk == "text" || dk == "edit" || dk == "button" || dk == "check" || dk == "radio" ||
+                           dk == "list" || dk == "combo" || dk == "box" || dk == "tab") {
+                    DialogControl ctrl;
+                    ctrl.kind = dk;
+                    std::vector<std::string> parts;
+                    std::string cur;
+                    bool inQ = false;
+                    for (char ch : drest) {
+                        if (ch == '"') { inQ = !inQ; cur += ch; }
+                        else if (ch == ',' && !inQ) { parts.push_back(trim(cur)); cur.clear(); }
+                        else cur += ch;
+                    }
+                    if (!trim(cur).empty()) parts.push_back(trim(cur));
+                    size_t pAt = 0;
+                    if (pAt < parts.size() && !parts[pAt].empty() && (parts[pAt][0] == '"' || !isNumber(parts[pAt]))) {
+                        ctrl.text = unquote(parts[pAt++]);
+                    }
+                    if (pAt < parts.size()) ctrl.id = int(toInteger(parts[pAt++]));
+                    if (pAt < parts.size()) {
+                        const auto coords = words(parts[pAt++]);
+                        if (coords.size() >= 4) {
+                            ctrl.x = int(toInteger(coords[0]));
+                            ctrl.y = int(toInteger(coords[1]));
+                            ctrl.w = std::max(10, int(toInteger(coords[2])));
+                            ctrl.h = std::max(10, int(toInteger(coords[3])));
+                        }
+                    }
+                    while (pAt < parts.size()) {
+                        if (!ctrl.style.empty()) ctrl.style += ' ';
+                        ctrl.style += lowerOf(parts[pAt++]);
+                    }
+                    if (ctrl.style.find("disable") != std::string::npos) ctrl.enabled = false;
+                    if (ctrl.style.find("hide") != std::string::npos) ctrl.visible = false;
+                    if (!ctrl.text.empty() && (ctrl.kind == "edit" || ctrl.kind == "list" || ctrl.kind == "combo"))
+                        ctrl.items.push_back(ctrl.text);
+                    if (ctrl.id > 0) spec.controls.push_back(std::move(ctrl));
+                }
+            }
+            script.dialogs.push_back(std::move(spec));
             continue;
         }
         if (line == "}") continue;
@@ -1072,7 +1155,38 @@ struct MircEngine::Impl {
     long long nowMs = 0;
     int timerSerial = 0;
 
-    Impl(MircEngine& engine, Host& h, std::string folder) : owner(engine), host(h), data(pathOf(folder)) {
+    ScriptPermissions perms;
+    ScriptSockets sockets;
+    ScriptNative native;
+    std::string activeSockName;
+    int lastSockErr = 0;
+    std::size_t lastSockBr = 0;
+    std::string currentParseLine;
+    std::string currentParseType;
+    bool parseHalted = false;
+
+    struct OpenDialog {
+        DialogSpec spec;
+        std::string tableName;
+        std::string scriptName;
+        bool active = false;
+    };
+    std::map<std::string, OpenDialog, CiLess> openDialogs;
+    std::string activeDname, activeDevent;
+    int activeDid = 0;
+
+    struct CustomWindow {
+        std::string name;
+        std::vector<std::string> lines;
+        bool picture = false;
+        int w = 0, h = 0;
+        std::vector<std::uint32_t> pixels;
+    };
+    std::map<std::string, CustomWindow, CiLess> customWindows;
+
+    Impl(MircEngine& engine, Host& h, std::string folder, std::string scriptsDir)
+        : owner(engine), host(h), data(pathOf(folder)), sockets(h),
+          native(scriptsDir.empty() ? utf8(pathOf(folder).parent_path()) : std::move(scriptsDir)) {
         loadVariables();
     }
 
@@ -1918,6 +2032,7 @@ struct MircEngine::Impl {
         if (cmd == "continue") { flow.cont = true; return; }
         if (cmd == "goto") { flow.label = lowerOf(evalLine(rawArgs, f)); return; }
         if (cmd.rfind("timer", 0) == 0) { execTimer(cmd, evaluate ? rawArgs : rawArgs, f); return; }
+        if (cmd == "sockread") { socketCommand(cmd, words(rawArgs), f); return; }
 
         const std::string args = evaluate ? evalLine(rawArgs, f) : rawArgs;
 
@@ -1941,16 +2056,50 @@ struct MircEngine::Impl {
             if (list.size() < n) throw ScriptError(std::string("/") + name + ": " + usage);
         };
         if (cmd == "echo") { echoCommand(args); return true; }
-        if (cmd == "aline" || cmd == "iline" || cmd == "rline") {
-            size_t at = 0;
-            while (at < list.size() && (list[at][0] == '-' || isNumber(list[at]))) ++at;
-            if (at < list.size() && list[at][0] == '@') ++at;
-            host.echo(rest(at));
+        if (cmd == "aline" || cmd == "iline" || cmd == "rline" || cmd == "dline" || cmd == "clear") {
+            windowTextCommand(cmd, list, args);
             return true;
         }
-        if (cmd == "noop" || cmd == "beep" || cmd == "flash" || cmd == "splay" || cmd == "clear" || cmd == "titlebar" ||
+        if (cmd == "window") { windowCommand(list); return true; }
+        if (cmd == "drawrect" || cmd == "drawline" || cmd == "drawdot" || cmd == "drawfill" ||
+            cmd == "drawtext" || cmd == "drawcopy" || cmd == "drawreplace" || cmd == "drawsave") {
+            drawCommand(cmd, list);
+            return true;
+        }
+        if (cmd == "dialog") { dialogCommand(list, f); return true; }
+        if (cmd == "did") { didCommand(list, f); return true; }
+        if (cmd == "didtok") { didtokCommand(list, f); return true; }
+        if (cmd == "parseline") { parselineCommand(list, f); return true; }
+        if (cmd == "sockopen" || cmd == "sockwrite" || cmd == "sockread" || cmd == "sockclose" ||
+            cmd == "socklisten" || cmd == "sockaccept" || cmd == "sockudp" || cmd == "sockrename" ||
+            cmd == "sockmark" || cmd == "sockpause") {
+            socketCommand(cmd, list, f);
+            return true;
+        }
+        if (cmd == "run") {
+            if (!perms.run) throw ScriptError("/run is disabled; enable it in Tools > Scripts or run /script allow run");
+            std::string err;
+            if (!ScriptNative::runProgram(args, utf8(data), err)) throw ScriptError("/run: " + err);
+            return true;
+        }
+        if (cmd == "dll") {
+            if (!perms.nativePlugins)
+                throw ScriptError("/dll is disabled; enable it in Tools > Scripts or run /script allow dll");
+            need(2, "[-u] library proc [data]");
+            if (list[0] == "-u") { native.unload(list[1]); return true; }
+            DllResult res;
+            std::string err;
+            if (!native.call(list[0], list[1], rest(2), {}, res, err)) throw ScriptError("/dll: " + err);
+            if (res.code == 0) halting = true;
+            else if (res.code == 2 && !res.data.empty()) {
+                Flow dllFlow;
+                execCommand(res.data, f, dllFlow, false);
+            }
+            return true;
+        }
+        if (cmd == "noop" || cmd == "beep" || cmd == "flash" || cmd == "splay" || cmd == "titlebar" ||
             cmd == "linesep" || cmd == "debug" || cmd == "flushini" || cmd == "localinfo" || cmd == "identd" ||
-            cmd == "editbox" || cmd == "window" || cmd == "font" || cmd == "background")
+            cmd == "editbox" || cmd == "font" || cmd == "background")
             return true;
         if (cmd == "say") {
             const std::string target = replyTarget(f);
@@ -2141,11 +2290,7 @@ struct MircEngine::Impl {
             if (!host.command("/server " + args)) throw ScriptError("/server: this client cannot change servers from a script");
             return true;
         }
-        static const std::set<std::string> unavailable = {
-            "run", "dll", "dde", "sockopen", "sockwrite", "sockread", "sockclose", "socklisten", "sockaccept", "sockudp",
-            "sockrename", "sockmark", "sockpause", "dialog", "did", "didtok", "comopen", "comclose", "comreg",
-            "exit", "dcc", "drawtext", "drawrect", "drawline",
-            "drawpic", "drawfill", "drawdot", "drawcopy", "drawsave", "drawscroll", "drawreplace", "drawrot"};
+        static const std::set<std::string> unavailable = {"dde", "comopen", "comclose", "comreg", "exit", "dcc"};
         if (unavailable.count(cmd)) throw ScriptError("/" + name + " is not available in Comic Chat scripts");
         return false;
     }
@@ -2241,6 +2386,21 @@ struct MircEngine::Impl {
         if (!h.group.empty()) {
             auto g = groups.find(h.group);
             if (g != groups.end() && !g->second) return false;
+        }
+        if (ev.type == "DIALOG") {
+            if (!wildMatch(h.target, ev.target)) return false;
+            if (!wildMatch(h.extra, ev.other)) return false;
+            if (!h.match.empty() && h.match != "*" && !wildMatch(h.match, ev.channel)) return false;
+            return true;
+        }
+        if (ev.type == "PARSELINE") {
+            if (!wildMatch(h.target, ev.other)) return false;
+            if (!h.match.empty() && !textMatches(h, ev.text, f)) return false;
+            return true;
+        }
+        if (ev.type == "SOCKOPEN" || ev.type == "SOCKREAD" || ev.type == "SOCKWRITE" ||
+            ev.type == "SOCKCLOSE" || ev.type == "SOCKLISTEN" || ev.type == "UDPREAD") {
+            return h.match.empty() || wildMatch(h.match, ev.other);
         }
         if (h.notMe && sameText(ev.nick, me)) return false;
         if (h.meOp && (ev.channel.empty() || !memberHas(ev.channel, me, "@&~%"))) return false;
@@ -2909,6 +3069,21 @@ struct MircEngine::Impl {
         nowMs = now;
         pollNotify(now);
         tickPlays(now);
+        for (const auto& se : sockets.poll(now)) {
+            const std::string prevSock = activeSockName;
+            const int prevErr = lastSockErr;
+            activeSockName = se.name;
+            lastSockErr = se.err;
+            Event ev;
+            ev.type = se.type;
+            ev.other = se.name;
+            ev.text = se.errMsg;
+            ev.host = se.peerIp;
+            ev.channel = se.peerPort ? std::to_string(se.peerPort) : std::string();
+            fire(ev);
+            activeSockName = prevSock;
+            lastSockErr = prevErr;
+        }
         for (auto it = varExpiry.begin(); it != varExpiry.end();) {
             if (it->second <= now) {
                 vars.erase(it->first);
@@ -2944,6 +3119,413 @@ struct MircEngine::Impl {
         if (varsDirty && now - lastSave > 5000) {
             saveVariables();
             lastSave = now;
+        }
+    }
+
+    // ------------------------------------------------------------ dialogs / input / parseline / sockets / windows
+    const DialogSpec* findDialogTable(const std::string& table) const {
+        for (const auto& s : scripts)
+            for (const auto& d : s.dialogs)
+                if (sameText(d.name, table)) return &d;
+        return nullptr;
+    }
+
+    std::string findDialogScript(const std::string& table) const {
+        for (const auto& s : scripts)
+            for (const auto& d : s.dialogs)
+                if (sameText(d.name, table)) return s.name;
+        return {};
+    }
+
+    DialogControl* findControl(OpenDialog& dlg, int id) {
+        for (auto& c : dlg.spec.controls) if (c.id == id) return &c;
+        return nullptr;
+    }
+
+    void fireDialogEvent(const std::string& name, const std::string& event, int id) {
+        const std::string prevName = activeDname, prevEv = activeDevent;
+        const int prevId = activeDid;
+        activeDname = name;
+        activeDevent = event;
+        activeDid = id;
+        Event ev;
+        ev.type = "DIALOG";
+        ev.target = name;
+        ev.other = event;
+        ev.channel = std::to_string(id);
+        fire(ev, false);
+        activeDname = prevName;
+        activeDevent = prevEv;
+        activeDid = prevId;
+    }
+
+    void dialogCommand(const std::vector<std::string>& list, Frame&) {
+        if (list.empty()) throw ScriptError("/dialog: missing switches or name");
+        std::string flags;
+        size_t at = 0;
+        if (list[0][0] == '-') flags = lowerOf(list[at++].substr(1));
+        if (at >= list.size()) throw ScriptError("/dialog: missing dialog name");
+        const std::string name = list[at++];
+
+        if (flags.find('x') != std::string::npos || flags.find('c') != std::string::npos) {
+            auto it = openDialogs.find(name);
+            if (it != openDialogs.end()) {
+                host.closeDialog(it->second.spec.name);
+                openDialogs.erase(it);
+                fireDialogEvent(name, "close", 0);
+            }
+            return;
+        }
+        if (flags.find('t') != std::string::npos) {
+            auto it = openDialogs.find(name);
+            if (it != openDialogs.end()) it->second.spec.title = joinWords(list, at);
+            return;
+        }
+        if (flags.find('v') != std::string::npos) {
+            for (auto& [k, d] : openDialogs) d.active = sameText(k, name);
+            return;
+        }
+        if (flags.find('m') != std::string::npos || flags.empty()) {
+            const std::string table = at < list.size() ? list[at] : name;
+            const DialogSpec* def = findDialogTable(table);
+            if (!def) throw ScriptError("/dialog: unknown table " + table);
+            OpenDialog od;
+            od.spec = *def;
+            od.spec.name = name;
+            od.spec.modal = flags.find('d') == std::string::npos && flags.find('m') != std::string::npos;
+            od.tableName = table;
+            od.scriptName = findDialogScript(table);
+            od.active = true;
+            for (auto& [k, d] : openDialogs) d.active = false;
+            openDialogs[name] = od;
+            host.openDialog(od.spec, [this, name](const std::string& ev, int id, const std::string& txt, bool checked, int sel) {
+                auto it = openDialogs.find(name);
+                if (it == openDialogs.end()) return;
+                bool closeAfter = false;
+                if (DialogControl* c = findControl(it->second, id)) {
+                    if (c->kind == "edit" || c->kind == "combo") c->text = txt;
+                    if (c->kind == "check" || c->kind == "radio") c->checked = checked;
+                    if (c->kind == "list" || c->kind == "combo") {
+                        c->selected = sel;
+                        if (sel >= 0 && size_t(sel) < c->items.size() && c->kind == "list") c->text = c->items[size_t(sel)];
+                    }
+                    if (c->kind == "button" && ev == "sclick" &&
+                        (c->style.find("ok") != std::string::npos || c->style.find("cancel") != std::string::npos))
+                        closeAfter = true;
+                }
+                if (ev == "close") {
+                    openDialogs.erase(it);
+                    fireDialogEvent(name, "close", 0);
+                    return;
+                }
+                fireDialogEvent(name, ev, id);
+                if (closeAfter && openDialogs.count(name)) {
+                    host.closeDialog(name);
+                    openDialogs.erase(name);
+                    fireDialogEvent(name, "close", 0);
+                }
+            });
+            fireDialogEvent(name, "init", 0);
+        }
+    }
+
+    void didCommand(const std::vector<std::string>& list, Frame&) {
+        if (list.size() < 2) throw ScriptError("/did: -[flags] name id [text]");
+        std::string flags;
+        size_t at = 0;
+        if (list[0][0] == '-') flags = lowerOf(list[at++].substr(1));
+        if (at + 1 >= list.size()) throw ScriptError("/did: missing name or id");
+        const std::string name = list[at++];
+        const std::string idSpec = list[at++];
+        const std::string val = joinWords(list, at);
+        auto it = openDialogs.find(name);
+        if (it == openDialogs.end()) return;
+        for (const auto& idStr : splitChar(idSpec, ',')) {
+            const int id = int(toInteger(idStr));
+            DialogControl* c = findControl(it->second, id);
+            if (!c) continue;
+            if (flags == "ra") { c->items.clear(); c->text = val; if (!val.empty()) c->items.push_back(val); }
+            else if (flags.find('r') != std::string::npos) { c->items.clear(); c->text.clear(); c->selected = -1; }
+            if (flags.find('a') != std::string::npos && flags != "ra") {
+                if (c->kind == "list" || c->kind == "combo") c->items.push_back(val);
+                else c->text += val;
+            }
+            if (flags.find('o') != std::string::npos) {
+                const auto sp = val.find(' ');
+                const int lineIdx = int(toInteger(val.substr(0, sp))) - 1;
+                const std::string lineTxt = sp == std::string::npos ? std::string() : val.substr(sp + 1);
+                if (lineIdx >= 0 && size_t(lineIdx) < c->items.size()) c->items[size_t(lineIdx)] = lineTxt;
+                else if (lineIdx == 0) c->text = lineTxt;
+            }
+            if (flags.find('i') != std::string::npos) {
+                const auto sp = val.find(' ');
+                const int lineIdx = std::max(0, int(toInteger(val.substr(0, sp))) - 1);
+                const std::string lineTxt = sp == std::string::npos ? std::string() : val.substr(sp + 1);
+                const size_t pos = std::min(size_t(lineIdx), c->items.size());
+                c->items.insert(c->items.begin() + std::ptrdiff_t(pos), lineTxt);
+            }
+            if (flags.find('d') != std::string::npos) {
+                const int lineIdx = int(toInteger(val)) - 1;
+                if (lineIdx >= 0 && size_t(lineIdx) < c->items.size()) c->items.erase(c->items.begin() + lineIdx);
+            }
+            if (flags.find('c') != std::string::npos) {
+                c->checked = true;
+                if (!val.empty()) c->selected = int(toInteger(val)) - 1;
+            }
+            if (flags.find('u') != std::string::npos) { c->checked = false; c->selected = -1; }
+            if (flags.find('e') != std::string::npos) c->enabled = true;
+            if (flags.find('b') != std::string::npos) c->enabled = false;
+            if (flags.find('v') != std::string::npos) c->visible = true;
+            if (flags.find('h') != std::string::npos) c->visible = false;
+            host.updateDialog(it->second.spec.name, *c);
+        }
+    }
+
+    void didtokCommand(const std::vector<std::string>& list, Frame&) {
+        if (list.size() < 4) throw ScriptError("/didtok: name id C tokens");
+        auto it = openDialogs.find(list[0]);
+        if (it == openDialogs.end()) return;
+        DialogControl* c = findControl(it->second, int(toInteger(list[1])));
+        if (!c) return;
+        const char sep = char(toInteger(list[2]));
+        const std::string toks = joinWords(list, 3);
+        for (const auto& tok : splitChar(toks, sep)) c->items.push_back(tok);
+        host.updateDialog(it->second.spec.name, *c);
+    }
+
+    void parselineCommand(const std::vector<std::string>& list, Frame&) {
+        if (list.empty()) return;
+        size_t at = 0;
+        std::string flags;
+        if (list[0][0] == '-') flags = lowerOf(list[at++].substr(1));
+        const std::string line = joinWords(list, at);
+        if (flags.find('t') != std::string::npos) {
+            currentParseLine = line;
+            if (flags.find('n') != std::string::npos) parseHalted = true;
+        }
+        if (flags.find('o') != std::string::npos && !line.empty() && flags.find('t') == std::string::npos) {
+            host.raw(line);
+        }
+    }
+
+    void socketCommand(const std::string& cmd, const std::vector<std::string>& list, Frame& f) {
+        if (!perms.sockets && cmd != "sockclose")
+            throw ScriptError("script sockets are disabled; enable them in Tools > Scripts or run /script allow sockets");
+        size_t at = 0;
+        std::string flags;
+        if (at < list.size() && !list[at].empty() && list[at][0] == '-') flags = lowerOf(list[at++].substr(1));
+        std::string err;
+        if (cmd == "sockopen") {
+            std::string bindIp;
+            if (flags.find('d') != std::string::npos && at < list.size()) bindIp = list[at++];
+            if (at + 2 >= list.size()) throw ScriptError("/sockopen: [-e] name host port");
+            const std::string name = list[at++], h = list[at++];
+            const int port = int(toInteger(list[at++]));
+            if (!sockets.openTcp(name, h, port, flags.find('e') != std::string::npos, bindIp, err))
+                throw ScriptError("/sockopen: " + err);
+            return;
+        }
+        if (cmd == "socklisten") {
+            if (at + 1 >= list.size()) throw ScriptError("/socklisten: name port");
+            const std::string name = list[at++];
+            const int port = int(toInteger(list[at++]));
+            if (!sockets.listenTcp(name, port, {}, err)) throw ScriptError("/socklisten: " + err);
+            return;
+        }
+        if (cmd == "sockaccept") {
+            if (at >= list.size()) throw ScriptError("/sockaccept: newname");
+            if (!sockets.acceptTcp(activeSockName, list[at], err)) throw ScriptError("/sockaccept: " + err);
+            return;
+        }
+        if (cmd == "sockudp") {
+            if (at + 3 >= list.size()) throw ScriptError("/sockudp: name ip port data");
+            const std::string name = list[at++], ip = list[at++];
+            const int port = int(toInteger(list[at++]));
+            std::string data = joinWords(list, at);
+            if (!data.empty() && data[0] == '&') data = bvar(data);
+            if (!sockets.sendUdp(name, ip, port, data, err)) throw ScriptError("/sockudp: " + err);
+            return;
+        }
+        if (cmd == "sockwrite") {
+            if (at >= list.size()) throw ScriptError("/sockwrite: [-n] name data");
+            const std::string name = list[at++];
+            std::string data = joinWords(list, at);
+            if (flags.find('b') != std::string::npos || (!data.empty() && data[0] == '&' && words(data).size() == 1))
+                data = bvar(data);
+            if (flags.find('n') != std::string::npos) data += "\r\n";
+            if (!sockets.write(name, data, err)) throw ScriptError("/sockwrite: " + err);
+            return;
+        }
+        if (cmd == "sockread") {
+            if (at >= list.size()) throw ScriptError("/sockread: [-f] %var|&binvar");
+            const std::string target = list[at++];
+            const bool isBin = !target.empty() && target[0] == '&';
+            const bool raw = isBin || flags.find('f') != std::string::npos;
+            std::string out;
+            lastSockBr = sockets.read(activeSockName, raw, 0, out);
+            if (isBin) bvar(target) = out;
+            else if (!target.empty() && target[0] == '%') {
+                if (f.locals.count(target)) f.locals[target] = out;
+                else setGlobal(target, out);
+            }
+            return;
+        }
+        if (cmd == "sockclose") {
+            if (at >= list.size()) { sockets.closeAll(); return; }
+            for (const auto& info : sockets.list(list[at])) sockets.close(info.name);
+            return;
+        }
+        if (cmd == "sockrename") {
+            if (at + 1 >= list.size()) throw ScriptError("/sockrename: old new");
+            if (!sockets.rename(list[at], list[at + 1], err)) throw ScriptError("/sockrename: " + err);
+            return;
+        }
+        if (cmd == "sockmark") {
+            if (at >= list.size()) throw ScriptError("/sockmark: name mark");
+            sockets.setMark(list[at], joinWords(list, at + 1));
+            return;
+        }
+        if (cmd == "sockpause") {
+            if (at >= list.size()) throw ScriptError("/sockpause: name");
+            sockets.setPaused(list[at], flags.find('r') == std::string::npos);
+            return;
+        }
+    }
+
+    void windowCommand(const std::vector<std::string>& list) {
+        size_t at = 0;
+        std::string flags;
+        if (at < list.size() && !list[at].empty() && list[at][0] == '-') flags = lowerOf(list[at++].substr(1));
+        if (at >= list.size() || list[at].empty() || list[at][0] != '@') return;
+        const std::string wname = list[at++];
+        if (flags.find('c') != std::string::npos) { customWindows.erase(wname); return; }
+        auto& win = customWindows[wname];
+        win.name = wname;
+        if (flags.find('p') != std::string::npos) {
+            win.picture = true;
+            if (at + 3 < list.size()) {
+                win.w = std::clamp(int(toInteger(list[at + 2])), 16, 1024);
+                win.h = std::clamp(int(toInteger(list[at + 3])), 16, 1024);
+            } else {
+                win.w = win.w ? win.w : 320;
+                win.h = win.h ? win.h : 240;
+            }
+            win.pixels.assign(size_t(win.w) * size_t(win.h), 0xffffffffu);
+        }
+    }
+
+    void windowTextCommand(const std::string& cmd, const std::vector<std::string>& list, const std::string&) {
+        size_t at = 0;
+        while (at < list.size() && !list[at].empty() && (list[at][0] == '-' || isNumber(list[at]))) ++at;
+        if (at < list.size() && !list[at].empty() && list[at][0] == '@') {
+            const std::string wname = list[at++];
+            auto& win = customWindows[wname];
+            win.name = wname;
+            const std::string txt = joinWords(list, at);
+            if (cmd == "clear") { win.lines.clear(); return; }
+            if (cmd == "dline") {
+                const int idx = int(toInteger(txt)) - 1;
+                if (idx >= 0 && size_t(idx) < win.lines.size()) win.lines.erase(win.lines.begin() + idx);
+                return;
+            }
+            if (cmd == "aline") { win.lines.push_back(txt); return; }
+            if (cmd == "iline" || cmd == "rline") {
+                const auto sp = txt.find(' ');
+                const int idx = std::max(0, int(toInteger(txt.substr(0, sp))) - 1);
+                const std::string val = sp == std::string::npos ? std::string() : txt.substr(sp + 1);
+                if (cmd == "iline") win.lines.insert(win.lines.begin() + std::ptrdiff_t(std::min(size_t(idx), win.lines.size())), val);
+                else if (size_t(idx) < win.lines.size()) win.lines[size_t(idx)] = val;
+                return;
+            }
+            return;
+        }
+        if (cmd != "clear") host.echo(joinWords(list, at));
+    }
+
+    static std::uint32_t mircPaletteColor(int idx) {
+        static const std::uint32_t pal[16] = {
+            0xffffffff, 0xff000000, 0xff00007f, 0xff009300, 0xffff0000, 0xff7f0000, 0xff9c009c, 0xfffc7f00,
+            0xffffff00, 0xff00fc00, 0xff009393, 0xff00ffff, 0xff0000fc, 0xffff00ff, 0xff7f7f7f, 0xffd2d2d2};
+        return pal[((idx % 16) + 16) % 16];
+    }
+
+    void saveBmp(const CustomWindow& win, const fs::path& file) {
+        const std::uint32_t w = std::uint32_t(win.w), h = std::uint32_t(win.h);
+        const std::uint32_t stride = ((w * 3 + 3) / 4) * 4;
+        const std::uint32_t dataSize = stride * h;
+        const std::uint32_t fileSize = 54 + dataSize;
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        auto le16 = [&](std::uint16_t v) { char b[2] = {char(v & 255), char((v >> 8) & 255)}; out.write(b, 2); };
+        auto le32 = [&](std::uint32_t v) { char b[4] = {char(v & 255), char((v >> 8) & 255), char((v >> 16) & 255), char((v >> 24) & 255)}; out.write(b, 4); };
+        out.write("BM", 2);
+        le32(fileSize); le16(0); le16(0); le32(54);
+        le32(40); le32(w); le32(h); le16(1); le16(24); le32(0); le32(dataSize); le32(2835); le32(2835); le32(0); le32(0);
+        std::vector<char> row(stride, 0);
+        for (int y = int(h) - 1; y >= 0; --y) {
+            for (std::uint32_t x = 0; x < w; ++x) {
+                const std::uint32_t c = win.pixels[size_t(y) * w + x];
+                row[x * 3 + 0] = char(c & 255);
+                row[x * 3 + 1] = char((c >> 8) & 255);
+                row[x * 3 + 2] = char((c >> 16) & 255);
+            }
+            out.write(row.data(), std::streamsize(stride));
+        }
+    }
+
+    void drawCommand(const std::string& cmd, const std::vector<std::string>& list) {
+        size_t at = 0;
+        std::string flags;
+        if (at < list.size() && !list[at].empty() && list[at][0] == '-') flags = lowerOf(list[at++].substr(1));
+        if (at >= list.size() || list[at].empty() || list[at][0] != '@') return;
+        auto it = customWindows.find(list[at++]);
+        if (it == customWindows.end() || !it->second.picture || it->second.pixels.empty()) return;
+        CustomWindow& win = it->second;
+        auto setPx = [&](int x, int y, std::uint32_t col) {
+            if (x >= 0 && y >= 0 && x < win.w && y < win.h) win.pixels[size_t(y) * size_t(win.w) + size_t(x)] = col;
+        };
+        if (cmd == "drawsave") {
+            if (at < list.size()) saveBmp(win, dataPath(list[at]));
+            return;
+        }
+        if (cmd == "drawrect" && at + 5 < list.size()) {
+            const std::uint32_t col = mircPaletteColor(int(toInteger(list[at++])));
+            const int pen = std::max(1, int(toInteger(list[at++])));
+            const int rx = int(toInteger(list[at++])), ry = int(toInteger(list[at++]));
+            const int rw = int(toInteger(list[at++])), rh = int(toInteger(list[at++]));
+            const bool fill = flags.find('f') != std::string::npos;
+            for (int y = ry; y < ry + rh; ++y)
+                for (int x = rx; x < rx + rw; ++x)
+                    if (fill || x < rx + pen || x >= rx + rw - pen || y < ry + pen || y >= ry + rh - pen) setPx(x, y, col);
+        } else if (cmd == "drawdot" && at + 3 < list.size()) {
+            const std::uint32_t col = mircPaletteColor(int(toInteger(list[at++])));
+            const int r = std::max(1, int(toInteger(list[at++])) / 2);
+            const int cx = int(toInteger(list[at++])), cy = int(toInteger(list[at++]));
+            for (int y = cy - r; y <= cy + r; ++y)
+                for (int x = cx - r; x <= cx + r; ++x)
+                    if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r) setPx(x, y, col);
+        } else if (cmd == "drawline" && at + 5 < list.size()) {
+            const std::uint32_t col = mircPaletteColor(int(toInteger(list[at++])));
+            (void)toInteger(list[at++]);
+            int x0 = int(toInteger(list[at++])), y0 = int(toInteger(list[at++]));
+            const int x1 = int(toInteger(list[at++])), y1 = int(toInteger(list[at++]));
+            const int dx = std::abs(x1 - x0), dy = -std::abs(y1 - y0);
+            const int sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+            int err = dx + dy;
+            for (;;) {
+                setPx(x0, y0, col);
+                if (x0 == x1 && y0 == y1) break;
+                const int e2 = 2 * err;
+                if (e2 >= dy) { err += dy; x0 += sx; }
+                if (e2 <= dx) { err += dx; y0 += sy; }
+            }
+        } else if (cmd == "drawfill" && at + 3 < list.size()) {
+            const std::uint32_t fill = mircPaletteColor(int(toInteger(list[at++])));
+            const int sx = int(toInteger(list[at++])), sy = int(toInteger(list[at++]));
+            if (sx >= 0 && sy >= 0 && sx < win.w && sy < win.h) std::fill(win.pixels.begin(), win.pixels.end(), fill);
+        } else if (cmd == "drawreplace" && at + 1 < list.size()) {
+            const std::uint32_t oldC = mircPaletteColor(int(toInteger(list[at++])));
+            const std::uint32_t newC = mircPaletteColor(int(toInteger(list[at++])));
+            for (auto& px : win.pixels) if (px == oldC) px = newC;
         }
     }
 };
@@ -4018,19 +4600,192 @@ bool MircEngine::Impl::moreBuiltin(const std::string& name, Call& c, std::string
         }
         return text(want == 0 ? std::to_string(seen) : std::string());
     }
-    if (name == "input" || name == "dialog" || name == "did" || name == "didwm" || name == "didtok" || name == "dll" ||
-        name == "com" || name == "sock" || name == "sockname" || name == "sockerr" || name == "chat" || name == "send" ||
-        name == "get")
+    if (name == "input") {
+        PromptSpec spec;
+        spec.prompt = c.arg(0);
+        const std::string opts = lowerOf(c.arg(1));
+        spec.edit = opts.find('e') != std::string::npos;
+        spec.password = opts.find('p') != std::string::npos;
+        spec.yesNo = opts.find('y') != std::string::npos;
+        spec.yesNoCancel = opts.find('n') != std::string::npos;
+        spec.okCancel = opts.find('o') != std::string::npos || opts.find('k') != std::string::npos;
+        spec.title = c.count() > 3 ? c.arg(3) : std::string("Script Input");
+        spec.initial = c.count() > 4 ? c.arg(4) : std::string();
+        PromptResult res;
+        if (!host.prompt(spec, res)) return text("");
+        if (res.cancelled) return text(spec.yesNoCancel ? "$cancel" : "");
+        if (spec.edit || spec.password) return text(res.accepted ? res.text : "");
+        if (spec.yesNo || spec.yesNoCancel) return text(res.accepted ? "$yes" : "$no");
+        return boolText(res.accepted);
+    }
+    if (name == "dname") return text(activeDname);
+    if (name == "devent") return text(activeDevent);
+    if (name == "dialog") {
+        if (n == 0) return integer(0);
+        const std::string key = c.arg(0);
+        if (isNumber(key)) {
+            const int idx = int(toInteger(key));
+            if (idx == 0) return integer(static_cast<long long>(openDialogs.size()));
+            if (idx < 1 || size_t(idx) > openDialogs.size()) return text("");
+            auto it = openDialogs.begin();
+            std::advance(it, idx - 1);
+            return text(it->second.spec.name);
+        }
+        auto it = openDialogs.find(key);
+        if (it == openDialogs.end()) return text("");
+        const auto& d = it->second;
+        if (c.prop == "title") return text(d.spec.title);
+        if (c.prop == "table") return text(d.tableName);
+        if (c.prop == "active") return boolText(d.active);
+        if (c.prop == "modal") return boolText(d.spec.modal);
+        if (c.prop == "x") return integer(d.spec.x);
+        if (c.prop == "y") return integer(d.spec.y);
+        if (c.prop == "w") return integer(d.spec.w);
+        if (c.prop == "h") return integer(d.spec.h);
+        return text(d.spec.name);
+    }
+    if (name == "did") {
+        if (n == 0 && c.prop.empty()) return integer(activeDid);
+        const std::string dname = n >= 2 ? c.arg(0) : activeDname;
+        const int id = int(toInteger(n >= 2 ? c.arg(1) : c.arg(0)));
+        const int itemN = n >= 3 ? int(c.integer(2)) : 0;
+        auto it = openDialogs.find(dname);
+        if (it == openDialogs.end()) return text("");
+        DialogControl* ctrl = findControl(it->second, id);
+        if (!ctrl) return text("");
+        if (c.prop == "lines") return integer(static_cast<long long>(ctrl->items.size()));
+        if (c.prop == "state") return integer(ctrl->checked ? 1 : 0);
+        if (c.prop == "sel") return integer(ctrl->selected >= 0 ? ctrl->selected + 1 : 0);
+        if (c.prop == "seltext") {
+            return text(ctrl->selected >= 0 && size_t(ctrl->selected) < ctrl->items.size()
+                            ? ctrl->items[size_t(ctrl->selected)] : std::string());
+        }
+        if (c.prop == "enabled") return boolText(ctrl->enabled);
+        if (c.prop == "visible") return boolText(ctrl->visible);
+        if (c.prop == "len") return integer(static_cast<long long>(ctrl->text.size()));
+        if (itemN >= 1 && size_t(itemN) <= ctrl->items.size()) return text(ctrl->items[size_t(itemN - 1)]);
+        return text(ctrl->text);
+    }
+    if (name == "didwm") {
+        auto it = openDialogs.find(c.arg(0));
+        if (it == openDialogs.end()) return integer(0);
+        DialogControl* ctrl = findControl(it->second, int(c.integer(1)));
+        if (!ctrl) return integer(0);
+        const std::string pat = c.arg(2);
+        const size_t start = n >= 4 ? std::max<size_t>(1, size_t(c.integer(3))) - 1 : 0;
+        for (size_t i = start; i < ctrl->items.size(); ++i)
+            if (wildMatch(pat, ctrl->items[i])) return integer(static_cast<long long>(i + 1));
+        return integer(0);
+    }
+    if (name == "didtok") {
+        auto it = openDialogs.find(c.arg(0));
+        if (it == openDialogs.end()) return text("");
+        DialogControl* ctrl = findControl(it->second, int(c.integer(1)));
+        if (!ctrl) return text("");
+        return text(joinChar(ctrl->items, char(c.integer(2))));
+    }
+    if (name == "parseline") return text(currentParseLine);
+    if (name == "parsetype") return text(currentParseType);
+    if (name == "parseutf") return boolText(true);
+    if (name == "sockname") return text(activeSockName);
+    if (name == "sockerr") return integer(lastSockErr);
+    if (name == "sockbr") return integer(static_cast<long long>(lastSockBr));
+    if (name == "sock") {
+        const std::string pat = n >= 1 ? c.arg(0) : "*";
+        const auto list = sockets.list(pat);
+        if (n >= 2 && isNumber(c.arg(1))) {
+            const int idx = int(c.integer(1));
+            if (idx == 0) return integer(static_cast<long long>(list.size()));
+            if (idx < 1 || size_t(idx) > list.size()) return text("");
+            const auto& s = list[size_t(idx - 1)];
+            if (c.prop == "name") return text(s.name);
+            if (c.prop == "type") return text(s.type);
+            if (c.prop == "status") return text(s.status);
+            if (c.prop == "addr" || c.prop == "ip") return text(s.addr);
+            if (c.prop == "port") return integer(s.port);
+            if (c.prop == "mark") return text(s.mark);
+            if (c.prop == "ssl") return boolText(s.ssl);
+            if (c.prop == "sent") return integer(static_cast<long long>(s.sent));
+            if (c.prop == "rcvd") return integer(static_cast<long long>(s.rcvd));
+            if (c.prop == "sq") return integer(static_cast<long long>(s.sq));
+            if (c.prop == "rq") return integer(static_cast<long long>(s.rq));
+            return text(s.name);
+        }
+        SocketInfo s;
+        if (!sockets.info(pat, s)) return text("");
+        if (c.prop == "name") return text(s.name);
+        if (c.prop == "type") return text(s.type);
+        if (c.prop == "status") return text(s.status);
+        if (c.prop == "addr" || c.prop == "ip") return text(s.addr);
+        if (c.prop == "port") return integer(s.port);
+        if (c.prop == "mark") return text(s.mark);
+        if (c.prop == "ssl") return boolText(s.ssl);
+        if (c.prop == "sent") return integer(static_cast<long long>(s.sent));
+        if (c.prop == "rcvd") return integer(static_cast<long long>(s.rcvd));
+        if (c.prop == "sq") return integer(static_cast<long long>(s.sq));
+        if (c.prop == "rq") return integer(static_cast<long long>(s.rq));
+        return text(s.name);
+    }
+    if (name == "dll" || name == "dllcall") {
+        if (!perms.nativePlugins)
+            throw ScriptError("$dll is disabled; enable it in Tools > Scripts or run /script allow dll");
+        const std::string lib = c.arg(0);
+        const std::string proc = n >= 2 ? c.arg(1) : std::string();
+        const std::string payload = n >= 3 ? c.arg(2) : std::string();
+        DllResult res;
+        std::string err;
+        if (!native.call(lib, proc, payload, {}, res, err)) throw ScriptError("$dll: " + err);
+        return text(res.data);
+    }
+    if (name == "line") {
+        auto it = customWindows.find(c.arg(0));
+        if (it == customWindows.end()) return text("");
+        const int idx = int(c.integer(1));
+        if (idx == 0) return integer(static_cast<long long>(it->second.lines.size()));
+        if (idx < 1 || size_t(idx) > it->second.lines.size()) return text("");
+        return text(it->second.lines[size_t(idx - 1)]);
+    }
+    if (name == "window") {
+        auto it = customWindows.find(c.arg(0));
+        if (it == customWindows.end()) return text("");
+        if (c.prop == "w") return integer(it->second.w);
+        if (c.prop == "h") return integer(it->second.h);
+        return text(it->second.name);
+    }
+    if (name == "com" || name == "chat" || name == "send" || name == "get")
         return text("");
     return false;
 }
 
 // -------------------------------------------------------------------- MircEngine
 
-MircEngine::MircEngine(Host& host, std::string dataFolder) : impl_(std::make_unique<Impl>(*this, host, std::move(dataFolder))) {}
+MircEngine::MircEngine(Host& host, std::string dataFolder, std::string scriptsFolder)
+    : impl_(std::make_unique<Impl>(*this, host, std::move(dataFolder), std::move(scriptsFolder))) {}
 
 MircEngine::~MircEngine() {
-    try { impl_->saveVariables(); } catch (...) {}
+    try {
+        impl_->sockets.closeAll();
+        for (const auto& [k, d] : impl_->openDialogs) impl_->host.closeDialog(d.spec.name);
+        impl_->native.unloadAll();
+        impl_->saveVariables();
+    } catch (...) {}
+}
+
+void MircEngine::setPermissions(const ScriptPermissions& permissions) { impl_->perms = permissions; }
+ScriptPermissions MircEngine::permissions() const { return impl_->perms; }
+
+bool MircEngine::parseLine(bool incoming, std::string& line) {
+    impl_->currentParseLine = line;
+    impl_->currentParseType = incoming ? "in" : "out";
+    impl_->parseHalted = false;
+    Event ev;
+    ev.type = "PARSELINE";
+    ev.other = incoming ? "in" : "out";
+    ev.text = line;
+    ev.raw = line;
+    const bool halted = impl_->fire(ev);
+    line = impl_->currentParseLine;
+    return halted || impl_->parseHalted;
 }
 
 std::vector<std::string> MircEngine::load(const std::string& name, const std::string& text) {
@@ -4064,9 +4819,12 @@ bool MircEngine::scriptCommand(const std::string& name) {
     static const std::set<std::string> commands = {
         "echo", "set", "unset", "inc", "dec", "timers", "load", "unload", "reload", "hmake", "hadd", "hdel", "hfree",
         "hinc", "hdec", "hsave", "hload", "writeini", "remini", "write", "signal", "enable", "disable", "auser",
-        "ruser", "tokenize", "aline", "var", "noop", "fopen", "fwrite", "fclose", "fseek", "fflush", "bset", "bunset",
-        "bwrite", "bread", "bcopy", "breplace", "btrunc", "copy", "rename", "mkdir", "rmdir", "alias", "play", "filter",
-        "notify", "ialclear", "ialfill"};
+        "ruser", "tokenize", "aline", "iline", "rline", "dline", "clear", "window", "var", "noop", "fopen", "fwrite",
+        "fclose", "fseek", "fflush", "bset", "bunset", "bwrite", "bread", "bcopy", "breplace", "btrunc", "copy",
+        "rename", "mkdir", "rmdir", "alias", "play", "filter", "notify", "ialclear", "ialfill", "dialog", "did",
+        "didtok", "parseline", "sockopen", "sockwrite", "sockread", "sockclose", "socklisten", "sockaccept",
+        "sockudp", "sockrename", "sockmark", "sockpause", "run", "dll", "drawrect", "drawline", "drawdot",
+        "drawfill", "drawtext", "drawcopy", "drawreplace", "drawsave"};
     const std::string key = lowerOf(name);
     return commands.count(key) || key.rfind("timer", 0) == 0;
 }

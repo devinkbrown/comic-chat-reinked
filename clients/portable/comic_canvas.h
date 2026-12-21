@@ -296,6 +296,23 @@ public:
         const int x=bounds.x()+(bounds.width()-w)/2,y=bounds.bottom()-h;
         art.drawActor(painter,actor,{x,y,x+w,y+h});
     }
+    // Combined character + background preview framed as a comic panel.
+    void drawScenePreview(QPainter& painter,QRect bounds,const QString& avatar,const QString& backdropName,int emotion) {
+        if (!art.ready() || bounds.isEmpty()) return;
+        painter.save();
+        painter.setClipRect(bounds);
+        painter.fillRect(bounds,QColor(0xf4,0xee,0xdd));
+        const QString chosenBackdrop=backdropName.isEmpty() ? backdrop : backdropName;
+        art.drawBackdrop(painter,chosenBackdrop,bounds,{0,1,false});
+        const int actorH=std::max(1,qRound(bounds.height()*0.82));
+        const int actorW=std::max(1,qRound(bounds.width()*0.72));
+        const QRect actorRect(bounds.x()+(bounds.width()-actorW)/2,bounds.bottom()-actorH+1,actorW,actorH);
+        drawCharacter(painter,actorRect,avatar.isEmpty() ? localAvatarName() : avatar,emotion);
+        painter.setPen(QPen(QColor(0x14,0x12,0x10),2));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRect(bounds.adjusted(1,1,-1,-1));
+        painter.restore();
+    }
     // Speech balloons: 0 classic, 1 rounded, 2 square, 3 soft.
     // Characters' names: where they go (0 above the head, 1 at the feet, 2 on
     // a strip along the bottom, 3 not at all), in nick colours, with the time.

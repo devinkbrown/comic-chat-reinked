@@ -87,7 +87,7 @@ std::string tidyCpu(std::string name) {
 }
 
 #if !defined(_WIN32)
-std::string readFile(const std::string& path) {
+[[maybe_unused]] std::string readFile(const std::string& path) {
     std::ifstream in(path);
     std::stringstream text;
     text << in.rdbuf();

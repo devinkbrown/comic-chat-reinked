@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Devin Brown <112290843+devinkbrown@users.noreply.github.com>
+// SPDX-FileCopyrightText: 2026 Devin Brown <devin.kyle.brown@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! ECDSA over NIST P-256 with SHA-256 for Onyx Server's TLS and X.509 surfaces.

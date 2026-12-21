@@ -7,7 +7,7 @@ from pathlib import Path
 
 # Shared with the portable client and built as their own library with
 # standard C++ flags (see meson.build), not with the legacy MFC flags.
-SCRIPTING = {"scripting", "msl", "hashing", "script_process", "script_api"}
+SCRIPTING = {"scripting", "msl", "hashing", "script_process", "script_api", "script_sockets", "script_native"}
 
 
 def sources(makefile, scripting=False):

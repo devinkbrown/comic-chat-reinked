@@ -838,7 +838,10 @@ void CMainFrame::OnOnyxRoomCall() {
                        "policy permitting unencrypted media.");
 }
 void CMainFrame::OnUpdateOnyxRoomCall(CCmdUI* ui) {
-    ui->Enable(currentRoom && serverConn.CanCall(currentRoom->m_strChannel));
+    const bool onyx = serverConn.IsOnyx();
+    if (m_wndToolBar.GetSafeHwnd())
+        m_wndToolBar.GetToolBarCtrl().HideButton(ID_ONYX_ROOM_CALL, !onyx);
+    ui->Enable(onyx && currentRoom && serverConn.CanCall(currentRoom->m_strChannel));
 }
 void CMainFrame::OnOnyxDeviceReview() {
     serverConn.ShowDeviceReview(this);

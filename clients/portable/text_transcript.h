@@ -231,6 +231,7 @@ public:
         return block >= 0 && block < entries.size() ? block : -1;
     }
     // One event line, worded in full. who is a notice's sender.
+    using QWidget::event;
     void event(Kind kind, QString text, const QString& who = {}, const QDateTime& when = {}) {
         if (text.isEmpty()) return;
         Entry entry{kind, who, {}, {}, when.isValid() ? when : QDateTime::currentDateTime()};

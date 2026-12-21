@@ -181,7 +181,7 @@ CString CClassicIrcTransport::TlsProtection() const {
 
 bool CClassicIrcTransport::PostQuantum() const {
     uint16_t group = 0, suite = 0;
-    return m_tls && cc_armor_session_info(m_tls, &group, &suite) == 1 && group == 0x11EC;
+    return m_tls && cc_armor_session_info(m_tls, &group, &suite) == 1 && cc_armor_group_is_post_quantum(group);
 }
 
 // Loads the client identity and the unverified mode into a new ArmorTLS client.

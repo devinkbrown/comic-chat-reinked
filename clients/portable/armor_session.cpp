@@ -93,7 +93,7 @@ QString ArmorSession::protection() const {
 }
 bool ArmorSession::postQuantum() const {
     uint16_t group = 0, suite = 0;
-    return client && cc_armor_session_info(client, &group, &suite) == 1 && group == 0x11EC;
+    return client && cc_armor_session_info(client, &group, &suite) == 1 && cc_armor_group_is_post_quantum(group);
 }
 ArmorSession::Result ArmorSession::finish(const char *error, const cc_armor_output &out) {
     if (error) {

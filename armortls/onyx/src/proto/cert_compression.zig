@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Devin Brown <112290843+devinkbrown@users.noreply.github.com>
+// SPDX-FileCopyrightText: 2026 Devin Brown <devin.kyle.brown@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! RFC 8879 TLS Certificate Compression — the pieces shared by the send and
@@ -116,6 +116,7 @@ pub fn inflateZlib(allocator: Allocator, compressed: []const u8, declared_len: u
     };
     errdefer allocator.free(decoded);
     if (decoded.len != declared_len) return error.CertBomb;
+    if (in.seek != in.end) return error.DecompressFailed;
     return decoded;
 }
 

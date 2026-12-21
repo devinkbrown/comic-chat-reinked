@@ -13,12 +13,13 @@ def main():
     zig = str(args.zig.resolve(strict=True))
     source = Path(__file__).resolve().parents[1]
     windows = platform.system() == "Windows"
-    if not windows and platform.system() != "Linux":
-        parser.error("this fixture is validated on Windows and Linux")
+    darwin = platform.system() == "Darwin"
+    if not windows and not darwin and platform.system() != "Linux":
+        parser.error("this fixture is validated on Windows, Linux and macOS")
     with tempfile.TemporaryDirectory(prefix="onyx-media-abi-") as temp:
         build = Path(temp)
         library = build / ("media_abi.dll" if windows else "libmedia_abi.a")
-        options = ["-dynamic"] if windows else ["-fcompiler-rt"]
+        options = ["-dynamic"] if windows else (["-fcompiler-rt", "-lc"] if darwin else ["-fcompiler-rt"])
         subprocess.run([zig, "build-lib", source / "media_abi.zig", "-O", "ReleaseSafe",
                         *options, "-femit-bin=" + str(library)], check=True)
         link = library.with_suffix(".lib") if windows else library

@@ -6,6 +6,7 @@
 // user types, and implements Host so scripts can talk and act.
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -15,6 +16,67 @@ namespace comic_script {
 struct Member {
     std::string nick;
     std::string prefixes;  // such as "@" or "~@", highest first
+};
+
+// User prompt request for $input(...) and process-script prompts.
+struct PromptSpec {
+    std::string prompt;
+    std::string title;
+    std::string initial;
+    bool edit = false;
+    bool password = false;
+    bool yesNo = false;
+    bool yesNoCancel = false;
+    bool okCancel = false;
+};
+
+struct PromptResult {
+    bool accepted = false;
+    bool cancelled = false;
+    std::string text;
+};
+
+// Cross-platform declarative dialog description for mIRC dialog tables and plugins.
+struct DialogControl {
+    std::string kind;  // text, edit, button, check, radio, list, combo, box, tab
+    int id = 0;
+    int x = 0, y = 0, w = 0, h = 0;
+    std::string text;
+    std::string style;
+    bool checked = false;
+    bool enabled = true;
+    bool visible = true;
+    std::vector<std::string> items;
+    int selected = -1;
+};
+
+struct DialogSpec {
+    std::string name;
+    std::string title;
+    int x = -1, y = -1, w = 220, h = 140;
+    bool pixels = false;
+    bool modal = false;
+    std::vector<DialogControl> controls;
+};
+
+using DialogCallback = std::function<void(const std::string& event, int id, const std::string& text,
+                                          bool checked, int selected)>;
+
+// User-controlled capability gates persisted to <scripts>/.permissions.
+struct ScriptPermissions {
+    bool sockets = true;
+    bool run = false;
+    bool nativePlugins = false;
+};
+
+// Memory-BIO TLS adapter implemented by clients using ArmorTLS.
+struct TlsSocketOps {
+    virtual ~TlsSocketOps() = default;
+    virtual bool start(const std::string& host, bool verify, std::string& outWire, std::string& error) = 0;
+    virtual bool receive(const std::string& inWire, std::string& outWire, std::string& outPlain,
+                         bool& ready, bool& peerClosed, std::string& error) = 0;
+    virtual bool send(const std::string& inPlain, std::string& outWire, std::string& error) = 0;
+    virtual void close(std::string& outWire) = 0;
 };
 
 // What scripts can ask of the client. Called on the client's own thread.
@@ -40,6 +102,14 @@ public:
     virtual std::vector<Member> members(const std::string& channel) const { (void)channel; return {}; }
     virtual std::string topic(const std::string& channel) const { (void)channel; return {}; }
     virtual std::string clientVersion() const = 0;
+    // Optional cross-platform UI & TLS hooks (default safe no-ops for headless tests).
+    virtual bool prompt(const PromptSpec& spec, PromptResult& result) { (void)spec; (void)result; return false; }
+    virtual bool openDialog(const DialogSpec& spec, DialogCallback callback) {
+        (void)spec; (void)callback; return false;
+    }
+    virtual void updateDialog(const std::string& name, const DialogControl& control) { (void)name; (void)control; }
+    virtual void closeDialog(const std::string& name) { (void)name; }
+    virtual std::unique_ptr<TlsSocketOps> createTlsSocket() { return nullptr; }
 };
 
 // One happening, as scripts see it.
@@ -126,8 +196,10 @@ public:
     std::vector<MenuItem> menu(const std::string& kind, const std::vector<std::string>& selection = {},
                                const std::string& channel = {});
     bool runMenu(int id);
-    // /script [list|load|unload|reload|new|edit]: true when handled.
+    // /script [list|load|unload|reload|new|permissions|allow|deny]: true when handled.
     bool command(const std::string& line);
+    ScriptPermissions permissions() const;
+    void setPermission(const std::string& name, bool enabled);
 
 private:
     struct Impl;

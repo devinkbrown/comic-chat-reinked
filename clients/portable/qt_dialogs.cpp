@@ -19,8 +19,11 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QPixmap>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QRandomGenerator>
+#include <QRadioButton>
 #include <QScrollBar>
 #include <QSpinBox>
 #include <QTimer>
@@ -221,7 +224,7 @@ ScriptsDialog::ScriptsDialog(QWidget* parent, comic_script::Manager& scripts) : 
         refresh();
     });
 
-    auto button = [this](const QString& text, const char* name) {
+    auto button = [](const QString& text, const char* name) {
         auto* b = new QPushButton(text);
         b->setObjectName(name);
         return b;
@@ -315,6 +318,22 @@ ScriptsDialog::ScriptsDialog(QWidget* parent, comic_script::Manager& scripts) : 
     auto* layout = new QVBoxLayout(this);
     layout->addLayout(top, 3);
     layout->addWidget(where);
+    auto* permsRow = new QHBoxLayout;
+    auto* permSockets = new QCheckBox(tr("Allow outbound sockets (/sock*)"));
+    auto* permRun = new QCheckBox(tr("Allow external programs (/run)"));
+    auto* permDll = new QCheckBox(tr("Allow native plugins ($dll)"));
+    const auto perms = scripts_.permissions();
+    permSockets->setChecked(perms.sockets);
+    permRun->setChecked(perms.run);
+    permDll->setChecked(perms.nativePlugins);
+    connect(permSockets, &QCheckBox::toggled, this, [this](bool on) { scripts_.setPermission("sockets", on); });
+    connect(permRun, &QCheckBox::toggled, this, [this](bool on) { scripts_.setPermission("run", on); });
+    connect(permDll, &QCheckBox::toggled, this, [this](bool on) { scripts_.setPermission("dll", on); });
+    permsRow->addWidget(permSockets);
+    permsRow->addWidget(permRun);
+    permsRow->addWidget(permDll);
+    permsRow->addStretch();
+    layout->addLayout(permsRow);
     layout->addWidget(new QLabel(tr("What scripts printed and reported:")));
     layout->addWidget(log_, 2);
     layout->addWidget(close);
@@ -625,3 +644,289 @@ QStringList NotificationsDialog::people() const
 
 bool NotificationsDialog::mentions() const { return mentions_->isChecked(); }
 bool NotificationsDialog::privateMessages() const { return private_->isChecked(); }
+
+CharacterBackdropDialog::CharacterBackdropDialog(
+    QWidget* parent,
+    const QStringList& characters,
+    const QStringList& backdrops,
+    const QString& currentCharacter,
+    const QString& currentBackdrop,
+    std::function<QPixmap(const QString&, const QString&, int, const QSize&)> renderPreview,
+    std::function<QIcon(const QString&)> characterIcon)
+    : QDialog(parent),
+      characters_(characters),
+      backdrops_(backdrops),
+      character_(currentCharacter),
+      backdrop_(currentBackdrop),
+      renderPreview_(std::move(renderPreview)),
+      characterIcon_(std::move(characterIcon)) {
+    setObjectName("characterBackdropDialog");
+    setWindowTitle(tr("Character & Background"));
+    resize(740, 560);
+    if (character_.isEmpty() && !characters_.isEmpty()) character_ = characters_.front();
+    if (backdrop_.isEmpty() && !backdrops_.isEmpty()) backdrop_ = backdrops_.front();
+
+    auto* layout = new QVBoxLayout(this);
+    preview_ = new QLabel;
+    preview_->setAlignment(Qt::AlignCenter);
+    preview_->setFixedSize(440, 230);
+    caption_ = new QLabel;
+    caption_->setAlignment(Qt::AlignCenter);
+    QFont capFont = caption_->font();
+    capFont.setBold(true);
+    caption_->setFont(capFont);
+
+    auto* previewRow = new QHBoxLayout;
+    previewRow->addStretch();
+    previewRow->addWidget(preview_);
+    previewRow->addStretch();
+    layout->addLayout(previewRow);
+    layout->addWidget(caption_);
+
+    auto* controls = new QHBoxLayout;
+    controls->addStretch();
+    controls->addWidget(new QLabel(tr("Pose:")));
+    auto* mood = new QComboBox;
+    mood->addItems({tr("Neutral"), tr("Happy"), tr("Laugh"), tr("Sad"), tr("Angry"), tr("Scared"),
+                    tr("Surprised"), tr("Shy"), tr("Scream"), tr("Bored"), tr("Wink"), tr("Shifty")});
+    connect(mood, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        emotion_ = idx - 1;
+        updatePreview();
+    });
+    controls->addWidget(mood);
+    auto* randomBtn = new QPushButton(tr("Randomize"));
+    connect(randomBtn, &QPushButton::clicked, this, [this] {
+        auto* rng = QRandomGenerator::global();
+        if (!characters_.isEmpty()) character_ = characters_[rng->bounded(int(characters_.size()))];
+        if (!backdrops_.isEmpty()) backdrop_ = backdrops_[rng->bounded(int(backdrops_.size()))];
+        filterList(charList_, characters_, charSearch_->text(), character_, true);
+        filterList(bgList_, backdrops_, bgSearch_->text(), backdrop_, false);
+        updatePreview();
+    });
+    controls->addWidget(randomBtn);
+    controls->addStretch();
+    layout->addLayout(controls);
+
+    auto* split = new QHBoxLayout;
+    auto* charCol = new QVBoxLayout;
+    charCol->addWidget(new QLabel(tr("Character")));
+    charSearch_ = new QLineEdit;
+    charSearch_->setPlaceholderText(tr("Filter characters…"));
+    charList_ = new QListWidget;
+    charList_->setIconSize(QSize(28, 28));
+    charCol->addWidget(charSearch_);
+    charCol->addWidget(charList_, 1);
+
+    auto* bgCol = new QVBoxLayout;
+    bgCol->addWidget(new QLabel(tr("Background")));
+    bgSearch_ = new QLineEdit;
+    bgSearch_->setPlaceholderText(tr("Filter backgrounds…"));
+    bgList_ = new QListWidget;
+    bgCol->addWidget(bgSearch_);
+    bgCol->addWidget(bgList_, 1);
+
+    split->addLayout(charCol, 1);
+    split->addLayout(bgCol, 1);
+    layout->addLayout(split, 1);
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    buttons->button(QDialogButtonBox::Ok)->setText(tr("Apply"));
+    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    layout->addWidget(buttons);
+
+    connect(charSearch_, &QLineEdit::textChanged, this, [this](const QString& text) {
+        filterList(charList_, characters_, text, character_, true);
+    });
+    connect(bgSearch_, &QLineEdit::textChanged, this, [this](const QString& text) {
+        filterList(bgList_, backdrops_, text, backdrop_, false);
+    });
+    connect(charList_, &QListWidget::currentTextChanged, this, [this](const QString& text) {
+        if (!text.isEmpty()) { character_ = text; updatePreview(); }
+    });
+    connect(bgList_, &QListWidget::currentTextChanged, this, [this](const QString& text) {
+        if (!text.isEmpty()) { backdrop_ = text; updatePreview(); }
+    });
+    connect(charList_, &QListWidget::itemDoubleClicked, this, [this] { accept(); });
+    connect(bgList_, &QListWidget::itemDoubleClicked, this, [this] { accept(); });
+
+    filterList(charList_, characters_, {}, character_, true);
+    filterList(bgList_, backdrops_, {}, backdrop_, false);
+    updatePreview();
+}
+
+void CharacterBackdropDialog::filterList(QListWidget* list, const QStringList& all,
+                                         const QString& filter, const QString& current, bool icons) {
+    const QSignalBlocker block(list);
+    list->clear();
+    const QString needle = filter.trimmed();
+    QListWidgetItem* select = nullptr;
+    for (const QString& name : all) {
+        if (!needle.isEmpty() && !name.contains(needle, Qt::CaseInsensitive)) continue;
+        auto* item = new QListWidgetItem(name);
+        if (icons && characterIcon_) item->setIcon(characterIcon_(name));
+        list->addItem(item);
+        if (name == current) select = item;
+    }
+    if (select) {
+        list->setCurrentItem(select);
+        list->scrollToItem(select);
+    }
+}
+
+void CharacterBackdropDialog::updatePreview() {
+    if (renderPreview_) {
+        preview_->setPixmap(renderPreview_(character_, backdrop_, emotion_, preview_->size()));
+    }
+    caption_->setText(tr("%1 in %2").arg(character_, backdrop_));
+}
+
+struct ScriptDialogHost::Entry {
+    QDialog* dialog = nullptr;
+    std::string name;
+    comic_script::DialogCallback callback;
+    std::map<int, QWidget*> widgets;
+    std::map<int, std::string> kinds;
+    bool closingFromHost = false;
+};
+
+ScriptDialogHost::ScriptDialogHost(QWidget* parent) : parent_(parent) {}
+ScriptDialogHost::~ScriptDialogHost() {
+    for (auto& [k, e] : dialogs_) {
+        e->closingFromHost = true;
+        delete e->dialog;
+        delete e;
+    }
+    dialogs_.clear();
+}
+
+bool ScriptDialogHost::open(const comic_script::DialogSpec& spec, comic_script::DialogCallback callback) {
+    close(spec.name);
+    auto* entry = new Entry{};
+    entry->name = spec.name;
+    entry->callback = std::move(callback);
+    auto* dlg = new QDialog(parent_);
+    entry->dialog = dlg;
+    dlg->setWindowTitle(QString::fromStdString(spec.title.empty() ? spec.name : spec.title));
+    const double sx = spec.pixels ? 1.0 : 1.75;
+    const double sy = spec.pixels ? 1.0 : 1.75;
+    dlg->resize(std::max(160, int(spec.w * sx)), std::max(90, int(spec.h * sy)));
+    for (const auto& c : spec.controls) {
+        QWidget* w = nullptr;
+        const QString txt = QString::fromStdString(c.text);
+        if (c.kind == "text") {
+            w = new QLabel(txt, dlg);
+        } else if (c.kind == "edit") {
+            auto* ed = new QLineEdit(txt, dlg);
+            if (c.style.find("pass") != std::string::npos) ed->setEchoMode(QLineEdit::Password);
+            QObject::connect(ed, &QLineEdit::textEdited, dlg, [entry, id = c.id](const QString& t) {
+                if (entry->callback) entry->callback("edit", id, t.toStdString(), false, -1);
+            });
+            w = ed;
+        } else if (c.kind == "button") {
+            auto* btn = new QPushButton(txt, dlg);
+            if (c.style.find("default") != std::string::npos || c.style.find("ok") != std::string::npos)
+                btn->setDefault(true);
+            QObject::connect(btn, &QPushButton::clicked, dlg, [entry, id = c.id, txt] {
+                if (entry->callback) entry->callback("sclick", id, txt.toStdString(), false, -1);
+            });
+            w = btn;
+        } else if (c.kind == "check") {
+            auto* cb = new QCheckBox(txt, dlg);
+            cb->setChecked(c.checked);
+            QObject::connect(cb, &QCheckBox::toggled, dlg, [entry, id = c.id, txt](bool on) {
+                if (entry->callback) entry->callback("sclick", id, txt.toStdString(), on, -1);
+            });
+            w = cb;
+        } else if (c.kind == "radio") {
+            auto* rb = new QRadioButton(txt, dlg);
+            rb->setChecked(c.checked);
+            QObject::connect(rb, &QRadioButton::toggled, dlg, [entry, id = c.id, txt](bool on) {
+                if (on && entry->callback) entry->callback("sclick", id, txt.toStdString(), true, -1);
+            });
+            w = rb;
+        } else if (c.kind == "combo") {
+            auto* box = new QComboBox(dlg);
+            for (const auto& it : c.items) box->addItem(QString::fromStdString(it));
+            if (c.selected >= 0 && c.selected < box->count()) box->setCurrentIndex(c.selected);
+            QObject::connect(box, qOverload<int>(&QComboBox::activated), dlg, [entry, id = c.id, box](int idx) {
+                if (entry->callback) entry->callback("sclick", id, box->itemText(idx).toStdString(), false, idx);
+            });
+            w = box;
+        } else if (c.kind == "list") {
+            auto* lw = new QListWidget(dlg);
+            for (const auto& it : c.items) lw->addItem(QString::fromStdString(it));
+            if (c.selected >= 0 && c.selected < lw->count()) lw->setCurrentRow(c.selected);
+            QObject::connect(lw, &QListWidget::currentRowChanged, dlg, [entry, id = c.id, lw](int row) {
+                const std::string val = (row >= 0 && lw->item(row)) ? lw->item(row)->text().toStdString() : std::string();
+                if (entry->callback) entry->callback("sclick", id, val, false, row);
+            });
+            QObject::connect(lw, &QListWidget::itemDoubleClicked, dlg, [entry, id = c.id, lw](QListWidgetItem* item) {
+                if (entry->callback && item) entry->callback("dclick", id, item->text().toStdString(), false, lw->row(item));
+            });
+            w = lw;
+        } else if (c.kind == "box") {
+            w = new QGroupBox(txt, dlg);
+        }
+        if (!w) continue;
+        w->setGeometry(int(c.x * sx), int(c.y * sy), std::max(24, int(c.w * sx)), std::max(18, int(c.h * sy)));
+        w->setEnabled(c.enabled);
+        w->setVisible(c.visible);
+        entry->widgets[c.id] = w;
+        entry->kinds[c.id] = c.kind;
+    }
+    const std::string key = spec.name;
+    QObject::connect(dlg, &QDialog::finished, dlg, [this, key, entry] {
+        if (!entry->closingFromHost) {
+            auto cb = entry->callback;
+            dialogs_.erase(key);
+            entry->dialog->deleteLater();
+            delete entry;
+            if (cb) cb("close", 0, {}, false, -1);
+        }
+    });
+    dialogs_[key] = entry;
+    dlg->show();
+    return true;
+}
+
+void ScriptDialogHost::update(const std::string& name, const comic_script::DialogControl& c) {
+    auto it = dialogs_.find(name);
+    if (it == dialogs_.end()) return;
+    auto wit = it->second->widgets.find(c.id);
+    if (wit == it->second->widgets.end()) return;
+    QWidget* w = wit->second;
+    const std::string& kind = it->second->kinds[c.id];
+    w->setEnabled(c.enabled);
+    w->setVisible(c.visible);
+    const QString txt = QString::fromStdString(c.text);
+    if (kind == "text") static_cast<QLabel*>(w)->setText(txt);
+    else if (kind == "edit") static_cast<QLineEdit*>(w)->setText(txt);
+    else if (kind == "button") static_cast<QPushButton*>(w)->setText(txt);
+    else if (kind == "check") static_cast<QCheckBox*>(w)->setChecked(c.checked);
+    else if (kind == "radio") static_cast<QRadioButton*>(w)->setChecked(c.checked);
+    else if (kind == "combo") {
+        auto* box = static_cast<QComboBox*>(w);
+        const QSignalBlocker b(box);
+        box->clear();
+        for (const auto& item : c.items) box->addItem(QString::fromStdString(item));
+        if (c.selected >= 0 && c.selected < box->count()) box->setCurrentIndex(c.selected);
+    } else if (kind == "list") {
+        auto* lw = static_cast<QListWidget*>(w);
+        const QSignalBlocker b(lw);
+        lw->clear();
+        for (const auto& item : c.items) lw->addItem(QString::fromStdString(item));
+        if (c.selected >= 0 && c.selected < lw->count()) lw->setCurrentRow(c.selected);
+    }
+}
+
+void ScriptDialogHost::close(const std::string& name) {
+    auto it = dialogs_.find(name);
+    if (it == dialogs_.end()) return;
+    Entry* e = it->second;
+    dialogs_.erase(it);
+    e->closingFromHost = true;
+    e->dialog->close();
+    e->dialog->deleteLater();
+    delete e;
+}

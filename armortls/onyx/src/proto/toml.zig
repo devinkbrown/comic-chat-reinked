@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Devin Brown <112290843+devinkbrown@users.noreply.github.com>
+// SPDX-FileCopyrightText: 2026 Devin Brown <devin.kyle.brown@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Clean-room TOML v1.0.0 parser for the Onyx Server daemon.
@@ -90,7 +90,10 @@ pub const Value = union(enum) {
                 for (items) |*item| item.deinit(allocator);
                 allocator.free(items);
             },
-            .string => |bytes| allocator.free(bytes),
+            .string => |bytes| {
+                std.crypto.secureZero(u8, @constCast(bytes));
+                allocator.free(bytes);
+            },
             .integer, .float, .boolean => {},
         }
         self.* = undefined;
@@ -155,6 +158,11 @@ pub const Value = union(enum) {
         const v = self.get(path) orelse return null;
         return if (v.* == .boolean) v.boolean else null;
     }
+
+    pub fn getBoolStrict(self: *const Value, path: []const u8) error{TypeMismatch}!?bool {
+        const v = self.get(path) orelse return null;
+        return if (v.* == .boolean) v.boolean else error.TypeMismatch;
+    }
 };
 
 /// Owns the root table of a parsed document.
@@ -189,6 +197,9 @@ pub const Document = struct {
     }
     pub fn getBool(self: *const Document, path: []const u8) ?bool {
         return self.root.getBool(path);
+    }
+    pub fn getBoolStrict(self: *const Document, path: []const u8) error{TypeMismatch}!?bool {
+        return self.root.getBoolStrict(path);
     }
 };
 

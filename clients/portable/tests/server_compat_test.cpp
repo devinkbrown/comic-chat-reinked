@@ -207,7 +207,6 @@ int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     const std::string host = argv[1], port = argv[2], server = argv[3], extban = argv[4];
     const std::string room = "#compat-" + server;
-    using Kind = ircv3::Session::Change::Kind;
 
     // Registration and CAP negotiation.
     Client a("A", host, port), b("B", host, port);

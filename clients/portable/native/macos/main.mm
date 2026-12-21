@@ -13,6 +13,7 @@
 #include "../comic_engine.h"
 #include "../irc_session.h"
 #include "../room_call.h"
+#include "../protected_bridge.h"
 #include "../script_host.h"
 
 #include <algorithm>
@@ -40,6 +41,14 @@ static int gSelfTestPort = 0;
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include "mac_transcript.h"
 #include "mac_dialogs.h"
+#include "mac_protected.h"
+#include "mac_art_picker.h"
+#include "mac_script_dialog.h"
+static NSMenuItem* gCallMenuItem = nil;
+static NSMenuItem* gCallMenuSep = nil;
+#include <fstream>
+#include <sstream>
+#include <sys/stat.h>
 #include "../../../windows/comic_wire.h"
 #include "../../portable_help.h"
 
@@ -67,6 +76,9 @@ static std::vector<SavedServer> LoadServers(NSString* key = @"servers") {
         s.channel = STD(item[@"channel"]);
         s.insecure = [item[@"insecure"] boolValue];
         if ([item[@"account"] isKindOfClass:NSString.class]) s.account = STD(item[@"account"]);
+        if ([item[@"certificate"] isKindOfClass:NSString.class]) s.certificate = STD(item[@"certificate"]);
+        if ([item[@"pin"] isKindOfClass:NSString.class]) s.pin = STD(item[@"pin"]);
+        if ([item[@"mechanism"] isKindOfClass:NSString.class]) s.mechanism = STD(item[@"mechanism"]);
         if (!s.host.empty()) out.push_back(s);
     }
     if (!list && [key isEqualToString:@"servers"]) out = defaultServers();
@@ -77,7 +89,8 @@ static void SaveServers(const std::vector<SavedServer>& servers, NSString* key =
     for (const auto& s : servers)
         [list addObject:@{@"network": NS(s.network), @"host": NS(s.host), @"port": @(s.port), @"tls": @(s.tls),
                           @"channel": NS(s.channel), @"insecure": @(s.insecure),
-                          @"account": NS(s.account)}];  // never the password
+                          @"account": NS(s.account), @"certificate": NS(s.certificate),
+                          @"pin": NS(s.pin), @"mechanism": NS(s.mechanism)}];  // never the password
     [Defaults() setObject:list forKey:key];
 }
 
@@ -88,7 +101,7 @@ static NSImage* ImageOf(const Image& image) {
     // Premultiplied ARGB in native (little-endian) order: BGRA in memory.
     CGContextRef context = CGBitmapContextCreate(const_cast<std::uint32_t*>(image.pixels.data()), size_t(image.width),
         size_t(image.height), 8, size_t(image.width) * 4, space,
-        kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+        uint32_t(kCGImageAlphaPremultipliedFirst) | uint32_t(kCGBitmapByteOrder32Little));
     CGImageRef cg = context ? CGBitmapContextCreateImage(context) : nullptr;
     NSImage* out = cg ? [[NSImage alloc] initWithCGImage:cg size:NSMakeSize(image.width / image.scale, image.height / image.scale)] : nil;
     if (cg) CGImageRelease(cg);
@@ -206,9 +219,9 @@ static NSTextField* SectionLabel(NSString* text) {
 @interface CCConnectSheet : NSObject <NSTableViewDataSource, NSTableViewDelegate>
 @property(nonatomic, strong) NSPanel* panel;
 @property(nonatomic, strong) NSTableView* table;
-@property(nonatomic, strong) NSTextField *host, *port, *nick, *room, *account;
+@property(nonatomic, strong) NSTextField *host, *port, *nick, *room, *account, *certificate, *pin;
 @property(nonatomic, strong) NSSecureTextField* password;
-@property(nonatomic, strong) NSButton *tls, *insecure;
+@property(nonatomic, strong) NSButton *tls, *insecure, *externalAuth, *browseCert;
 @property(nonatomic, weak) CCChatWindow* owner;
 @end
 
@@ -219,7 +232,7 @@ static NSTextField* SectionLabel(NSString* text) {
     if (!(self = [super init])) return nil;
     _owner = owner;
     _servers = LoadServers();
-    _panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 500, 460)
+    _panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 540, 560)
                                         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskDocModalWindow
                                           backing:NSBackingStoreBuffered defer:NO];
     _panel.title = @"Chat Connection";
@@ -268,6 +281,16 @@ static NSTextField* SectionLabel(NSString* text) {
     _tls = [NSButton checkboxWithTitle:@"Use TLS encryption (post-quantum when the server offers it)" target:self action:@selector(tlsChanged:)];
     _tls.state = NSControlStateValueOn;
     _insecure = [NSButton checkboxWithTitle:@"Accept an invalid server certificate (not verified)" target:nil action:nil];
+    _certificate = [NSTextField textFieldWithString:@""];
+    _certificate.placeholderString = @"Client certificate PEM path (optional)";
+    _browseCert = [NSButton buttonWithTitle:@"Browse…" target:self action:@selector(browseCertificate:)];
+    NSStackView* certRow = [NSStackView stackViewWithViews:@[_certificate, _browseCert]];
+    certRow.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    certRow.spacing = 6;
+    [_certificate setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+    _externalAuth = [NSButton checkboxWithTitle:@"Sign in with client certificate (SASL EXTERNAL)" target:self action:@selector(externalChanged:)];
+    _pin = [NSTextField textFieldWithString:@""];
+    _pin.placeholderString = @"SHA-256 fingerprint (optional)";
     auto label = [](NSString* text) {
         NSTextField* l = [NSTextField labelWithString:text];
         l.alignment = NSTextAlignmentRight;
@@ -276,7 +299,9 @@ static NSTextField* SectionLabel(NSString* text) {
     NSGridView* grid = [NSGridView gridViewWithViews:@[
         @[label(@"Server:"), _host], @[label(@"Port:"), _port], @[label(@"Nickname:"), _nick],
         @[label(@"Go to room:"), _room], @[NSGridCell.emptyContentView, _tls], @[NSGridCell.emptyContentView, _insecure],
-        @[label(@"Account:"), _account], @[label(@"Password:"), _password]]];
+        @[label(@"Account:"), _account], @[label(@"Password:"), _password],
+        @[label(@"Client cert:"), certRow], @[NSGridCell.emptyContentView, _externalAuth],
+        @[label(@"Pinned SHA-256:"), _pin]]];
     grid.rowSpacing = 8;
     grid.columnSpacing = 10;
     [grid columnAtIndex:0].xPlacement = NSGridCellPlacementTrailing;
@@ -329,6 +354,11 @@ static NSTextField* SectionLabel(NSString* text) {
     _insecure.enabled = s.tls;
     _room.stringValue = NS(s.channel);
     _account.stringValue = NS(s.account);
+    _certificate.stringValue = NS(s.certificate);
+    _pin.stringValue = NS(s.pin);
+    _externalAuth.state = s.mechanism == "EXTERNAL" ? NSControlStateValueOn : NSControlStateValueOff;
+    _certificate.enabled = _browseCert.enabled = _externalAuth.enabled = _pin.enabled = s.tls;
+    _password.enabled = _externalAuth.state != NSControlStateValueOn;
 }
 - (SavedServer)current {
     SavedServer s;
@@ -338,13 +368,30 @@ static NSTextField* SectionLabel(NSString* text) {
     s.insecure = s.tls && _insecure.state == NSControlStateValueOn;
     s.channel = STD(_room.stringValue);
     s.account = STD([_account.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]);
+    s.certificate = s.tls ? STD([_certificate.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]) : std::string();
+    s.pin = s.tls ? STD([_pin.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]) : std::string();
+    s.mechanism = s.tls && _externalAuth.state == NSControlStateValueOn ? "EXTERNAL" : "";
     for (const auto& saved : _servers)
         if (saved.host == s.host) s.network = saved.network;
     return s;
 }
+- (void)browseCertificate:(id)sender {
+    NSOpenPanel* panel = [NSOpenPanel openPanel];
+    panel.canChooseDirectories = NO;
+    panel.allowsMultipleSelection = NO;
+    panel.allowedContentTypes = @[[UTType typeWithFilenameExtension:@"pem"] ?: UTTypeData,
+                                  [UTType typeWithFilenameExtension:@"crt"] ?: UTTypeData, UTTypeData];
+    [panel beginSheetModalForWindow:_panel completionHandler:^(NSModalResponse response) {
+        if (response == NSModalResponseOK && panel.URL.path) self->_certificate.stringValue = panel.URL.path;
+    }];
+}
+- (void)externalChanged:(id)sender {
+    _password.enabled = _externalAuth.state != NSControlStateValueOn;
+}
 - (void)tlsChanged:(id)sender {
     const bool on = _tls.state == NSControlStateValueOn;
-    _insecure.enabled = on;
+    _insecure.enabled = _certificate.enabled = _browseCert.enabled = _externalAuth.enabled = _pin.enabled = on;
+    _password.enabled = !on || _externalAuth.state != NSControlStateValueOn;
     if (on && _port.intValue == 6667) _port.stringValue = @"6697";
     if (!on && _port.intValue == 6697) _port.stringValue = @"6667";
 }
@@ -369,8 +416,23 @@ static NSTextField* SectionLabel(NSString* text) {
     const SavedServer chosen = [self current];
     NSString* nick = [_nick.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
     if (chosen.host.empty() || nick.length == 0) { [_panel makeFirstResponder:chosen.host.empty() ? _host : _nick]; return; }
+    if (!chosen.pin.empty() && parseFingerprint(chosen.pin).empty()) {
+        NSAlert* alert = [[NSAlert alloc] init];
+        alert.messageText = @"Invalid Certificate Fingerprint";
+        alert.informativeText = @"Enter 64 hexadecimal digits for the server certificate's SHA-256 fingerprint (colons allowed), or leave it blank.";
+        [alert beginSheetModalForWindow:_panel completionHandler:^(NSModalResponse) {}];
+        [_panel makeFirstResponder:_pin];
+        return;
+    }
+    if (chosen.mechanism == "EXTERNAL" && chosen.certificate.empty()) {
+        [_panel makeFirstResponder:_certificate];
+        return;
+    }
     std::string secret = STD(_password.stringValue);
-    if (!chosen.account.empty() && secret.empty()) { [_panel makeFirstResponder:_password]; return; }
+    if (chosen.mechanism != "EXTERNAL" && !chosen.account.empty() && secret.empty()) {
+        [_panel makeFirstResponder:_password];
+        return;
+    }
     _password.stringValue = @"";
     [Defaults() setObject:nick forKey:@"nick"];
     [_panel.sheetParent endSheet:_panel returnCode:NSModalResponseOK];
@@ -625,6 +687,7 @@ static const FloodLimit* FloodLimits(size_t& count) {
     NSTableView* _table;
     NSTextView* _log;
     NSButton *_edit, *_reload, *_remove;
+    NSButton *_permSockets, *_permRun, *_permDll;
     std::vector<comic_script::ScriptInfo> _scripts;
     NSTimer* _timer;
 }
@@ -684,7 +747,16 @@ static const FloodLimit* FloodLimits(size_t& count) {
     close.keyEquivalent = @"\033";
     NSStackView* closeRow = [NSStackView stackViewWithViews:@[[[NSView alloc] init], close]];
     [closeRow.widthAnchor constraintEqualToConstant:620].active = YES;
-    NSStackView* content = PaddedStack(@[top, where, SectionLabel(@"WHAT SCRIPTS PRINTED AND REPORTED"), logScroll, closeRow]);
+    _permSockets = [NSButton checkboxWithTitle:@"Allow outbound sockets (/sock*)" target:self action:@selector(permissionChanged:)];
+    _permRun = [NSButton checkboxWithTitle:@"Allow external programs (/run)" target:self action:@selector(permissionChanged:)];
+    _permDll = [NSButton checkboxWithTitle:@"Allow native plugins ($dll)" target:self action:@selector(permissionChanged:)];
+    const auto perms = scripts ? scripts->permissions() : comic_script::ScriptPermissions{};
+    _permSockets.state = perms.sockets ? NSControlStateValueOn : NSControlStateValueOff;
+    _permRun.state = perms.run ? NSControlStateValueOn : NSControlStateValueOff;
+    _permDll.state = perms.nativePlugins ? NSControlStateValueOn : NSControlStateValueOff;
+    NSStackView* permsRow = [NSStackView stackViewWithViews:@[_permSockets, _permRun, _permDll]];
+    permsRow.spacing = 14;
+    NSStackView* content = PaddedStack(@[top, where, SectionLabel(@"PERMISSIONS"), permsRow, SectionLabel(@"WHAT SCRIPTS PRINTED AND REPORTED"), logScroll, closeRow]);
     _panel = SheetPanel(@"Scripts", content);
     [self refresh];
     __weak CCScriptsPanel* weakSelf = self;
@@ -694,6 +766,12 @@ static const FloodLimit* FloodLimits(size_t& count) {
 - (std::string)selected {
     const NSInteger row = _table.selectedRow;
     return row >= 0 && size_t(row) < _scripts.size() ? _scripts[size_t(row)].name : std::string();
+}
+- (void)permissionChanged:(NSButton*)sender {
+    if (!self.manager) return;
+    if (sender == _permSockets) self.manager->setPermission("sockets", sender.state == NSControlStateValueOn);
+    else if (sender == _permRun) self.manager->setPermission("run", sender.state == NSControlStateValueOn);
+    else if (sender == _permDll) self.manager->setPermission("dll", sender.state == NSControlStateValueOn);
 }
 - (void)refresh {
     comic_script::Manager* scripts = [self manager];
@@ -710,7 +788,7 @@ static const FloodLimit* FloodLimits(size_t& count) {
         _log.string = shown;
         [_log scrollToEndOfDocument:nil];
     }
-    [self tableViewSelectionDidChange:nil];
+    [self tableViewSelectionDidChange:[NSNotification notificationWithName:NSTableViewSelectionDidChangeNotification object:_table]];
 }
 - (NSInteger)numberOfRowsInTableView:(NSTableView*)table { return NSInteger(_scripts.size()); }
 - (id)tableView:(NSTableView*)table objectValueForTableColumn:(NSTableColumn*)column row:(NSInteger)row {
@@ -874,7 +952,8 @@ static void CCRedrawAll(NSView* view) {
     CCMemberGrid* _memberGrid;
     CCBodyCam* _bodyCam;
     CCSayBar* _sayBar;
-    CCFlatButton *_comicTool, *_textTool, *_awayTool, *_favoriteTool;
+    CCFlatButton *_comicTool, *_textTool, *_awayTool, *_favoriteTool, *_callTool;
+    CCPanelView *_callSeparator;
     std::vector<std::string> _history;  // what you sent, for the up and down keys
     size_t _historyAt;
     bool _away;
@@ -901,6 +980,8 @@ static void CCRedrawAll(NSView* view) {
     CCWheelView* _wheel;
     NSTextField *_statusLabel, *_tlsLabel, *_countLabel, *_lagLabel;
     NSTimer* _timer;
+    NSTimer* _statusResetTimer;
+    BOOL _hoveringHint;
     std::vector<std::string> _memberNames;
     bool _pageDirty, _textMode, _dark;
     NSSize _pageSize;
@@ -923,6 +1004,21 @@ static void CCRedrawAll(NSView* view) {
     NSPopUpButton *_callMic, *_callSpeaker, *_callCamera;
     std::vector<std::string> _callMics, _callSpeakers, _callCameras;
     NSTimer* _callPump;
+    // Protected Onyx rooms (end-to-end encryption).
+    std::unique_ptr<ProtectedBridge> _protected;
+    CCProtectedFormPanel* _protectedRoomPanel;
+    CCProtectedFormPanel* _protectedDevicesPanel;
+    CCProtectedConversationWindow* _protectedConversation;
+    CCArtPickerPanel* _artPicker;
+    std::map<std::string, CCScriptDialogEntry*> _scriptDialogs;
+    std::string _protectedPending;
+    // Typing indicator + IRCv3 reply/edit state.
+    NSTextField* _noticeLabel;
+    std::map<std::string, std::chrono::steady_clock::time_point> _typists;
+    bool _typingActive;
+    std::chrono::steady_clock::time_point _typingSent;
+    unsigned _typingTicks;
+    std::string _replyId, _replyNick, _editId;
 }
 
 - (instancetype)init {
@@ -948,7 +1044,12 @@ static void CCRedrawAll(NSView* view) {
     CCApplyNames(*_engine);
     _engine->setPanelSize(_panelSize);
     _engine->setPanelColumns(_panelColumns);
+    if (NSString* fontFamily = [Defaults() stringForKey:@"comicFontFamily"]) {
+        const double pts = [Defaults() doubleForKey:@"comicFontPoints"];
+        if (fontFamily.length && pts >= 6 && pts <= 72) _engine->setComicFont(STD(fontFamily), pts);
+    }
     if (NSString* character = [Defaults() stringForKey:@"character"]) _engine->selectLocalAvatar(STD(character));
+    if (NSString* backdrop = [Defaults() stringForKey:@"backdrop"]) _engine->setBackdrop(STD(backdrop));
     window.title = @"Comic Chat";
     window.delegate = self;
     window.minSize = NSMakeSize(700, 480);
@@ -972,6 +1073,38 @@ static void CCRedrawAll(NSView* view) {
     _scriptHost.show = [weakSelf](const std::string& line) { [weakSelf appendStatus:NS(line)]; };
     _scriptHost.run = [weakSelf](const std::string& line) { return bool([weakSelf ownCommand:line]); };
     _scriptHost.roomMembers = [weakSelf] { return weakSelf ? [weakSelf roomMembers] : std::vector<std::string>{}; };
+    _scriptHost.roomTopic = [weakSelf](const std::string&) {
+        CCChatWindow* w = weakSelf;
+        return (w && w->_topicPane && w->_topicPane.topic) ? STD(w->_topicPane.topic) : std::string();
+    };
+    _scriptHost.promptFn = [weakSelf](const comic_script::PromptSpec& spec, comic_script::PromptResult& res) {
+        CCChatWindow* w = weakSelf;
+        return CCSDPrompt(spec, res, w ? w.window : nil);
+    };
+    _scriptHost.openDialogFn = [weakSelf](const comic_script::DialogSpec& spec, comic_script::DialogCallback cb) {
+        CCChatWindow* w = weakSelf;
+        if (!w) return false;
+        if (auto it = w->_scriptDialogs.find(spec.name); it != w->_scriptDialogs.end()) {
+            [it->second closeFromHost];
+            w->_scriptDialogs.erase(it);
+        }
+        w->_scriptDialogs[spec.name] = [[CCScriptDialogEntry alloc] initWithSpec:spec callback:std::move(cb)];
+        return true;
+    };
+    _scriptHost.updateDialogFn = [weakSelf](const std::string& name, const comic_script::DialogControl& c) {
+        CCChatWindow* w = weakSelf;
+        if (!w) return;
+        if (auto it = w->_scriptDialogs.find(name); it != w->_scriptDialogs.end()) [it->second applyControl:c];
+    };
+    _scriptHost.closeDialogFn = [weakSelf](const std::string& name) {
+        CCChatWindow* w = weakSelf;
+        if (!w) return;
+        if (auto it = w->_scriptDialogs.find(name); it != w->_scriptDialogs.end()) {
+            [it->second closeFromHost];
+            w->_scriptDialogs.erase(it);
+        }
+    };
+    _scriptHost.rootCertsFn = [] { return TrustRoots(); };
     std::string folder;
     if (const char* chosen = getenv("COMIC_CHAT_SCRIPTS_DIR"); chosen && *chosen) folder = chosen;
     else {
@@ -1024,7 +1157,10 @@ static void CCRedrawAll(NSView* view) {
     [_reconnectTimer invalidate];
     _reconnectTimer = nil;
     [self endCall:nil];
+    [self endProtected];
     [_timer invalidate];
+    [_statusResetTimer invalidate];
+    _statusResetTimer = nil;
     [_roomList close];
     [_roomProperties close];
     [_notifications close];
@@ -1045,6 +1181,8 @@ static void CCRedrawAll(NSView* view) {
     text.textContainer.widthTracksTextView = YES;
     __weak CCChatWindow* weak = self;
     text.menuForName = ^NSMenu*(NSString* name) { return [weak menuForName:name]; };
+    text.menuForMessage = ^NSMenu*(NSString* msgId) { return [weak menuForMessage:msgId]; };
+    text.menuForBackground = ^NSMenu* { return [weak contextScriptMenu]; };
     text.openName = ^(NSString* name) { [weak openQuery:STD(name) show:true]; };
     scroll.documentView = text;
     *view = text;
@@ -1061,10 +1199,13 @@ static void CCRedrawAll(NSView* view) {
     CCFlatButton* button = [[CCFlatButton alloc] initWithFrame:NSZeroRect];
     button.image = ImageOf(_engine->icon(art, size, 2));
     button.toolTip = tip;
+    button.statusHint = tip;
     button.accessibilityLabel = tip;
     button.target = self;
     button.action = action;
     button.enabled = action != nil;
+    __weak CCChatWindow* weakSelf = self;
+    button.onHover = ^(NSString* hint) { [weakSelf showHoverHint:hint]; };
     return button;
 }
 // Main bar, then member bar, in the Windows client's order and art. Buttons
@@ -1081,25 +1222,31 @@ static void CCRedrawAll(NSView* view) {
         line.fill = CCShadowColor();
         [items addObject:line];
     };
-    add("icons/notif", @"Connect", @selector(connectAction:));
-    add("glyphs/unplug", @"Disconnect", @selector(disconnectAction:));
-    add("glyphs/enter", @"Enter Room", @selector(joinAction:));
-    add("glyphs/exit", @"Leave Room", @selector(leaveAction:));
-    add("glyphs/newroom", @"Create Room", @selector(createRoomAction:));
+    add("icons/notif", @"Connect — Choose an IRC server and connect", @selector(connectAction:));
+    add("glyphs/unplug", @"Disconnect — Close the current server connection", @selector(disconnectAction:));
+    add("glyphs/enter", @"Enter Room — Join an existing chat room", @selector(joinAction:));
+    add("glyphs/exit", @"Leave Room — Leave the current chat room", @selector(leaveAction:));
+    add("glyphs/newroom", @"Create Room — Create and join a new chat room", @selector(createRoomAction:));
     separator();
-    _comicTool = add("glyphs/comic", @"Comic Strip", @selector(comicAction:));
-    _textTool = add("glyphs/textmode", @"Plain Text", @selector(textAction:));
+    _comicTool = add("glyphs/comic", @"Comic Strip — View conversation as comic strip panels", @selector(comicAction:));
+    _textTool = add("glyphs/textmode", @"Plain Text — View conversation as a classic IRC text log", @selector(textAction:));
     separator();
-    add("glyphs/rooms", @"Room List", @selector(roomListAction:));
+    add("glyphs/rooms", @"Room List — Browse chat rooms on the server", @selector(roomListAction:));
     separator();
-    _favoriteTool = add("glyphs/favorites", @"Favorites", @selector(favoritesMenu:));
+    _favoriteTool = add("glyphs/favorites", @"Favorites — Open or manage favorite chat rooms", @selector(favoritesMenu:));
     separator();
-    _awayTool = add("glyphs/coffee", @"Away from Keyboard", @selector(awayAction:));
-    add("glyphs/profile", @"Whois", @selector(identityAction:));
-    add("glyphs/ignored", @"Ignore", @selector(ignoreAction:));
-    _queryTool = add("glyphs/private", @"Query", @selector(queryAction:));
+    _awayTool = add("glyphs/coffee", @"Away from Keyboard — Mark yourself away or back", @selector(awayAction:));
+    add("glyphs/profile", @"Whois — Look up server info for a member", @selector(identityAction:));
+    add("glyphs/ignored", @"Ignore — Mute or unmute messages from a member", @selector(ignoreAction:));
+    _queryTool = add("glyphs/private", @"Query — Start a private chat window with a member", @selector(queryAction:));
     separator();
-    add("glyphs/call", @"Room Call", @selector(roomCallAction:));
+    CCPanelView* callSep = [[CCPanelView alloc] initWithFrame:NSZeroRect];
+    callSep.fill = CCShadowColor();
+    _callSeparator = callSep;
+    [items addObject:callSep];
+    _callTool = add("glyphs/call", @"Room Call — Start or join a voice/video call in this room", @selector(roomCallAction:));
+    _callSeparator.hidden = YES;
+    _callTool.hidden = YES;
     _comicTool.checked = YES;
     return items;
 }
@@ -1126,10 +1273,10 @@ static void CCRedrawAll(NSView* view) {
         button.paper = CCChrome(&comic_native::TextTheme::panel);
         [formats addObject:button];
     };
-    format("glyphs/bold", @"Bold", @selector(boldAction:));
-    format("glyphs/italic", @"Italic", @selector(italicAction:));
-    format("glyphs/underline", @"Underline", @selector(underlineAction:));
-    format("glyphs/palette", @"Text Color", @selector(colorMenu:));
+    format("glyphs/bold", @"Bold — Toggle bold text formatting", @selector(boldAction:));
+    format("glyphs/italic", @"Italic — Toggle italic text formatting", @selector(italicAction:));
+    format("glyphs/underline", @"Underline — Toggle underlined text formatting", @selector(underlineAction:));
+    format("glyphs/palette", @"Text Color — Choose a color for outgoing text", @selector(colorMenu:));
 
     NSMutableArray<NSView*>* balloons = [NSMutableArray array];
     auto balloon = [&](const char* art, NSString* tip, int mode) {
@@ -1143,10 +1290,10 @@ static void CCRedrawAll(NSView* view) {
         }
         [balloons addObject:button];
     };
-    balloon("glyphs/say", @"Say (Return)", int(SpeechMode::say));
-    balloon("glyphs/think", @"Think", int(SpeechMode::think));
-    balloon("icons/whisper", @"Whisper: opens a query with the selected member", int(SpeechMode::whisper));
-    balloon("glyphs/action", @"Action", int(SpeechMode::action));
+    balloon("glyphs/say", @"Say (Return) — Speak your message in the room", int(SpeechMode::say));
+    balloon("glyphs/think", @"Think — Show your message as a thought balloon", int(SpeechMode::think));
+    balloon("icons/whisper", @"Whisper — Open a private query with the selected member", int(SpeechMode::whisper));
+    balloon("glyphs/action", @"Action — Describe an action (/me)", int(SpeechMode::action));
 
     _sayBar = [[CCSayBar alloc] initWithFrame:NSZeroRect];
     _sayBar.field = _input;
@@ -1205,6 +1352,7 @@ static void CCRedrawAll(NSView* view) {
     {
         __weak CCChatWindow* weak = self;
         _memberGrid.opened = ^(NSInteger index) { [weak openMember:index]; };
+        _memberGrid.onSelect = ^(NSInteger) { [weak clearTransientStatus]; };
         _memberGrid.menuFor = ^NSMenu*(NSInteger index) { return [weak menuForMember:index]; };
     }
     NSScrollView* memberScroll = [[NSScrollView alloc] init];
@@ -1245,6 +1393,12 @@ static void CCRedrawAll(NSView* view) {
     _root.tabs = tabs;
     _root.statusBar = statusBar;
     _root.conversation = [[CCFrameView alloc] initWithContent:conversation];
+    _noticeLabel = [NSTextField labelWithString:@""];
+    _noticeLabel.font = [NSFont systemFontOfSize:11.5];
+    _noticeLabel.textColor = NSColor.secondaryLabelColor;
+    _noticeLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    _noticeLabel.hidden = YES;
+    _root.notice = _noticeLabel;
     _root.say = [[CCFrameView alloc] initWithContent:[self sayBarView]];
     _root.members = [[CCFrameView alloc] initWithContent:memberScroll];
     _root.body = [[CCFrameView alloc] initWithContent:_bodyCam];
@@ -1254,7 +1408,7 @@ static void CCRedrawAll(NSView* view) {
     _root.count = _countLabel;
     _root.lag = _lagLabel;
     _root.toolItems = [self toolItems];
-    for (NSView* v in @[toolbar, tabs, statusBar, _root.conversation, _root.say, _root.members, _root.body]) [_root addSubview:v];
+    for (NSView* v in @[toolbar, tabs, statusBar, _root.conversation, _noticeLabel, _root.say, _root.members, _root.body]) [_root addSubview:v];
     for (NSView* v in _root.toolItems) [toolbar addSubview:v];
 
     __weak CCChatWindow* weakSelf = self;
@@ -1391,6 +1545,7 @@ static void CCRedrawAll(NSView* view) {
 }
 - (void)tabClicked:(NSView*)sender {
     const NSInteger tag = sender.tag;
+    [self clearTransientStatus];
     // After the click is done: the tabs are rebuilt.
     dispatch_async(dispatch_get_main_queue(), ^{ [self openTab:tag]; });
 }
@@ -1500,9 +1655,19 @@ static void CCRedrawAll(NSView* view) {
     if (index >= 0 && size_t(index) < _memberNames.size()) [self openQuery:_memberNames[size_t(index)] show:true];
 }
 - (IBAction)queryAction:(id)sender {
+    if (!_session || !_session->registered()) { [self flashStatus:@"Connect to a server first"]; return; }
     const std::string nick = [self memberFor:sender];
-    if (![self online:nick]) return;
-    [self openQuery:nick show:true];
+    if (!nick.empty()) {
+        [self clearTransientStatus];
+        [self openQuery:nick show:true];
+        return;
+    }
+    __weak CCChatWindow* weakSelf = self;
+    [self ask:@"Query" prompt:@"Nickname to talk to:" value:@"" then:^(NSString* answer) {
+        CCChatWindow* w = weakSelf;
+        const std::string target = STD([answer stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]);
+        if (w && !target.empty()) [w openQuery:target show:true];
+    }];
 }
 
 // --- event lines, each in its window, as mIRC does
@@ -1553,6 +1718,10 @@ static void CCRedrawAll(NSView* view) {
 }
 // One thing said in a room, from what came over the wire.
 - (void)log:(MacRoom*)room from:(const std::string&)nick wire:(std::string)text action:(bool)action {
+    [self log:room from:nick wire:std::move(text) action:action msgId:{} replyTo:{}];
+}
+- (void)log:(MacRoom*)room from:(const std::string&)nick wire:(std::string)text action:(bool)action
+      msgId:(const std::string&)msgId replyTo:(const std::string&)replyTo {
     // Text windows show what was said; poses and balloons are the comic's.
     if (text.rfind("(#", 0) == 0) {
         if (const auto end = text.find(") "); end != std::string::npos) {
@@ -1561,9 +1730,17 @@ static void CCRedrawAll(NSView* view) {
             text.erase(0, end + 2);
         }
     }
+    NSString* quote = nil;
+    if (!replyTo.empty()) {
+        if (CCRecord* parent = [room->log recordForId:NS(replyTo)]) {
+            NSString* snippet = parent.text.length > 60 ? [[parent.text substringToIndex:57] stringByAppendingString:@"…"] : parent.text;
+            quote = [NSString stringWithFormat:@"%@: %@", parent.nick, snippet];
+        }
+    }
     const char rank = _session && !room->name.empty() ? _session->symbol(room->name, nick) : 0;
     [room->log message:NS(nick) text:NS(text) action:action
-                    me:_session ? NS(_session->nick()) : nil rank:rank ? [NSString stringWithFormat:@"%c", rank] : nil time:nil];
+                    me:_session ? NS(_session->nick()) : nil rank:rank ? [NSString stringWithFormat:@"%c", rank] : nil
+                  time:nil msgId:msgId.empty() ? nil : NS(msgId) replyQuote:quote];
 }
 // News in a room: redraw it if in front, otherwise mark it in the sidebar.
 - (void)touched:(MacRoom*)room {
@@ -1581,6 +1758,10 @@ static void CCRedrawAll(NSView* view) {
     CCApplyNames(art);
     art.setPanelSize(_panelSize);
     art.setPanelColumns(_panelColumns);
+    if (NSString* fontFamily = [Defaults() stringForKey:@"comicFontFamily"]) {
+        const double pts = [Defaults() doubleForKey:@"comicFontPoints"];
+        if (fontFamily.length && pts >= 6 && pts <= 72) art.setComicFont(STD(fontFamily), pts);
+    }
     art.selectLocalAvatar(_engine->localAvatar());
     art.setBackdrop(_engine->backdrop());
     _rooms.push_back(std::move(room));
@@ -1598,7 +1779,12 @@ static void CCRedrawAll(NSView* view) {
     _engine = room.engine.get();
     [self showLogOf:&room];
     room.unread = false;
+    _typists.clear();
+    _typingActive = false;
+    [self clearComposerMode];
+    [self refreshNotice];
     if (_session && !room.name.empty()) _session->focus(room.name);
+    if (_protected) _protected->select(room.name);
     // A call belongs to the room it was made in, as in the Qt client.
     if (_call && strcasecmp(_call->room().c_str(), room.name.c_str()) != 0)
         [self endCall:NS("Left the call in " + _call->room())];
@@ -1771,6 +1957,7 @@ static const int kWheelDegrees[8] = {270, 315, 0, 45, 90, 180, 135, 225};
     if (_session) _session->tick();
     if (_session && _session->wasReady()) _reconnectAttempt = 0;
     if (_scripts) _scripts->tick();
+    if (!_typists.empty() && ++_typingTicks % 25 == 0) [self refreshNotice];
     const bool dark = CCTheme().dark;
     if (dark != _dark) {
         _dark = dark;
@@ -1794,11 +1981,47 @@ static const int kWheelDegrees[8] = {270, 315, 0, 45, 90, 180, 135, 225};
 }
 
 // --- transcript and status
+- (void)showHoverHint:(NSString*)hint {
+    if (hint.length) {
+        _hoveringHint = YES;
+        _statusLabel.stringValue = [hint componentsSeparatedByString:@"\n"].firstObject ?: @"";
+        return;
+    }
+    _hoveringHint = NO;
+    if (!_statusResetTimer) [self updateStatusText];
+}
+- (void)flashStatus:(NSString*)text {
+    NSString* line = [text componentsSeparatedByString:@"\n"].firstObject ?: @"";
+    _hoveringHint = NO;
+    _statusLabel.stringValue = line;
+    [_statusResetTimer invalidate];
+    __weak CCChatWindow* weakSelf = self;
+    _statusResetTimer = [NSTimer scheduledTimerWithTimeInterval:4.5 repeats:NO block:^(NSTimer*) {
+        CCChatWindow* w = weakSelf;
+        if (!w) return;
+        w->_statusResetTimer = nil;
+        [w updateStatusText];
+    }];
+}
+- (void)clearTransientStatus {
+    if (!_statusResetTimer) return;
+    [_statusResetTimer invalidate];
+    _statusResetTimer = nil;
+    [self updateStatusText];
+}
 - (void)appendStatus:(NSString*)text {
     [_statusLog line:CCLinePlain text:text];
-    _statusLabel.stringValue = [text componentsSeparatedByString:@"\n"].firstObject;
+    [self flashStatus:text];
 }
-- (void)updateTitle {
+- (void)updateCallVisibility {
+    const BOOL show = (_session && _session->onyx() && RoomCall::available());
+    if (_callTool) _callTool.hidden = !show;
+    if (_callSeparator) _callSeparator.hidden = !show;
+    if (gCallMenuItem) gCallMenuItem.hidden = !show;
+    if (gCallMenuSep) gCallMenuSep.hidden = !show;
+    _root.needsLayout = YES;
+}
+- (void)updateStatusText {
     std::string network = _session ? _session->networkName() : std::string{};
     if (network.empty()) network = _server.network.empty() ? _server.host : _server.network;
     const std::string room = _session ? _session->channel() : std::string{};
@@ -1808,6 +2031,12 @@ static const int kWheelDegrees[8] = {270, 315, 0, 45, 90, 180, 135, 225};
     else _statusLabel.stringValue = [NSString stringWithFormat:@"Now chatting in room %@ on %@.", NS(room), NS(network)];
     if (_session && _connection && _session->registered() && !_server.tls) _tlsLabel.stringValue = @"Not encrypted";
     _root.needsLayout = YES;
+}
+- (void)updateTitle {
+    [_statusResetTimer invalidate];
+    _statusResetTimer = nil;
+    [self updateStatusText];
+    [self updateCallVisibility];
     [self refreshSidebar];
 }
 
@@ -1947,6 +2176,23 @@ static const int kWheelDegrees[8] = {270, 315, 0, 45, 90, 180, 135, 225};
     [[self printOperation:[NSPrintInfo.sharedPrintInfo copy]] runOperationModalForWindow:self.window
         delegate:nil didRunSelector:nil contextInfo:nullptr];
 }
+- (IBAction)savePdfAction:(id)sender {
+    NSSavePanel* panel = [NSSavePanel savePanel];
+    panel.allowedContentTypes = @[UTTypePDF];
+    panel.nameFieldStringValue = [NSString stringWithFormat:@"%@.pdf",
+        _query >= 0 ? NS(_queries[size_t(_query)]->nick)
+        : _showingStatus || _rooms[_active]->name.empty() ? @"comic-chat" : NS(_rooms[_active]->name)];
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response != NSModalResponseOK || !panel.URL) return;
+        NSPrintInfo* info = [NSPrintInfo.sharedPrintInfo copy];
+        info.jobDisposition = NSPrintSaveJob;
+        info.dictionary[NSPrintJobSavingURL] = panel.URL;
+        NSPrintOperation* op = [self printOperation:info];
+        op.showsPrintPanel = NO;
+        op.showsProgressPanel = NO;
+        if (![op runOperation]) [self appendStatus:@"Could not save PDF"];
+    }];
+}
 
 // --- the conversation's own commands
 - (CCTranscript*)frontLog {
@@ -2040,6 +2286,26 @@ static const int kWheelDegrees[8] = {270, 315, 0, 45, 90, 180, 135, 225};
     if (!_session || _session->channel().empty()) { [self appendStatus:@"Join a room first"]; return; }
     if (text[0] == '/') {
         [self command:text.substr(1)];
+    } else if (!_editId.empty()) {
+        if (!_session->editMessage(_editId, text))
+            [self appendRoom:@"Could not edit that message here"];
+        [self clearComposerMode];
+    } else if (!_replyId.empty()) {
+        std::string announcement;
+        const std::string annotation = _textMode ? std::string()
+            : _engine->annotate(_emotion, 0, announcement, true);
+        if (!_session->reply(_replyId, text, annotation, announcement))
+            [self appendRoom:@"Could not send reply here"];
+        [self clearComposerMode];
+    } else if (_session->groupRequired()) {
+        std::string sealed = text;
+        _protectedPending = text;
+        if (![self protectedBridge].submit(sealed)) {
+            CCWipeString(_protectedPending);
+            [self appendRoom:@"Open Room › Protected Room… to verify this room and its epoch before sending"];
+            return;
+        }
+        return;  // host.sent clears _input once sealed
     } else if (how == SpeechMode::action) {
         _session->say(text, how);
     } else {
@@ -2048,6 +2314,7 @@ static const int kWheelDegrees[8] = {270, 315, 0, 45, 90, 180, 135, 225};
             : _engine->annotate(_emotion, how == SpeechMode::think ? 1 : 0, announcement, true);
         _session->say(text, _textMode ? SpeechMode::say : how, annotation, announcement);
     }
+    if (_typingActive) { _typingActive = false; if (_session) _session->sendTyping(false); }
     _input.stringValue = @"";
 }
 // /sysinfo [section] [-l] and /uptime: system and client statistics, said in
@@ -2151,6 +2418,11 @@ static const int kWheelDegrees[8] = {270, 315, 0, 45, 90, 180, 135, 225};
     const auto rooms = _session ? _session->rooms() : std::vector<std::string>{};
     const bool live = _session && _session->wasReady();
     [self endCall:nil];
+    [self endProtected];
+    _typists.clear();
+    _typingActive = false;
+    [self clearComposerMode];
+    [self refreshNotice];
     if (_session) _session->disconnected(STD(reason));
     if (_scripts) _scripts->disconnected();
     [_online removeAllObjects];
@@ -2388,11 +2660,27 @@ static std::string Picked(NSPopUpButton* pick, const std::vector<std::string>& i
     e.secured = [weakSelf](const std::string& protection, bool verified, bool pq) {
         CCChatWindow* w = weakSelf;
         if (!w) return;
-        NSString* label = verified ? @"TLS verified" : @"TLS not verified";
+        const bool pinned = w->_session && w->_session->pinnedCertificate();
+        NSString* label = !verified ? @"TLS not verified" : pinned ? @"TLS verified (trusted certificate)" : @"TLS verified";
         if (pq) label = [label stringByAppendingString:@" · post-quantum"];
+        std::string tip = protection;
+        if (w->_session && !w->_session->serverFingerprint().empty()) {
+            tip += std::string(verified ? "\nServer certificate SHA-256:\n"
+                                        : "\nThe server certificate was NOT checked. Compare this SHA-256 fingerprint with the operator's:\n") +
+                   w->_session->serverFingerprint();
+        }
+        if (w->_session && !w->_session->clientFingerprint().empty()) {
+            label = [label stringByAppendingString:@" · client certificate"];
+            tip += "\nClient certificate SHA-256 (CertFP):\n" + w->_session->clientFingerprint();
+        }
         w->_tlsLabel.stringValue = label;
         w->_root.needsLayout = YES;
-        w->_tlsLabel.toolTip = NS(protection);
+        w->_tlsLabel.toolTip = NS(tip);
+        if (!verified && w->_session && !w->_session->serverFingerprint().empty()) {
+            [w appendStatus:NS("Warning: " + w->_server.host + " presented a certificate that was not verified (SHA-256 " +
+                               w->_session->serverFingerprint() +
+                               "). To trust this server, enter the fingerprint in Connect › Pinned SHA-256.")];
+        }
         [w updateTitle];
     };
     e.network = [weakSelf](const std::string&) { [weakSelf updateTitle]; };
@@ -2446,14 +2734,52 @@ static std::string Picked(NSPopUpButton* pick, const std::vector<std::string>& i
         CCChatWindow* w = weakSelf;
         if (!w) return;
         MacRoom* room = [w eventRoom];
+        const std::string msgId = w->_session ? w->_session->messageId() : std::string();
+        const std::string replyTo = w->_session ? w->_session->replyTo() : std::string();
         if (action) {
-            room->engine->addAction(nick, text);
-            [w log:room from:nick wire:text action:true];
+            room->engine->addAction(nick, text, msgId);
+            [w log:room from:nick wire:text action:true msgId:msgId replyTo:replyTo];
         } else {
-            room->engine->addMessage(nick, text);
-            if (text.rfind("# Appears as ", 0) != 0) [w log:room from:nick wire:text action:false];
+            room->engine->addMessage(nick, text, msgId);
+            if (text.rfind("# Appears as ", 0) != 0) [w log:room from:nick wire:text action:false msgId:msgId replyTo:replyTo];
         }
         [w touched:room];
+    };
+    e.edited = [weakSelf](const std::string& nick, const std::string& msgId, const std::string& text) {
+        CCChatWindow* w = weakSelf;
+        if (!w) return;
+        MacRoom* room = [w eventRoom];
+        room->engine->editMessage(msgId, nick, text);
+        std::string plain = text;
+        if (plain.rfind("(#", 0) == 0)
+            if (const auto end = plain.find(") "); end != std::string::npos) plain.erase(0, end + 2);
+        [room->log editId:NS(msgId) text:NS(plain)];
+        [w touched:room];
+    };
+    e.reaction = [weakSelf](const std::string& nick, const std::string& msgId, const std::string& emoji, bool add) {
+        CCChatWindow* w = weakSelf;
+        if (!w) return;
+        MacRoom* room = [w eventRoom];
+        [room->log reactId:NS(msgId) nick:NS(nick) emoji:NS(emoji) add:add];
+    };
+    e.removed = [weakSelf](const std::string& msgId) {
+        CCChatWindow* w = weakSelf;
+        if (!w) return;
+        MacRoom* room = [w eventRoom];
+        room->engine->removeMessage(msgId);
+        [room->log removeId:NS(msgId)];
+        if (w->_protected) w->_protected->discard(msgId);
+        [w touched:room];
+    };
+    e.typing = [weakSelf](const std::string& nick, bool active) {
+        CCChatWindow* w = weakSelf;
+        if (!w || !w->_session) return;
+        MacRoom* room = [w eventRoom];
+        if (room != w->_rooms[w->_active].get()) return;
+        if (strcasecmp(nick.c_str(), w->_session->nick().c_str()) == 0) return;
+        if (active) w->_typists[nick] = std::chrono::steady_clock::now();
+        else w->_typists.erase(nick);
+        [w refreshNotice];
     };
     e.kicked = [weakSelf](const std::string&, const std::string& nick, const std::string&) {
         CCChatWindow* w = weakSelf;
@@ -2525,6 +2851,7 @@ static std::string Picked(NSPopUpButton* pick, const std::vector<std::string>& i
             [older line:CCLineInfo text:@"End of earlier messages"];
             [room->log prepend:older];
         }
+        if (w->_protected) w->_protected->history(entries);
         if (room == w->_rooms[w->_active].get()) w->_pageDirty = true;
     };
     e.policy = [weakSelf](const std::string& room, ircv3::RoomEncryption encryption) {
@@ -2540,7 +2867,9 @@ static std::string Picked(NSPopUpButton* pick, const std::vector<std::string>& i
     };
     e.line = [weakSelf](const ircv3::Message& m) {
         CCChatWindow* w = weakSelf;
-        if (!w || !w->_call || !w->_session) return;
+        if (!w || !w->_session) return;
+        if (w->_protected) w->_protected->receive(m, w->_session->nick());
+        if (!w->_call) return;
         const std::string owner = m.prefix.substr(0, m.prefix.find('!'));
         const bool accountChanged =
             ((m.command == "900" || m.command == "901") && m.prefix == w->_session->serverName()) ||
@@ -2667,7 +2996,20 @@ static std::string Picked(NSPopUpButton* pick, const std::vector<std::string>& i
     options.flood = &_flood;
     options.scripts = _scripts.get();
     options.multipleRooms = true;  // a sidebar row for each room you join
+    options.protectedRooms = true;
     options.account = target.account;
+    options.mechanism = target.mechanism;
+    if (target.tls && !target.pin.empty()) options.pinned = parseFingerprint(target.pin);
+    if (target.tls && !target.certificate.empty()) {
+        std::ifstream file(target.certificate, std::ios::binary);
+        if (file) {
+            std::ostringstream buf;
+            buf << file.rdbuf();
+            options.identityPem = buf.str();
+        } else {
+            [self appendStatus:NS("Could not read client certificate file: " + target.certificate)];
+        }
+    }
     for (NSString* watched in [Defaults() stringArrayForKey:@"watch"]) options.watch.push_back(STD(watched));
     _createRoom.clear();
     [_online removeAllObjects];
@@ -2873,18 +3215,27 @@ static std::string Picked(NSPopUpButton* pick, const std::vector<std::string>& i
     return [self selectedMember];
 }
 - (bool)online:(const std::string&)nick {
-    if (!_session || !_session->registered()) { [self appendStatus:@"Connect to a server first"]; return false; }
-    if (nick.empty()) { [self appendStatus:@"Choose a member first"]; return false; }
+    if (!_session || !_session->registered()) { [self flashStatus:@"Connect to a server first"]; return false; }
+    if (nick.empty()) { [self flashStatus:@"Choose a member first"]; return false; }
     return true;
 }
 - (IBAction)identityAction:(id)sender {
+    if (!_session || !_session->registered()) { [self flashStatus:@"Connect to a server first"]; return; }
     const std::string nick = [self memberFor:sender];
-    if (![self online:nick]) return;
-    _session->whois(nick);
+    if (!nick.empty()) {
+        [self clearTransientStatus];
+        _session->whois(nick);
+        return;
+    }
+    __weak CCChatWindow* weakSelf = self;
+    [self ask:@"Whois" prompt:@"Nickname to look up:" value:@"" then:^(NSString* answer) {
+        CCChatWindow* w = weakSelf;
+        const std::string target = STD([answer stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]);
+        if (w && w->_session && w->_session->registered() && !target.empty()) w->_session->whois(target);
+    }];
 }
-- (IBAction)ignoreAction:(id)sender {
-    const std::string nick = [self memberFor:sender];
-    if (![self online:nick] || nick == _session->nick()) return;
+- (void)toggleIgnoreNick:(const std::string&)nick {
+    if (!_session || !_session->registered() || nick.empty() || nick == _session->nick()) return;
     if (const auto found = _menuIgnores.find(nick); found != _menuIgnores.end()) {
         _flood.unignore(found->second);
         _menuIgnores.erase(found);
@@ -2896,6 +3247,21 @@ static std::string Picked(NSPopUpButton* pick, const std::vector<std::string>& i
         [self appendRoom:NS("Ignoring " + nick)];
         [self refreshMembers];
     }
+}
+- (IBAction)ignoreAction:(id)sender {
+    if (!_session || !_session->registered()) { [self flashStatus:@"Connect to a server first"]; return; }
+    const std::string nick = [self memberFor:sender];
+    if (!nick.empty()) {
+        [self clearTransientStatus];
+        [self toggleIgnoreNick:nick];
+        return;
+    }
+    __weak CCChatWindow* weakSelf = self;
+    [self ask:@"Ignore" prompt:@"Nickname to ignore, or to stop ignoring:" value:@"" then:^(NSString* answer) {
+        CCChatWindow* w = weakSelf;
+        const std::string target = STD([answer stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]);
+        if (w && !target.empty()) [w toggleIgnoreNick:target];
+    }];
 }
 - (IBAction)inviteAction:(id)sender {
     const std::string nick = [self memberFor:sender];
@@ -2993,9 +3359,286 @@ static std::string Picked(NSPopUpButton* pick, const std::vector<std::string>& i
 }
 - (IBAction)colorChosen:(id)sender { [self insertCode:[NSString stringWithFormat:@"\x03%02ld", (long)[sender tag]] wrap:false]; }
 
-// --- the say box: up and down walk what you sent
+// --- protected Onyx rooms
+- (ProtectedBridge&)protectedBridge {
+    if (_protected) return *_protected;
+    __weak CCChatWindow* weak = self;
+    ProtectedBridge::Host host;
+    host.verified = [weak](ProtectedBridge::Scope& scope) {
+        CCChatWindow* w = weak;
+        if (!w || !w->_session || !w->_session->groupVerified()) return false;
+        scope = {w->_server.host, std::uint16_t(w->_server.port), w->_session->serverName(),
+                 w->_session->account(), w->_session->nick()};
+        return true;
+    };
+    host.capable = [weak] { CCChatWindow* w = weak; return w && w->_session && w->_session->groupCapable(); };
+    host.required = [weak] { CCChatWindow* w = weak; return w && w->_session && w->_session->groupRequired(); };
+    host.channel = [weak] { CCChatWindow* w = weak; return w && w->_session ? w->_session->channel() : std::string(); };
+    host.requestCaps = [weak] { CCChatWindow* w = weak; return w && w->_session && w->_session->requestGroupFeatures(); };
+    host.command = [weak](const std::string& line) {
+        CCChatWindow* w = weak; return w && w->_session && w->_session->sendOnyxCommand(line);
+    };
+    host.sealed = [weak](const std::string& line) {
+        CCChatWindow* w = weak; return w && w->_session && w->_session->sendSealed(line);
+    };
+    host.holdPolicy = [weak] { CCChatWindow* w = weak; if (w && w->_session) w->_session->holdPolicy(); };
+    host.readPolicy = [weak] { CCChatWindow* w = weak; if (w && w->_session) w->_session->readPolicy(); };
+    host.refreshHistory = [weak] { CCChatWindow* w = weak; return w && w->_session && w->_session->requestHistory(); };
+    host.show = [weak](const std::string& sender, const std::string& text, const std::string& time,
+                       const std::string&, bool historical) {
+        CCChatWindow* w = weak;
+        if (!w) return;
+        if (!w->_protectedConversation) w->_protectedConversation = [[CCProtectedConversationWindow alloc] init];
+        [w->_protectedConversation appendSender:NS(sender) text:NS(text) time:NS(time) historical:historical];
+        [w->_protectedConversation showForRoom:w->_session ? NS(w->_session->channel()) : @""];
+    };
+    host.clearShown = [weak](bool historicalOnly) {
+        CCChatWindow* w = weak;
+        if (w && w->_protectedConversation) [w->_protectedConversation clearMessages:historicalOnly];
+    };
+    host.confirm = [weak](const std::string& title, const std::string& text, std::function<void()> yes) {
+        CCChatWindow* w = weak;
+        if (!w) return;
+        NSAlert* alert = [[NSAlert alloc] init];
+        alert.messageText = NS(title);
+        alert.informativeText = NS(text);
+        [alert addButtonWithTitle:@"No"];
+        [alert addButtonWithTitle:@"Yes"];
+        NSWindow* parent = w->_protectedDevicesPanel.window.visible ? w->_protectedDevicesPanel.window : w.window;
+        [alert beginSheetModalForWindow:parent completionHandler:^(NSModalResponse response) {
+            if (response == NSAlertSecondButtonReturn && yes) yes();
+        }];
+    };
+    host.sent = [weak] {
+        CCChatWindow* w = weak;
+        if (!w) return;
+        if (!w->_protectedPending.empty() && STD(w->_input.stringValue) == w->_protectedPending)
+            w->_input.stringValue = @"";
+        CCWipeString(w->_protectedPending);
+        w->_statusLabel.stringValue = @"Sent, encrypted for the room's members";
+    };
+    NSString* support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+    NSString* backupPath = [support stringByAppendingPathComponent:@"Comic Chat/room-key-backups"];
+    [NSFileManager.defaultManager createDirectoryAtPath:backupPath withIntermediateDirectories:YES
+                                             attributes:@{NSFilePosixPermissions: @0700} error:nil];
+    _protected = std::make_unique<ProtectedBridge>(std::move(host), STD(backupPath));
+    return *_protected;
+}
+- (void)endProtected {
+    [_protectedRoomPanel close];
+    [_protectedDevicesPanel close];
+    _protectedRoomPanel = nil;
+    _protectedDevicesPanel = nil;
+    [_protectedConversation close];
+    _protectedConversation = nil;
+    if (_protected) _protected->reset();
+    CCWipeString(_protectedPending);
+}
+- (void)showProtectedForm:(ProtectedBridge::Form)form {
+    if (!_session || !_session->groupVerified()) {
+        [self appendStatus:@"Protected rooms require signing in to an Onyx account over TLS with a verified certificate"];
+        return;
+    }
+    ProtectedBridge& bridge = [self protectedBridge];
+    if (!bridge.present(form)) {
+        [self appendStatus:@"Could not open the Onyx protected form for this connection"];
+        return;
+    }
+    const bool isRoom = form == ProtectedBridge::Form::room;
+    CCProtectedFormPanel* __strong* slot = isRoom ? &_protectedRoomPanel : &_protectedDevicesPanel;
+    if (!*slot) {
+        NSString* title = isRoom ? NS("Protected Onyx room · " + _session->channel()) : @"Verify Onyx devices";
+        *slot = [[CCProtectedFormPanel alloc] initWithBridge:&bridge form:form title:title];
+    } else if (isRoom) {
+        (*slot).window.title = NS("Protected Onyx room · " + _session->channel());
+    }
+    [*slot presentOver:self.window];
+}
+- (IBAction)protectedRoomAction:(id)sender { [self showProtectedForm:ProtectedBridge::Form::room]; }
+- (IBAction)verifyDevicesAction:(id)sender { [self showProtectedForm:ProtectedBridge::Form::devices]; }
+
+// --- typing indicator + reply/edit banner
+- (void)refreshNotice {
+    const auto now = std::chrono::steady_clock::now();
+    for (auto it = _typists.begin(); it != _typists.end();) {
+        if (now - it->second > std::chrono::seconds(6)) it = _typists.erase(it);
+        else ++it;
+    }
+    NSString* text = @"";
+    if (!_editId.empty()) {
+        text = @"Editing message (press Esc to cancel)";
+    } else if (!_replyId.empty()) {
+        text = NS("Replying to " + _replyNick + " (press Esc to cancel)");
+    } else if (!_typists.empty()) {
+        std::vector<std::string> names;
+        for (const auto& [who, _] : _typists) names.push_back(who);
+        text = names.size() == 1 ? NS(names[0] + " is typing…")
+             : names.size() == 2 ? NS(names[0] + " and " + names[1] + " are typing…")
+             : @"Several people are typing…";
+    }
+    const BOOL show = text.length > 0;
+    const BOOL changed = _noticeLabel.hidden == show || ![_noticeLabel.stringValue isEqualToString:text];
+    _noticeLabel.stringValue = text;
+    _noticeLabel.hidden = !show;
+    if (changed) _root.needsLayout = YES;
+}
+- (void)clearComposerMode {
+    _replyId.clear();
+    _replyNick.clear();
+    _editId.clear();
+    [self refreshNotice];
+}
+- (void)controlTextDidChange:(NSNotification*)note {
+    if (note.object != _input || !_session || _showingStatus || _query >= 0) return;
+    const bool shareTyping = [Defaults() objectForKey:@"shareTyping"] ? [Defaults() boolForKey:@"shareTyping"] : YES;
+    if (!shareTyping || !_session->canSpeak()) { _typingActive = false; return; }
+    const std::string draft = STD(_input.stringValue);
+    const bool typing = draft.find_first_not_of(" \t") != std::string::npos && draft[0] != '/';
+    const auto now = std::chrono::steady_clock::now();
+    if (typing && (!_typingActive || now - _typingSent > std::chrono::seconds(3))) {
+        if (_session->sendTyping(true)) { _typingActive = true; _typingSent = now; }
+    } else if (!typing && _typingActive) {
+        _typingActive = false;
+        _session->sendTyping(false);
+    }
+}
+
+// --- message actions (IRCv3 message-tags)
+- (NSMenu*)menuForMessage:(NSString*)msgId {
+    if (_showingStatus || _query >= 0 || !msgId.length || !_session) return nil;
+    CCRecord* r = [_rooms[_active]->log recordForId:msgId];
+    if (!r) return nil;
+    NSMenu* menu = [[NSMenu alloc] initWithTitle:@"Message"];
+    menu.autoenablesItems = NO;
+    auto add = [&](NSMenu* target, NSString* title, SEL action, id obj) {
+        NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:@""];
+        item.target = self;
+        item.representedObject = obj;
+        [target addItem:item];
+        return item;
+    };
+    add(menu, @"Reply", @selector(replyAction:), msgId).enabled = _session->canTag();
+    NSMenuItem* reactHolder = [[NSMenuItem alloc] initWithTitle:@"React" action:nil keyEquivalent:@""];
+    NSMenu* reactMenu = [[NSMenu alloc] initWithTitle:@"React"];
+    reactMenu.autoenablesItems = NO;
+    for (NSString* emoji in @[@"👍", @"❤️", @"😂", @"🎉", @"👀", @"🔥"]) {
+        NSMenuItem* ri = add(reactMenu, emoji, @selector(reactAction:), @[msgId, emoji]);
+        ri.enabled = _session->canTag();
+    }
+    reactHolder.submenu = reactMenu;
+    reactHolder.enabled = _session->canTag();
+    [menu addItem:reactHolder];
+    if (r.mine) add(menu, @"Edit Message", @selector(editMessageAction:), msgId).enabled = _session->canEdit();
+    add(menu, @"Remove for Everyone…", @selector(removeMessageAction:), msgId).enabled = _session->canRemove();
+    [menu addItem:NSMenuItem.separatorItem];
+    add(menu, @"Copy Message Text", @selector(copyMessageAction:), r.text ?: @"");
+    NSMenu* scripted = [[NSMenu alloc] initWithTitle:@""];
+    if ([self fillMenu:scripted kind:"channel" selection:{}]) {
+        [menu addItem:NSMenuItem.separatorItem];
+        for (NSMenuItem* item in [scripted.itemArray copy]) { [scripted removeItem:item]; [menu addItem:item]; }
+    }
+    return menu;
+}
+- (NSMenu*)contextScriptMenu {
+    if (!_scripts) return nil;
+    const char* kind = _showingStatus ? "status" : (_query >= 0 ? "query" : "channel");
+    std::vector<std::string> sel;
+    if (_query >= 0 && size_t(_query) < _queries.size()) sel.push_back(_queries[size_t(_query)]->nick);
+    NSMenu* menu = [[NSMenu alloc] initWithTitle:@""];
+    return [self fillMenu:menu kind:kind selection:sel] ? menu : nil;
+}
+- (IBAction)replyAction:(NSMenuItem*)sender {
+    NSString* msgId = sender.representedObject;
+    CCRecord* r = [_rooms[_active]->log recordForId:msgId];
+    if (!r) return;
+    _editId.clear();
+    _replyId = STD(msgId);
+    _replyNick = STD(r.nick);
+    [self refreshNotice];
+    [self.window makeFirstResponder:_input];
+}
+- (IBAction)reactAction:(NSMenuItem*)sender {
+    NSArray* pair = sender.representedObject;
+    if (!_session || pair.count != 2) return;
+    NSString* msgId = pair[0];
+    NSString* emoji = pair[1];
+    CCRecord* r = [_rooms[_active]->log recordForId:msgId];
+    bool already = false;
+    if (r && r.reactions[emoji]) {
+        NSString* me = NS(_session->nick());
+        for (NSString* who in r.reactions[emoji])
+            if ([who caseInsensitiveCompare:me] == NSOrderedSame) already = true;
+    }
+    _session->react(STD(msgId), STD(emoji), !already);
+}
+- (IBAction)editMessageAction:(NSMenuItem*)sender {
+    NSString* msgId = sender.representedObject;
+    CCRecord* r = [_rooms[_active]->log recordForId:msgId];
+    if (!r) return;
+    _replyId.clear();
+    _replyNick.clear();
+    _editId = STD(msgId);
+    _input.stringValue = r.text ?: @"";
+    [self refreshNotice];
+    [self.window makeFirstResponder:_input];
+}
+- (IBAction)removeMessageAction:(NSMenuItem*)sender {
+    NSString* msgId = sender.representedObject;
+    if (!_session || !msgId.length) return;
+    NSAlert* alert = [[NSAlert alloc] init];
+    alert.messageText = @"Remove message for everyone?";
+    alert.informativeText = @"This asks the server to redact the selected message for all members in the room.";
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert addButtonWithTitle:@"Remove"];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response == NSAlertSecondButtonReturn && self->_session) self->_session->removeMessage(STD(msgId));
+    }];
+}
+- (IBAction)copyMessageAction:(NSMenuItem*)sender {
+    NSString* text = sender.representedObject;
+    if (!text) return;
+    NSPasteboard* pb = NSPasteboard.generalPasteboard;
+    [pb clearContents];
+    [pb setString:text forType:NSPasteboardTypeString];
+}
+
+// --- room history, read marker, and comic font
+- (IBAction)loadOlderAction:(id)sender {
+    if (_session && !_session->requestHistory())
+        [self appendRoom:@"No earlier messages are available from this server"];
+}
+- (IBAction)markReadAction:(id)sender {
+    if (_session && _session->markRead())
+        _statusLabel.stringValue = @"Marked room read";
+}
+- (IBAction)comicFontAction:(id)sender {
+    NSFontManager* mgr = NSFontManager.sharedFontManager;
+    NSFont* current = [NSFont fontWithName:NS(_engine->comicFontFamily()) size:_engine->comicFontPoints()]
+                   ?: [NSFont systemFontOfSize:12];
+    [mgr setSelectedFont:current isMultiple:NO];
+    mgr.target = self;
+    [mgr orderFrontFontPanel:self];
+}
+- (void)changeFont:(NSFontManager*)sender {
+    NSFont* current = [NSFont fontWithName:NS(_engine->comicFontFamily()) size:_engine->comicFontPoints()]
+                   ?: [NSFont systemFontOfSize:12];
+    NSFont* chosen = [sender convertFont:current];
+    if (!chosen) return;
+    const std::string family = STD(chosen.familyName ?: chosen.fontName);
+    const double points = std::clamp(double(chosen.pointSize), 6.0, 72.0);
+    [Defaults() setObject:NS(family) forKey:@"comicFontFamily"];
+    [Defaults() setDouble:points forKey:@"comicFontPoints"];
+    [self forEachEngine:^(ComicEngine& art) { art.setComicFont(family, points); }];
+}
+
+// --- the say box: up and down walk what you sent; Escape cancels reply/edit
 - (BOOL)control:(NSControl*)control textView:(NSTextView*)textView doCommandBySelector:(SEL)command {
-    if (control != _input || _history.empty()) return NO;
+    if (control != _input) return NO;
+    if (command == @selector(cancelOperation:) && (!_replyId.empty() || !_editId.empty())) {
+        [self clearComposerMode];
+        return YES;
+    }
+    if (_history.empty()) return NO;
     if (command == @selector(moveUp:)) { if (_historyAt > 0) --_historyAt; }
     else if (command == @selector(moveDown:)) { if (_historyAt < _history.size()) ++_historyAt; }
     else return NO;
@@ -3055,7 +3698,13 @@ static std::string Picked(NSPopUpButton* pick, const std::vector<std::string>& i
 - (BOOL)validateMenuItem:(NSMenuItem*)item {
     // The original's backdrop sync is for room operators only.
     if (item.action == @selector(syncBackdropAction:)) return _session && _session->isOperator();
+    if (item.action == @selector(voiceAction:) || item.action == @selector(devoiceAction:)) return _session && _session->isOperator();
     if (item.action == @selector(getProfileAction:)) return _session && _session->registered();
+    if (item.action == @selector(loadOlderAction:)) return _session && _session->historyAvailable();
+    if (item.action == @selector(markReadAction:)) return _session && _session->canMarkRead();
+    if (item.action == @selector(protectedRoomAction:) || item.action == @selector(verifyDevicesAction:))
+        return _session && _session->groupVerified();
+    if (item.action == @selector(roomCallAction:)) return _session && _session->canCall();
     return YES;
 }
 - (IBAction)scriptMenuAction:(id)sender {
@@ -3125,31 +3774,39 @@ static std::string Picked(NSPopUpButton* pick, const std::vector<std::string>& i
         if (response == NSAlertFirstButtonReturn && popup.titleOfSelectedItem) apply(popup.titleOfSelectedItem);
     }];
 }
-- (IBAction)characterAction:(id)sender {
-    __weak CCChatWindow* weakSelf = self;
-    [self forEachEngine:^(ComicEngine& art) { art.refreshArt(); }];  // art another window installed
-    [self choose:@"Choose a character" from:_engine->avatars() current:_engine->localAvatar() then:^(NSString* name) {
-        CCChatWindow* w = weakSelf;
-        if (!w) return;
-        const std::string chosen = STD(name);
-        [w forEachEngine:^(ComicEngine& art) { art.selectLocalAvatar(chosen); }];
-        if (w->_session) w->_session->announceCharacter();
-        [Defaults() setObject:name forKey:@"character"];
-        w->_pageDirty = true;
-        [w refreshMembers];
-    }];
-}
-- (IBAction)backdropAction:(id)sender {
-    __weak CCChatWindow* weakSelf = self;
+- (void)openArtPickerFocusBackdrop:(BOOL)focusBackdrop {
+    if (!_artPicker) {
+        _artPicker = [[CCArtPickerPanel alloc] initWithEngine:_engine
+            imageBuilder:^NSImage*(const comic_native::Image& img) { return ImageOf(img); }];
+        __weak CCChatWindow* weakSelf = self;
+        _artPicker.onApply = ^(NSString* character, NSString* backdrop) {
+            CCChatWindow* w = weakSelf;
+            if (!w) return;
+            if (character.length) {
+                const std::string chosenAv = STD(character);
+                [w forEachEngine:^(ComicEngine& art) { art.selectLocalAvatar(chosenAv); }];
+                if (w->_session) w->_session->announceCharacter();
+                [Defaults() setObject:character forKey:@"character"];
+            }
+            if (backdrop.length) {
+                const std::string chosenBg = STD(backdrop);
+                [w forEachEngine:^(ComicEngine& art) { art.setBackdrop(chosenBg); }];
+                [Defaults() setObject:backdrop forKey:@"backdrop"];
+            }
+            w->_pageDirty = true;
+            [w refreshMembers];
+        };
+        _artPicker.onInstall = ^{ [weakSelf installArtAction:nil]; };
+    }
     [self forEachEngine:^(ComicEngine& art) { art.refreshArt(); }];
-    [self choose:@"Choose a backdrop" from:_engine->backdrops() current:_engine->backdrop() then:^(NSString* name) {
-        CCChatWindow* w = weakSelf;
-        if (!w) return;
-        const std::string chosen = STD(name);
-        [w forEachEngine:^(ComicEngine& art) { art.setBackdrop(chosen); }];
-        w->_pageDirty = true;
-    }];
+    [_artPicker showForWindow:self.window
+                    character:NS(_engine->localAvatar())
+                     backdrop:NS(_engine->backdrop())
+                focusBackdrop:focusBackdrop];
 }
+- (IBAction)characterAndBackdropAction:(id)sender { [self openArtPickerFocusBackdrop:NO]; }
+- (IBAction)characterAction:(id)sender { [self openArtPickerFocusBackdrop:NO]; }
+- (IBAction)backdropAction:(id)sender { [self openArtPickerFocusBackdrop:YES]; }
 // View > Install Character or Background…: an .avb or .bgb copied into the
 // art folder, for every room's page.
 - (IBAction)installArtAction:(id)sender {
@@ -3173,7 +3830,8 @@ static std::string Picked(NSPopUpButton* pick, const std::vector<std::string>& i
             return;
         }
         [w forEachEngine:^(ComicEngine& art) { art.refreshArt(); }];
-        [w appendStatus:[NSString stringWithFormat:@"Installed %@; choose it from View > Choose Character or Choose Backdrop",
+        if (w->_artPicker) [w->_artPicker reloadArt];
+        [w appendStatus:[NSString stringWithFormat:@"Installed %@; choose it from View > Character & Background…",
                          panel.URL.URLByDeletingPathExtension.lastPathComponent.lowercaseString]];
     }];
 }
@@ -3275,6 +3933,7 @@ static NSMenuItem* Chosen(id sender) {
         [self item:@"Connect…" action:@selector(connectAction:) key:@"k"],
         [self item:@"Disconnect" action:@selector(disconnectAction:) key:nil], NSMenuItem.separatorItem,
         [self item:@"Save Conversation…" action:@selector(saveConversationAction:) key:@"s"],
+        [self item:@"Save Comic as PDF…" action:@selector(savePdfAction:) key:@"S"],
         [self item:@"Print…" action:@selector(printAction:) key:@"p"], NSMenuItem.separatorItem,
         [self item:@"Close" action:@selector(performClose:) key:@"w"]]]);
     NSMenuItem* find = [self item:@"Find…" action:@selector(performTextFinderAction:) key:@"f"];
@@ -3354,6 +4013,8 @@ static NSMenuItem* Chosen(id sender) {
     NSMenuItem* memberItem = [self item:@"Member List" action:nil key:nil];
     memberItem.submenu = [self menu:@"Member List" items:memberStyles];
     top([self menu:@"View" items:@[comic, text, NSMenuItem.separatorItem, memberItem, themeItem, textThemeMenu, bubbleItem, nameItem, columnItem,
+        [self item:@"Comic Font…" action:@selector(comicFontAction:) key:nil],
+        [self item:@"Character & Background…" action:@selector(characterAndBackdropAction:) key:nil],
         [self item:@"Choose Character…" action:@selector(characterAction:) key:nil],
         [self item:@"Choose Backdrop…" action:@selector(backdropAction:) key:nil],
         [self item:@"Install Character or Background…" action:@selector(installArtAction:) key:nil]]]);
@@ -3362,6 +4023,12 @@ static NSMenuItem* Chosen(id sender) {
         [self item:@"Bold" action:@selector(boldAction:) key:@"b"],
         [self item:@"Italic" action:@selector(italicAction:) key:@"i"],
         [self item:@"Underline" action:@selector(underlineAction:) key:@"u"]]]);
+    NSMenuItem* callSep = NSMenuItem.separatorItem;
+    NSMenuItem* callItem = [self item:@"Room Call…" action:@selector(roomCallAction:) key:nil];
+    gCallMenuSep = callSep;
+    gCallMenuItem = callItem;
+    gCallMenuSep.hidden = YES;
+    gCallMenuItem.hidden = YES;
     top([self menu:@"Room" items:@[
         [self item:@"Join Room…" action:@selector(joinAction:) key:@"j"],
         [self item:@"Create Room…" action:@selector(createRoomAction:) key:nil],
@@ -3369,8 +4036,11 @@ static NSMenuItem* Chosen(id sender) {
         [self item:@"Room List…" action:@selector(roomListAction:) key:nil],
         [self item:@"Room Topic…" action:@selector(topicAction:) key:nil],
         [self item:@"Room Properties…" action:@selector(roomPropertiesAction:) key:nil], NSMenuItem.separatorItem,
-        [self item:@"Send Backdrop to Room" action:@selector(syncBackdropAction:) key:nil], NSMenuItem.separatorItem,
-        [self item:@"Room Call…" action:@selector(roomCallAction:) key:nil]]]);
+        [self item:@"Send Backdrop to Room" action:@selector(syncBackdropAction:) key:nil],
+        [self item:@"Load Older Messages" action:@selector(loadOlderAction:) key:nil],
+        [self item:@"Mark Room Read" action:@selector(markReadAction:) key:nil], NSMenuItem.separatorItem,
+        [self item:@"Protected Room…" action:@selector(protectedRoomAction:) key:nil],
+        [self item:@"Verify Onyx Devices…" action:@selector(verifyDevicesAction:) key:nil], callSep, callItem]]);
     top([self menu:@"Member" items:@[
         [self item:@"Query" action:@selector(queryAction:) key:nil],
         [self item:@"Close Query" action:@selector(closeQueryAction:) key:@"W"],
@@ -3381,7 +4051,9 @@ static NSMenuItem* Chosen(id sender) {
         [self item:@"Ignore" action:@selector(ignoreAction:) key:nil], NSMenuItem.separatorItem,
         [self item:@"Kick" action:@selector(kickAction:) key:nil],
         [self item:@"Ban" action:@selector(banAction:) key:nil],
-        [self item:@"Make Host" action:@selector(opAction:) key:nil]]]);
+        [self item:@"Make Host" action:@selector(opAction:) key:nil],
+        [self item:@"Give Voice" action:@selector(voiceAction:) key:nil],
+        [self item:@"Take Voice" action:@selector(devoiceAction:) key:nil]]]);
     NSMenuItem* commandsItem = [self item:@"Script Commands" action:nil key:nil];
     commandsItem.submenu = [[NSMenu alloc] initWithTitle:@"Script Commands"];
     commandsItem.submenu.delegate = self;  // the scripts' menubar menu, as it opens
@@ -3463,6 +4135,7 @@ static NSMenuItem* Chosen(id sender) {
 }
 - (IBAction)nameColour:(id)sender { [self nameSwitch:@"nameColour" fallback:YES sender:sender]; }
 - (IBAction)nameTime:(id)sender { [self nameSwitch:@"nameTime" fallback:NO sender:sender]; }
+- (IBAction)shareTyping:(id)sender { [self nameSwitch:@"shareTyping" fallback:YES sender:sender]; }
 - (NSButton*)nameCheckbox:(NSString*)title action:(SEL)action on:(BOOL)on {
     NSButton* box = [NSButton checkboxWithTitle:title target:self action:action];
     box.state = on ? NSControlStateValueOn : NSControlStateValueOff;
@@ -3539,7 +4212,9 @@ static NSMenuItem* Chosen(id sender) {
             @[@"Appearance:", [self popup:@[@"Match System", @"Light", @"Dark"] values:@[@"system", @"light", @"dark"]
                                    action:@selector(theme:) selected:[d stringForKey:@"theme"] ?: @"system"]],
             @[@"Chat bubbles:", [self popup:@[@"Classic", @"Rounded", @"Square", @"Soft"] values:@[@0, @1, @2, @3]
-                                     action:@selector(bubbles:) selected:@([d integerForKey:@"bubbles"])]]]
+                                     action:@selector(bubbles:) selected:@([d integerForKey:@"bubbles"])]],
+            @[@"", [self nameCheckbox:@"Let others see when I am typing" action:@selector(shareTyping:)
+                                   on:[d objectForKey:@"shareTyping"] ? [d boolForKey:@"shareTyping"] : YES]]]
             note:@"Classic bubbles are the 1996 shapes; the others are drawn with the remastered art."];
         NSViewController* comics = [self settingsPane:@[
             @[@"Panels per row:", [self popup:@[@"Automatic (fit the window)", @"1", @"2", @"3", @"4", @"5", @"6"]

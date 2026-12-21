@@ -60,9 +60,13 @@ target_link_libraries(comic_chat_sysinfo PUBLIC comic_chat_flood)
 # Scripting: mIRC scripts run inside the client; Python, JavaScript, Java and
 # Rust scripts run as their own processes.
 find_package(Threads REQUIRED)
-add_library(comic_chat_script STATIC scripting.cpp msl.cpp hashing.cpp script_process.cpp script_api.cpp)
+add_library(comic_chat_script STATIC scripting.cpp msl.cpp hashing.cpp script_process.cpp script_api.cpp
+    script_sockets.cpp script_native.cpp)
 target_include_directories(comic_chat_script PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(comic_chat_script PUBLIC comic_chat_ircv3 Threads::Threads)
+target_link_libraries(comic_chat_script PUBLIC comic_chat_ircv3 Threads::Threads ${CMAKE_DL_LIBS})
+if(WIN32)
+    target_link_libraries(comic_chat_script PUBLIC ws2_32)
+endif()
 # Linked wherever /sysinfo is: every client.
 target_link_libraries(comic_chat_sysinfo PUBLIC comic_chat_script)
 
@@ -267,6 +271,7 @@ if(COMIC_CHAT_BUILD_QT_APP)
             add_dependencies(comic-chat-gtk build_classic_art)
             include(GNUInstallDirs)
             install(TARGETS comic-chat-gtk RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+            install(FILES "${app_art}.png" DESTINATION ${CMAKE_INSTALL_DATADIR}/pixmaps RENAME comic-chat-gtk.png)
             install(FILES native/gtk/comic-chat-gtk.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
         endif()
 
@@ -275,7 +280,7 @@ if(COMIC_CHAT_BUILD_QT_APP)
             enable_language(OBJCXX)
             add_executable(comic-chat-mac MACOSX_BUNDLE native/macos/main.mm "${app_icns}" "${art_bundle}")
             set_source_files_properties(native/macos/main.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-            target_link_libraries(comic-chat-mac PRIVATE comic_native_engine comic_native_session comic_native_call
+            target_link_libraries(comic-chat-mac PRIVATE comic_native_engine comic_native_session comic_native_call comic_native_protected
                 "-framework Cocoa" "-framework Network" "-framework Security" "-framework UniformTypeIdentifiers")
             set_target_properties(comic-chat-mac PROPERTIES
                 OUTPUT_NAME "Comic Chat"

@@ -1,10 +1,13 @@
 // Scripting in the Windows client: the client's side of comic_script::Host.
 #include "../portable/scripting.h"
+#include "../portable/armor_script_tls.h"
 #include "../portable/sysinfo.h"
 #include "../portable/floodguard.h"
+#include <wincrypt.h>
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -22,6 +25,8 @@
 extern char* SzControlLess(char* szInput, CDWordArray* prgdwFormatting);
 
 namespace {
+
+std::wstring wide(const std::string& text);
 
 bool oneLine(const std::string& text) {
     return text.find_first_of(std::string("\r\n\0", 3)) == std::string::npos;
@@ -101,6 +106,218 @@ public:
         if (!currentRoom || currentRoom->GetConnectionStatus() != CX_INCHANNEL) return {};
         const char* name = DecodeChan(currentRoom->m_strChannel);
         return name ? name : "";
+    }
+    std::string topic(const std::string&) const override {
+        if (!currentRoom) return {};
+        return std::string((LPCSTR)currentRoom->m_strTopic);
+    }
+    bool prompt(const comic_script::PromptSpec& spec, comic_script::PromptResult& res) override {
+        const std::wstring title = wide(spec.title.empty() ? "Script Input" : spec.title);
+        const std::wstring text = wide(spec.prompt);
+        if (spec.edit || spec.password) {
+            // Minimal in-memory Win32 modal input dialog.
+            struct BoxState { std::wstring prompt, initial, out; bool password, ok; };
+            static BoxState* activeState = nullptr;
+            BoxState st{text, wide(spec.initial), {}, spec.password, false};
+            activeState = &st;
+            auto dlgProc = [](HWND hwnd, UINT msg, WPARAM wp, LPARAM) -> INT_PTR {
+                if (msg == WM_INITDIALOG && activeState) {
+                    SetDlgItemTextW(hwnd, 100, activeState->prompt.c_str());
+                    HWND ed = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", activeState->initial.c_str(),
+                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | (activeState->password ? ES_PASSWORD : 0),
+                        16, 44, 280, 24, hwnd, reinterpret_cast<HMENU>(101), GetModuleHandleW(nullptr), nullptr);
+                    CreateWindowExW(0, L"BUTTON", L"OK", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+                        136, 80, 75, 26, hwnd, reinterpret_cast<HMENU>(IDOK), GetModuleHandleW(nullptr), nullptr);
+                    CreateWindowExW(0, L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                        221, 80, 75, 26, hwnd, reinterpret_cast<HMENU>(IDCANCEL), GetModuleHandleW(nullptr), nullptr);
+                    CreateWindowExW(0, L"STATIC", activeState->prompt.c_str(), WS_CHILD | WS_VISIBLE,
+                        16, 14, 280, 24, hwnd, reinterpret_cast<HMENU>(100), GetModuleHandleW(nullptr), nullptr);
+                    SetFocus(ed);
+                    return FALSE;
+                }
+                if (msg == WM_COMMAND && LOWORD(wp) == IDOK && activeState) {
+                    wchar_t buf[1024]{};
+                    GetDlgItemTextW(hwnd, 101, buf, 1024);
+                    activeState->out = buf;
+                    activeState->ok = true;
+                    EndDialog(hwnd, IDOK);
+                    return TRUE;
+                }
+                if (msg == WM_COMMAND && LOWORD(wp) == IDCANCEL) { EndDialog(hwnd, IDCANCEL); return TRUE; }
+                return FALSE;
+            };
+            alignas(4) BYTE mem[256]{};
+            auto* tpl = reinterpret_cast<DLGTEMPLATE*>(mem);
+            tpl->style = DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU;
+            tpl->cx = 210;
+            tpl->cy = 82;
+            auto* tptr = reinterpret_cast<WORD*>(tpl + 1);
+            tptr += 2; // menu + class
+            for (wchar_t ch : title) *tptr++ = ch;
+            *tptr++ = 0;
+            DialogBoxIndirectParamW(GetModuleHandleW(nullptr), tpl, AfxGetMainWnd() ? AfxGetMainWnd()->GetSafeHwnd() : nullptr, dlgProc, 0);
+            activeState = nullptr;
+            res.accepted = st.ok;
+            res.cancelled = !st.ok;
+            res.text = utf8(st.out.c_str());
+            return true;
+        }
+        UINT flags = MB_ICONQUESTION;
+        if (spec.yesNoCancel) flags |= MB_YESNOCANCEL;
+        else if (spec.yesNo) flags |= MB_YESNO;
+        else if (spec.okCancel) flags |= MB_OKCANCEL;
+        else flags |= MB_OK;
+        const int r = MessageBoxW(AfxGetMainWnd() ? AfxGetMainWnd()->GetSafeHwnd() : nullptr, text.c_str(), title.c_str(), flags);
+        res.cancelled = (r == IDCANCEL);
+        res.accepted = (r == IDYES || r == IDOK);
+        return true;
+    }
+    struct WinDlg {
+        HWND hwnd = nullptr;
+        std::map<int, HWND> controls;
+        std::map<int, std::string> kinds;
+        comic_script::DialogCallback cb;
+        bool closing = false;
+    };
+    std::map<std::string, std::unique_ptr<WinDlg>> dialogs_;
+
+    static LRESULT CALLBACK scriptDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+        auto* dlg = reinterpret_cast<WinDlg*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (msg == WM_NCCREATE) {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        if (msg == WM_COMMAND && dlg && dlg->cb) {
+            const int id = LOWORD(wp);
+            const int code = HIWORD(wp);
+            auto it = dlg->kinds.find(id);
+            if (it != dlg->kinds.end()) {
+                HWND ctrl = reinterpret_cast<HWND>(lp);
+                wchar_t buf[1024]{};
+                if (ctrl) GetWindowTextW(ctrl, buf, 1024);
+                const bool checked = ctrl && SendMessageW(ctrl, BM_GETCHECK, 0, 0) == BST_CHECKED;
+                if (it->second == "edit" && code == EN_CHANGE) dlg->cb("edit", id, utf8(buf), false, -1);
+                else if (it->second == "button" && code == BN_CLICKED) dlg->cb("sclick", id, utf8(buf), false, -1);
+                else if ((it->second == "check" || it->second == "radio") && code == BN_CLICKED)
+                    dlg->cb("sclick", id, utf8(buf), checked, -1);
+                else if (it->second == "list" && (code == LBN_SELCHANGE || code == LBN_DBLCLK)) {
+                    const int sel = int(SendMessageW(ctrl, LB_GETCURSEL, 0, 0));
+                    dlg->cb(code == LBN_DBLCLK ? "dclick" : "sclick", id, utf8(buf), false, sel);
+                } else if (it->second == "combo" && code == CBN_SELCHANGE) {
+                    const int sel = int(SendMessageW(ctrl, CB_GETCURSEL, 0, 0));
+                    dlg->cb("sclick", id, utf8(buf), false, sel);
+                }
+            }
+            return 0;
+        }
+        if (msg == WM_CLOSE) {
+            if (dlg && !dlg->closing && dlg->cb) dlg->cb("close", 0, {}, false, -1);
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+
+    bool openDialog(const comic_script::DialogSpec& spec, comic_script::DialogCallback cb) override {
+        closeDialog(spec.name);
+        static bool reg = false;
+        if (!reg) {
+            WNDCLASSW wc{};
+            wc.lpfnWndProc = scriptDlgProc;
+            wc.hInstance = GetModuleHandleW(nullptr);
+            wc.lpszClassName = L"ComicScriptDialog";
+            wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
+            wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+            RegisterClassW(&wc);
+            reg = true;
+        }
+        const double sx = spec.pixels ? 1.0 : 1.75;
+        const double sy = spec.pixels ? 1.0 : 1.75;
+        auto entry = std::make_unique<WinDlg>();
+        entry->cb = std::move(cb);
+        HWND parent = AfxGetMainWnd() ? AfxGetMainWnd()->GetSafeHwnd() : nullptr;
+        entry->hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, L"ComicScriptDialog",
+            wide(spec.title.empty() ? spec.name : spec.title).c_str(),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+            CW_USEDEFAULT, CW_USEDEFAULT, std::max(180, int(spec.w * sx) + 16), std::max(120, int(spec.h * sy) + 39),
+            parent, nullptr, GetModuleHandleW(nullptr), entry.get());
+        if (!entry->hwnd) return false;
+        for (const auto& c : spec.controls) {
+            const wchar_t* cls = L"STATIC";
+            DWORD style = WS_CHILD | (c.visible ? WS_VISIBLE : 0);
+            if (c.kind == "edit") { cls = L"EDIT"; style |= WS_TABSTOP | ES_AUTOHSCROLL | (c.style.find("pass") != std::string::npos ? ES_PASSWORD : 0); }
+            else if (c.kind == "button") { cls = L"BUTTON"; style |= WS_TABSTOP | BS_PUSHBUTTON; }
+            else if (c.kind == "check") { cls = L"BUTTON"; style |= WS_TABSTOP | BS_AUTOCHECKBOX; }
+            else if (c.kind == "radio") { cls = L"BUTTON"; style |= WS_TABSTOP | BS_AUTORADIOBUTTON; }
+            else if (c.kind == "list") { cls = L"LISTBOX"; style |= WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY; }
+            else if (c.kind == "combo") { cls = L"COMBOBOX"; style |= WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL; }
+            else if (c.kind == "box") { cls = L"BUTTON"; style |= BS_GROUPBOX; }
+            HWND ctrl = CreateWindowExW((c.kind == "edit" || c.kind == "list") ? WS_EX_CLIENTEDGE : 0,
+                cls, wide(c.text).c_str(), style, int(c.x * sx), int(c.y * sy),
+                std::max(24, int(c.w * sx)), std::max(18, int(c.h * sy)),
+                entry->hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(c.id)), GetModuleHandleW(nullptr), nullptr);
+            if (!ctrl) continue;
+            EnableWindow(ctrl, c.enabled ? TRUE : FALSE);
+            if (c.checked) SendMessageW(ctrl, BM_SETCHECK, BST_CHECKED, 0);
+            if (c.kind == "list") {
+                for (const auto& it : c.items) SendMessageW(ctrl, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(wide(it).c_str()));
+                if (c.selected >= 0) SendMessageW(ctrl, LB_SETCURSEL, WPARAM(c.selected), 0);
+            } else if (c.kind == "combo") {
+                for (const auto& it : c.items) SendMessageW(ctrl, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(wide(it).c_str()));
+                if (c.selected >= 0) SendMessageW(ctrl, CB_SETCURSEL, WPARAM(c.selected), 0);
+            }
+            entry->controls[c.id] = ctrl;
+            entry->kinds[c.id] = c.kind;
+        }
+        dialogs_[spec.name] = std::move(entry);
+        return true;
+    }
+
+    void updateDialog(const std::string& name, const comic_script::DialogControl& c) override {
+        auto it = dialogs_.find(name);
+        if (it == dialogs_.end()) return;
+        auto cit = it->second->controls.find(c.id);
+        if (cit == it->second->controls.end()) return;
+        HWND ctrl = cit->second;
+        const std::string& kind = it->second->kinds[c.id];
+        ShowWindow(ctrl, c.visible ? SW_SHOW : SW_HIDE);
+        EnableWindow(ctrl, c.enabled ? TRUE : FALSE);
+        if (kind == "text" || kind == "edit" || kind == "button" || kind == "check" || kind == "radio")
+            SetWindowTextW(ctrl, wide(c.text).c_str());
+        if (kind == "check" || kind == "radio") SendMessageW(ctrl, BM_SETCHECK, c.checked ? BST_CHECKED : BST_UNCHECKED, 0);
+        if (kind == "list") {
+            SendMessageW(ctrl, LB_RESETCONTENT, 0, 0);
+            for (const auto& s : c.items) SendMessageW(ctrl, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(wide(s).c_str()));
+            if (c.selected >= 0) SendMessageW(ctrl, LB_SETCURSEL, WPARAM(c.selected), 0);
+        } else if (kind == "combo") {
+            SendMessageW(ctrl, CB_RESETCONTENT, 0, 0);
+            for (const auto& s : c.items) SendMessageW(ctrl, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(wide(s).c_str()));
+            if (c.selected >= 0) SendMessageW(ctrl, CB_SETCURSEL, WPARAM(c.selected), 0);
+        }
+    }
+
+    void closeDialog(const std::string& name) override {
+        auto it = dialogs_.find(name);
+        if (it == dialogs_.end()) return;
+        it->second->closing = true;
+        if (it->second->hwnd) DestroyWindow(it->second->hwnd);
+        dialogs_.erase(it);
+    }
+
+    std::unique_ptr<comic_script::TlsSocketOps> createTlsSocket() override {
+        return std::make_unique<comic_script::ArmorScriptTls>([] {
+            std::vector<std::string> roots;
+            HCERTSTORE store = CertOpenSystemStoreW(0, L"ROOT");
+            if (!store) return roots;
+            PCCERT_CONTEXT ctx = nullptr;
+            while ((ctx = CertEnumCertificatesInStore(store, ctx)) != nullptr) {
+                if (ctx->pbCertEncoded && ctx->cbCertEncoded)
+                    roots.emplace_back(reinterpret_cast<const char*>(ctx->pbCertEncoded), size_t(ctx->cbCertEncoded));
+            }
+            CertCloseStore(store, 0);
+            return roots;
+        }, true);
     }
     bool connected() const override { return CurrentConnection() && CurrentSocket().m_hSocket != INVALID_SOCKET; }
     std::string clientVersion() const override { return COMIC_CHAT_PRODUCT_VERSION " (Windows)"; }

@@ -216,6 +216,19 @@ Image ComicEngine::character(const std::string& avatar, int emotion, int width, 
     return toImage(image, scale);
 }
 
+Image ComicEngine::scenePreview(const std::string& avatar, const std::string& backdropName, int emotion,
+                                int width, int height, double scale) {
+    QImage image = blank(width, height, scale);
+    image.fill(QColor(0xf4, 0xee, 0xdd));
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    d->canvas->drawScenePreview(painter, QRect(0, 0, width, height),
+                                q(avatar.empty() ? localAvatar() : avatar),
+                                q(backdropName.empty() ? backdrop() : backdropName), emotion);
+    painter.end();
+    return toImage(image, scale);
+}
+
 Image ComicEngine::icon(const std::string& name, int size, double scale) {
     const QIcon icon = ClassicArt::uiIcon(q(name));
     if (icon.isNull()) return {};

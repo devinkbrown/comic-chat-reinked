@@ -46,7 +46,7 @@ jobs:
       - name: Install GCC 14
         run: |
           sudo apt-get update
-          sudo apt-get install --yes g++-14 ninja-build pkg-config libsecret-1-dev gnome-keyring dbus-daemon python3-venv fonts-dejavu-core qt6-base-dev qt6-base-dev-tools qt6-qpa-plugins qt6-multimedia-dev libgtk-4-dev libjxl-dev xvfb
+          sudo apt-get install --yes g++-14 ninja-build pkg-config dpkg-dev libsecret-1-dev gnome-keyring dbus-daemon python3-venv fonts-dejavu-core qt6-base-dev qt6-base-dev-tools qt6-qpa-plugins qt6-multimedia-dev libgtk-4-dev libjxl-dev xvfb
 
       - name: Install Zig 0.17.0
         working-directory: ${{ runner.temp }}
@@ -78,7 +78,7 @@ jobs:
         working-directory: clients/portable
         run: |
           set -eux
-          cmake -G Ninja -S . -B ../../build/portable-cmake -DCMAKE_CXX_COMPILER=g++-14
+          cmake -G Ninja -S . -B ../../build/portable-cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-14
           cmake --build ../../build/portable-cmake --parallel 2
           cmake --build ../../build/portable-cmake --target comic-chat-portable qt_irc_test onyx_call_test --parallel 2
           QT_QPA_PLATFORM=offscreen ctest --test-dir ../../build/portable-cmake --output-on-failure -E '^onyx_vault$'
@@ -103,6 +103,110 @@ jobs:
           name: comic-chat-gtk-screenshots
           path: ${{ runner.temp }}/gtk-shots
           if-no-files-found: ignore
+
+      - name: Package Linux builds (tar.gz and .deb)
+        run: |
+          set -eux
+          stage="$RUNNER_TEMP/linux-stage"
+          dist="$RUNNER_TEMP/linux-dist"
+          pkgroot="$dist/ComicChat-Reinked-Linux-x86_64"
+          debroot="$RUNNER_TEMP/deb-root"
+          shlib="$RUNNER_TEMP/shlib-tmp"
+          rm -rf "$stage" "$dist" "$debroot" "$shlib"
+          mkdir -p "$stage/usr" "$dist" "$pkgroot" "$debroot" "$shlib/debian"
+
+          cmake --install build/portable-cmake --prefix "$stage/usr"
+          strip --strip-unneeded "$stage/usr/bin/comic-chat-gtk" "$stage/usr/bin/comic-chat-portable"
+          mkdir -p "$stage/usr/share/doc/comic-chat-reinked"
+          cp LICENSE "$stage/usr/share/doc/comic-chat-reinked/LICENSE"
+          cp docs/RELEASE-NOTES.md "$stage/usr/share/doc/comic-chat-reinked/RELEASE-NOTES.md"
+
+          # Portable tarball (with install.sh helper for user or system installs).
+          cp -a "$stage/usr/bin" "$stage/usr/share" "$pkgroot/"
+          cp LICENSE "$pkgroot/LICENSE"
+          cat > "$pkgroot/README.txt" <<'EOF'
+          Comic Chat: Reinked 3.0 (Linux x86_64)
+
+          This archive includes both Linux clients:
+            - bin/comic-chat-gtk       Native GTK 4 interface
+            - bin/comic-chat-portable  Qt 6 interface
+
+          Run directly from this folder (the art bundle is found automatically in
+          ../share/comic-chat/comic-chat-art.rcc), or install with:
+            ./install.sh            # installs into ~/.local
+            sudo ./install.sh --system  # installs into /usr/local
+
+          Runtime libraries on common distributions:
+            Ubuntu 24.04 / Debian: libgtk-4-1 libqt6widgets6 libqt6network6 libqt6multimedia6 qt6-qpa-plugins libjxl0.7 libsecret-1-0 fonts-dejavu-core
+            Fedora: gtk4 qt6-qtbase qt6-qtmultimedia jxl-pixbuf-loader libsecret dejavu-sans-fonts
+            Arch:   gtk4 qt6-base qt6-multimedia libjxl libsecret ttf-dejavu
+
+          Source & docs: https://github.com/devinkbrown/comic-chat-reinked
+          EOF
+          cat > "$pkgroot/install.sh" <<'EOF'
+          #!/bin/sh
+          set -eu
+          PREFIX="${HOME}/.local"
+          if [ "${1:-}" = "--system" ]; then
+            PREFIX="/usr/local"
+          fi
+          HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+          mkdir -p "$PREFIX/bin" "$PREFIX/share"
+          cp -a "$HERE/bin/." "$PREFIX/bin/"
+          cp -a "$HERE/share/." "$PREFIX/share/"
+          chmod 755 "$PREFIX/bin/comic-chat-gtk" "$PREFIX/bin/comic-chat-portable"
+          echo "Installed Comic Chat: Reinked to $PREFIX"
+          echo "Run: $PREFIX/bin/comic-chat-gtk   or   $PREFIX/bin/comic-chat-portable"
+          EOF
+          chmod 755 "$pkgroot/install.sh"
+          tar -C "$dist" -czf "$dist/ComicChat-Reinked-Linux-x86_64.tar.gz" ComicChat-Reinked-Linux-x86_64
+          rm -rf "$pkgroot"
+
+          # Debian/Ubuntu .deb package with computed shared-library dependencies.
+          cat > "$shlib/debian/control" <<'EOF'
+          Source: comic-chat-reinked
+          Section: net
+          Priority: optional
+          Maintainer: Comic Chat: Reinked <noreply@github.com>
+
+          Package: comic-chat-reinked
+          Architecture: amd64
+          EOF
+          deps=$(cd "$shlib" && dpkg-shlibdeps -O "$stage/usr/bin/comic-chat-gtk" "$stage/usr/bin/comic-chat-portable" | sed 's/^shlibs:Depends=//')
+          test -n "$deps"
+          cp -a "$stage/usr" "$debroot/"
+          mkdir -p "$debroot/DEBIAN"
+          cat > "$debroot/DEBIAN/control" <<EOF
+          Package: comic-chat-reinked
+          Version: 3.0.2
+          Section: net
+          Priority: optional
+          Architecture: amd64
+          Maintainer: Comic Chat: Reinked <noreply@github.com>
+          Depends: ${deps}, qt6-qpa-plugins, fonts-dejavu-core
+          Homepage: https://github.com/devinkbrown/comic-chat-reinked
+          Description: Comic-strip IRC client for Linux (GTK 4 and Qt 6)
+           An unofficial, community-maintained continuation of Microsoft Comic Chat.
+           Includes both the native GTK 4 client (comic-chat-gtk) and the Qt 6 client
+           (comic-chat-portable) with remastered 8x JPEG XL art, ArmorTLS post-quantum
+           TLS 1.3, IRCv3, Onyx encrypted rooms and calls, and cross-platform scripting.
+          EOF
+          dpkg-deb --build --root-owner-group "$debroot" "$dist/ComicChat-Reinked-Linux-x86_64.deb"
+
+          # Smoke-check both packages.
+          tar -tzf "$dist/ComicChat-Reinked-Linux-x86_64.tar.gz" | grep -E 'bin/comic-chat-(gtk|portable)$'
+          tar -tzf "$dist/ComicChat-Reinked-Linux-x86_64.tar.gz" | grep 'share/comic-chat/comic-chat-art.rcc'
+          dpkg-deb --info "$dist/ComicChat-Reinked-Linux-x86_64.deb"
+          dpkg-deb --contents "$dist/ComicChat-Reinked-Linux-x86_64.deb" | grep -E 'usr/bin/comic-chat-(gtk|portable)$'
+          dpkg-deb --contents "$dist/ComicChat-Reinked-Linux-x86_64.deb" | grep 'usr/share/comic-chat/comic-chat-art.rcc'
+          ls -lh "$dist"
+
+      - name: Upload Linux packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: comic-chat-linux
+          path: ${{ runner.temp }}/linux-dist/*
+          if-no-files-found: error
 
       - name: Build and test with Meson
         working-directory: clients/portable
@@ -136,16 +240,23 @@ jobs:
         uses: vmactions/freebsd-vm@v1
         with:
           release: '15.1'
-          copyback: false
+          copyback: true
           prepare: pkg install -y cmake ninja meson pkgconf libsecret gnome-keyring dbus dejavu python3 qt6-base qt6-multimedia gtk4 libjxl
           run: |
             # The VM's output streams to the runner, which reads the ::error line.
-            sh .github/scripts/freebsd-test.sh > freebsd.log 2>&1 || {
-              echo "::error title=Last FreeBSD output::$(tail -n 60 freebsd.log | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')"
-              awk '/Test +#[0-9]+: .*Failed/{f=1} /^ *Start +[0-9]+:/{f=0} f' freebsd.log | grep -v 'propagateSizeHints' | head -n 80 > failed-tests.log || true
-              if [ -s failed-tests.log ]; then echo "::error title=Failed tests' output::$(sed 's/%/%25/g; s/\r//g' failed-tests.log | awk '{printf "%s%%0A", $0}')"; fi
+            sh .github/scripts/freebsd-test.sh > /tmp/freebsd.log 2>&1 || {
+              echo "::error title=Last FreeBSD output::$(tail -n 60 /tmp/freebsd.log | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')"
+              awk '/Test +#[0-9]+: .*Failed/{f=1} /^ *Start +[0-9]+:/{f=0} f' /tmp/freebsd.log | grep -v 'propagateSizeHints' | head -n 80 > /tmp/failed-tests.log || true
+              if [ -s /tmp/failed-tests.log ]; then echo "::error title=Failed tests' output::$(sed 's/%/%25/g; s/\r//g' /tmp/failed-tests.log | awk '{printf "%s%%0A", $0}')"; fi
               exit 1
             }
+
+      - name: Upload FreeBSD package
+        uses: actions/upload-artifact@v4
+        with:
+          name: comic-chat-freebsd
+          path: out/freebsd-dist/*
+          if-no-files-found: error
 
   macos:
     name: macOS native and Qt apps

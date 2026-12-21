@@ -32,7 +32,13 @@ import traceback
 
 _handlers = {}
 _aliases = {}
+_menus = {}
+_dialogs = {}
+_timers = {}
+_pending = {}
+_req_seq = 0
 _lock = threading.Lock()
+_started = False
 
 
 class Event:
@@ -51,6 +57,21 @@ def _send(message):
     with _lock:
         sys.stdout.write(line + "\n")
         sys.stdout.flush()
+
+
+def _request(payload):
+    global _req_seq
+    with _lock:
+        _req_seq += 1
+        req = str(_req_seq)
+    ev = threading.Event()
+    box = {}
+    _pending[req] = (ev, box)
+    payload["req"] = req
+    _send(payload)
+    ev.wait(timeout=30.0)
+    _pending.pop(req, None)
+    return box.get("data", {})
 
 
 def say(target, text):
@@ -80,6 +101,68 @@ def command(line):
     _send({"cmd": "command", "line": str(line)})
 
 
+def menu(kind, label, handler=None):
+    """Adds a popup menu item in menubar, nicklist, channel, query, or status."""
+    mid = f"{kind}:{label}"
+    def register(fn):
+        _menus[mid] = fn
+        _send({"cmd": "menu", "kind": kind.lower(), "label": label, "id": mid})
+        return fn
+    return register(handler) if handler else register
+
+
+def prompt(text, title="", initial="", edit=True, password=False, yes_no=False, ok_cancel=True):
+    """Prompts the user with a native dialog and returns the reply dict."""
+    return _request({"cmd": "prompt", "prompt": str(text), "title": str(title), "initial": str(initial),
+                     "edit": bool(edit), "password": bool(password), "yes_no": bool(yes_no), "ok_cancel": bool(ok_cancel)})
+
+
+def dialog_open(name, title, controls, w=320, h=200, pixels=True):
+    _send({"cmd": "dialog_open", "name": name, "title": title, "w": int(w), "h": int(h),
+           "pixels": bool(pixels), "controls": list(controls)})
+
+
+def dialog_update(name, control_id, text="", checked=False, enabled=True, visible=True, items=None, selected=-1):
+    msg = {"cmd": "dialog_update", "name": name, "id": int(control_id), "text": str(text),
+           "checked": bool(checked), "enabled": bool(enabled), "visible": bool(visible), "selected": int(selected)}
+    if items is not None:
+        msg["items"] = [str(x) for x in items]
+    _send(msg)
+
+
+def dialog_close(name):
+    _send({"cmd": "dialog_close", "name": name})
+
+
+def on_dialog(name, handler=None):
+    def register(fn):
+        _dialogs[name.lower()] = fn
+        return fn
+    return register(handler) if handler else register
+
+
+def members(channel=""):
+    return _request({"cmd": "query", "what": "members", "channel": str(channel)}).get("members", [])
+
+
+def topic(channel=""):
+    return _request({"cmd": "query", "what": "topic", "channel": str(channel)}).get("topic", "")
+
+
+def state():
+    return _request({"cmd": "query", "what": "state"})
+
+
+def timer(name, interval_ms, handler, reps=0):
+    _timers[name.lower()] = handler
+    _send({"cmd": "timer", "name": name.lower(), "interval_ms": int(interval_ms), "reps": int(reps)})
+
+
+def stop_timer(name):
+    _timers.pop(name.lower(), None)
+    _send({"cmd": "timer_stop", "name": name.lower()})
+
+
 def on(event, handler=None):
     def register(fn):
         _handlers.setdefault(event.lower(), []).append(fn)
@@ -95,7 +178,39 @@ def alias(name, handler=None):
     return register(handler) if handler else register
 
 
+def _dispatch(data):
+    e = Event(data)
+    try:
+        kind = data.get("type")
+        if kind == "alias":
+            fn = _aliases.get(str(data.get("name", "")).lower())
+            if fn:
+                fn(data.get("args", ""), e)
+        elif kind == "menu":
+            fn = _menus.get(str(data.get("id", "")))
+            if fn:
+                fn(e)
+        elif kind == "dialog":
+            fn = _dialogs.get(str(data.get("name", "")).lower())
+            if fn:
+                fn(e)
+        elif kind == "timer":
+            fn = _timers.get(str(data.get("name", "")).lower())
+            if fn:
+                fn()
+        else:
+            for fn in _handlers.get(str(data.get("event", "")).lower(), []) + _handlers.get("*", []):
+                fn(e)
+    except Exception:
+        traceback.print_exc()
+        sys.stderr.flush()
+
+
 def run():
+    global _started
+    if _started:
+        return
+    _started = True
     if hasattr(sys.stdin, "reconfigure"):
         sys.stdin.reconfigure(encoding="utf-8")
     for line in sys.stdin:
@@ -103,18 +218,13 @@ def run():
             data = json.loads(line)
         except ValueError:
             continue
-        e = Event(data)
-        try:
-            if data.get("type") == "alias":
-                fn = _aliases.get(str(data.get("name", "")).lower())
-                if fn:
-                    fn(data.get("args", ""), e)
-            else:
-                for fn in _handlers.get(str(data.get("event", "")).lower(), []) + _handlers.get("*", []):
-                    fn(e)
-        except Exception:
-            traceback.print_exc()
-            sys.stderr.flush()
+        if data.get("type") == "reply":
+            waiter = _pending.get(str(data.get("req", "")))
+            if waiter:
+                waiter[1]["data"] = data
+                waiter[0].set()
+            continue
+        threading.Thread(target=_dispatch, args=(data,), daemon=True).start()
 )PY";
 
 const char* const javascriptLibrary = R"JS(// comicchat.js - the Comic Chat: Reinked script library for JavaScript (Node.js).
@@ -132,9 +242,21 @@ const readline = require('readline');
 
 const handlers = new Map();
 const aliases = new Map();
+const menus = new Map();
+const dialogs = new Map();
+const timers = new Map();
+const pending = new Map();
+let reqSeq = 0;
 let running = false;
 
 function send(message) { process.stdout.write(JSON.stringify(message) + '\n'); }
+function request(payload) {
+  return new Promise(resolve => {
+    const req = String(++reqSeq);
+    pending.set(req, resolve);
+    send({ ...payload, req });
+  });
+}
 
 exports.say = (target, text) => send({ cmd: 'say', target, text: String(text) });
 exports.action = (target, text) => send({ cmd: 'action', target, text: String(text) });
@@ -142,6 +264,30 @@ exports.notice = (target, text) => send({ cmd: 'notice', target, text: String(te
 exports.raw = line => send({ cmd: 'raw', line: String(line) });
 exports.echo = text => send({ cmd: 'echo', text: String(text) });
 exports.command = line => send({ cmd: 'command', line: String(line) });
+exports.menu = (kind, label, handler) => {
+  const id = `${kind}:${label}`;
+  menus.set(id, handler);
+  send({ cmd: 'menu', kind: String(kind).toLowerCase(), label: String(label), id });
+};
+exports.prompt = (text, opts = {}) => request({ cmd: 'prompt', prompt: String(text), ...opts });
+exports.dialogOpen = (name, title, controls, w = 320, h = 200) =>
+  send({ cmd: 'dialog_open', name, title, w, h, pixels: true, controls });
+exports.dialogUpdate = (name, id, patch = {}) => send({ cmd: 'dialog_update', name, id, ...patch });
+exports.dialogClose = name => send({ cmd: 'dialog_close', name });
+exports.onDialog = (name, handler) => dialogs.set(String(name).toLowerCase(), handler);
+exports.members = (channel = '') => request({ cmd: 'query', what: 'members', channel }).then(r => r.members || []);
+exports.topic = (channel = '') => request({ cmd: 'query', what: 'topic', channel }).then(r => r.topic || '');
+exports.state = () => request({ cmd: 'query', what: 'state' });
+exports.timer = (name, intervalMs, handler, reps = 0) => {
+  const key = String(name).toLowerCase();
+  timers.set(key, handler);
+  send({ cmd: 'timer', name: key, interval_ms: intervalMs, reps });
+};
+exports.stopTimer = name => {
+  const key = String(name).toLowerCase();
+  timers.delete(key);
+  send({ cmd: 'timer_stop', name: key });
+};
 
 exports.on = (event, handler) => {
   const key = event.toLowerCase();
@@ -167,11 +313,25 @@ exports.run = () => {
   input.on('line', line => {
     let data;
     try { data = JSON.parse(line); } catch { return; }
+    if (data.type === 'reply') {
+      const resolve = pending.get(String(data.req || ''));
+      if (resolve) { pending.delete(String(data.req || '')); resolve(data); }
+      return;
+    }
     const e = wrap(data);
     try {
       if (data.type === 'alias') {
         const fn = aliases.get(String(data.name || '').toLowerCase());
         if (fn) fn(data.args || '', e);
+      } else if (data.type === 'menu') {
+        const fn = menus.get(String(data.id || ''));
+        if (fn) fn(e);
+      } else if (data.type === 'dialog') {
+        const fn = dialogs.get(String(data.name || '').toLowerCase());
+        if (fn) fn(e);
+      } else if (data.type === 'timer') {
+        const fn = timers.get(String(data.name || '').toLowerCase());
+        if (fn) fn();
       } else {
         for (const fn of [...(handlers.get(String(data.event || '').toLowerCase()) || []), ...(handlers.get('*') || [])]) fn(e);
       }
@@ -239,6 +399,11 @@ public final class ComicChat {
 
     private static final Map<String, List<Consumer<Event>>> handlers = new HashMap<>();
     private static final Map<String, BiConsumer<String, Event>> aliases = new HashMap<>();
+    private static final Map<String, Consumer<Event>> menus = new HashMap<>();
+    private static final Map<String, Consumer<Event>> dialogs = new HashMap<>();
+    private static final Map<String, Runnable> timers = new HashMap<>();
+    private static final Map<String, Consumer<Event>> replies = new HashMap<>();
+    private static int reqSeq = 0;
     private static final PrintStream out = new PrintStream(new FileOutputStream(FileDescriptor.out), true, StandardCharsets.UTF_8);
 
     public static void on(String event, Consumer<Event> handler) {
@@ -248,6 +413,42 @@ public final class ComicChat {
     public static void alias(String name, BiConsumer<String, Event> handler) {
         aliases.put(name.toLowerCase(), handler);
         send("{\"cmd\":\"alias\",\"name\":" + quote(name.toLowerCase()) + "}");
+    }
+
+    public static void menu(String kind, String label, Consumer<Event> handler) {
+        String id = kind.toLowerCase() + ":" + label;
+        menus.put(id, handler);
+        send(message("menu", "kind", kind.toLowerCase(), "label", label, "id", id));
+    }
+
+    public static void onDialog(String name, Consumer<Event> handler) { dialogs.put(name.toLowerCase(), handler); }
+    public static void dialogOpen(String name, String title, int w, int h, String controlsJson) {
+        send("{\"cmd\":\"dialog_open\",\"name\":" + quote(name) + ",\"title\":" + quote(title) +
+             ",\"w\":" + w + ",\"h\":" + h + ",\"pixels\":true,\"controls\":" + controlsJson + "}");
+    }
+    public static void dialogUpdate(String name, int id, String text, boolean checked, boolean enabled, boolean visible) {
+        send("{\"cmd\":\"dialog_update\",\"name\":" + quote(name) + ",\"id\":" + id + ",\"text\":" + quote(text) +
+             ",\"checked\":" + checked + ",\"enabled\":" + enabled + ",\"visible\":" + visible + "}");
+    }
+    public static void dialogClose(String name) { send(message("dialog_close", "name", name)); }
+    public static void prompt(String text, String title, boolean edit, Consumer<Event> cb) {
+        String req = String.valueOf(++reqSeq);
+        replies.put(req, cb);
+        send("{\"cmd\":\"prompt\",\"req\":" + quote(req) + ",\"prompt\":" + quote(text) +
+             ",\"title\":" + quote(title) + ",\"edit\":" + edit + "}");
+    }
+    public static void query(String what, String channel, Consumer<Event> cb) {
+        String req = String.valueOf(++reqSeq);
+        replies.put(req, cb);
+        send(message("query", "req", req, "what", what, "channel", channel));
+    }
+    public static void timer(String name, long intervalMs, int reps, Runnable handler) {
+        timers.put(name.toLowerCase(), handler);
+        send("{\"cmd\":\"timer\",\"name\":" + quote(name.toLowerCase()) + ",\"interval_ms\":" + intervalMs + ",\"reps\":" + reps + "}");
+    }
+    public static void stopTimer(String name) {
+        timers.remove(name.toLowerCase());
+        send(message("timer_stop", "name", name.toLowerCase()));
     }
 
     public static void say(String target, String text) { send(message("say", "target", target, "text", text)); }
@@ -267,9 +468,22 @@ public final class ComicChat {
             @SuppressWarnings("unchecked") Map<String, Object> data = (Map<String, Object>) parsed;
             Event e = new Event(data);
             try {
-                if ("alias".equals(e.get("type"))) {
+                String type = e.get("type");
+                if ("alias".equals(type)) {
                     BiConsumer<String, Event> fn = aliases.get(e.name.toLowerCase());
                     if (fn != null) fn.accept(e.args, e);
+                } else if ("menu".equals(type)) {
+                    Consumer<Event> fn = menus.get(e.get("id"));
+                    if (fn != null) fn.accept(e);
+                } else if ("dialog".equals(type)) {
+                    Consumer<Event> fn = dialogs.get(e.name.toLowerCase());
+                    if (fn != null) fn.accept(e);
+                } else if ("timer".equals(type)) {
+                    Runnable fn = timers.get(e.name.toLowerCase());
+                    if (fn != null) fn.run();
+                } else if ("reply".equals(type)) {
+                    Consumer<Event> fn = replies.remove(e.get("req"));
+                    if (fn != null) fn.accept(e);
                 } else {
                     List<Consumer<Event>> list = new ArrayList<>(handlers.getOrDefault(e.event.toLowerCase(), List.of()));
                     list.addAll(handlers.getOrDefault("*", List.of()));
@@ -418,6 +632,22 @@ impl Client {
     pub fn raw(&self, line: &str) { send(&message("raw", &[("line", line)])); }
     pub fn echo(&self, text: &str) { send(&message("echo", &[("text", text)])); }
     pub fn command(&self, line: &str) { send(&message("command", &[("line", line)])); }
+    pub fn dialog_open(&self, name: &str, title: &str, w: i32, h: i32, controls_json: &str) {
+        send(&format!("{{\"cmd\":\"dialog_open\",\"name\":{},\"title\":{},\"w\":{},\"h\":{},\"pixels\":true,\"controls\":{}}}",
+                      quote(name), quote(title), w, h, controls_json));
+    }
+    pub fn dialog_update(&self, name: &str, id: i32, text: &str, checked: bool, enabled: bool, visible: bool) {
+        send(&format!("{{\"cmd\":\"dialog_update\",\"name\":{},\"id\":{},\"text\":{},\"checked\":{},\"enabled\":{},\"visible\":{}}}",
+                      quote(name), id, quote(text), checked, enabled, visible));
+    }
+    pub fn dialog_close(&self, name: &str) { send(&message("dialog_close", &[("name", name)])); }
+    pub fn prompt(&self, req: &str, prompt: &str, title: &str, edit: bool) {
+        send(&format!("{{\"cmd\":\"prompt\",\"req\":{},\"prompt\":{},\"title\":{},\"edit\":{}}}",
+                      quote(req), quote(prompt), quote(title), edit));
+    }
+    pub fn query(&self, req: &str, what: &str, channel: &str) {
+        send(&message("query", &[("req", req), ("what", what), ("channel", channel)]));
+    }
     pub fn reply(&self, e: &Event, text: &str) {
         let target = if e.channel.is_empty() { &e.nick } else { &e.channel };
         self.say(target, text);
@@ -426,14 +656,20 @@ impl Client {
 
 type Handler = Box<dyn FnMut(&Client, &Event)>;
 type AliasHandler = Box<dyn FnMut(&Client, &str, &Event)>;
+type TimerHandler = Box<dyn FnMut(&Client)>;
 
 pub struct Script {
     handlers: Vec<(String, Handler)>,
     aliases: Vec<(String, AliasHandler)>,
+    menus: Vec<(String, Handler)>,
+    dialogs: Vec<(String, Handler)>,
+    timers: Vec<(String, TimerHandler)>,
 }
 
 impl Script {
-    pub fn new() -> Self { Script { handlers: Vec::new(), aliases: Vec::new() } }
+    pub fn new() -> Self {
+        Script { handlers: Vec::new(), aliases: Vec::new(), menus: Vec::new(), dialogs: Vec::new(), timers: Vec::new() }
+    }
 
     pub fn on<F: FnMut(&Client, &Event) + 'static>(&mut self, event: &str, handler: F) {
         self.handlers.push((event.to_lowercase(), Box::new(handler)));
@@ -445,6 +681,29 @@ impl Script {
         self.aliases.push((key, Box::new(handler)));
     }
 
+    pub fn menu<F: FnMut(&Client, &Event) + 'static>(&mut self, kind: &str, label: &str, handler: F) {
+        let k = kind.to_lowercase();
+        let id = format!("{}:{}", k, label);
+        send(&message("menu", &[("kind", &k), ("label", label), ("id", &id)]));
+        self.menus.push((id, Box::new(handler)));
+    }
+
+    pub fn on_dialog<F: FnMut(&Client, &Event) + 'static>(&mut self, name: &str, handler: F) {
+        self.dialogs.push((name.to_lowercase(), Box::new(handler)));
+    }
+
+    pub fn timer<F: FnMut(&Client) + 'static>(&mut self, name: &str, interval_ms: u64, reps: i32, handler: F) {
+        let key = name.to_lowercase();
+        send(&format!("{{\"cmd\":\"timer\",\"name\":{},\"interval_ms\":{},\"reps\":{}}}", quote(&key), interval_ms, reps));
+        self.timers.push((key, Box::new(handler)));
+    }
+
+    pub fn stop_timer(&mut self, name: &str) {
+        let key = name.to_lowercase();
+        send(&message("timer_stop", &[("name", &key)]));
+        self.timers.retain(|(n, _)| n != &key);
+    }
+
     pub fn run(mut self) {
         let client = Client;
         let stdin = io::stdin();
@@ -453,10 +712,26 @@ impl Script {
             let value = match Parser::new(&line).value() { Some(v) => v, None => continue };
             let map = match value { Value::Object(m) => m, _ => continue };
             let e = event_of(&map);
-            if e.fields.get("type").map(|t| t == "alias").unwrap_or(false) {
+            let msg_type = e.fields.get("type").map(|t| t.as_str()).unwrap_or("");
+            if msg_type == "alias" {
                 let key = e.name.to_lowercase();
                 for (name, handler) in self.aliases.iter_mut() {
                     if *name == key { handler(&client, &e.args, &e); }
+                }
+            } else if msg_type == "menu" {
+                let key = e.fields.get("id").map(|s| s.as_str()).unwrap_or("");
+                for (id, handler) in self.menus.iter_mut() {
+                    if id == key { handler(&client, &e); }
+                }
+            } else if msg_type == "dialog" {
+                let key = e.name.to_lowercase();
+                for (name, handler) in self.dialogs.iter_mut() {
+                    if *name == key { handler(&client, &e); }
+                }
+            } else if msg_type == "timer" {
+                let key = e.name.to_lowercase();
+                for (name, handler) in self.timers.iter_mut() {
+                    if *name == key { handler(&client); }
                 }
             } else {
                 let key = e.event.to_lowercase();

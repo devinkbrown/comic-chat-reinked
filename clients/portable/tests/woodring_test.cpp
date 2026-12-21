@@ -162,6 +162,16 @@ int main() {
     if (!referenceStyles()) return 4;
     if (!referencePlacement()) return 2;
     if (!referenceOrdering()) return 3;
+    // Close-up zoom must stay subtle so torsos, arms and gestures stay framed.
+    {
+        classic_panel::Body solo{180, 320, 320, 60, 90};
+        std::array<classic_panel::Body, 1> bodies{solo};
+        const auto cam = classic_panel::layoutBodies(bodies, 800, 600, [] { return true; });
+        if (cam.zoom > 1.25 + 1e-9) {
+            std::fprintf(stderr, "Close-up zoom exceeded cap: %.4f\n", cam.zoom);
+            return 5;
+        }
+    }
     int total = 0;
     for (int n = 1; n <= 10; ++n) {
         for (int side = 0; side < 3; ++side) {

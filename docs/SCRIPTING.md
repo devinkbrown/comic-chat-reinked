@@ -71,7 +71,7 @@ The interpreter follows mIRC's language:
   `$duration`, `$asctime`, `$rand`, `$chr`, `$asc`, `$upper`, `$lower`,
   `$strip`, `$encode`/`$decode` (base64), `$nick(#,N)`, `$comchan`, `$ial`
   and many more.
-- **Popup menus**: `menu nicklist`, `channel`, `status` and
+- **Popup menus**: `menu nicklist`, `channel`, `query`, `status` and
   `menubar` blocks, with `.` for submenus, `-` for separators, `$iif` labels
   that hide an item when empty, and `Label:{ ... }` blocks. They appear when
   you right-click a member or the conversation, and under Script Commands
@@ -99,10 +99,28 @@ on *:JOIN:#:{ if ($nick != $me) notice $nick Welcome to $chan $+ ! }
 alias slap { describe $active slaps $1 with a large trout }
 ```
 
-Scripts cannot run programs, open sockets or load DLLs: `/run`, `$dll`,
-`/sockopen` and the like do nothing. Custom dialogs (`dialog` blocks,
-`$dialog`, `$did`), `$input`, DCC and `PARSELINE` are not supported either; a
-`dialog` block is skipped with a note in the Scripts dialog's log.
+- **Dialogs & prompts**: `dialog` table blocks with `/dialog`, `/did`,
+  `/didtok`, `$dialog`, `$did`, `$didwm`, `$didtok`, `$dname`, `$devent`,
+  and `on *:DIALOG:<name>:<event>:<id>:` (`init`, `sclick`, `dclick`, `edit`,
+  `close`), plus `$input(...)` native modal prompts on Windows, Qt, macOS and GTK.
+- **Line interception**: `on *:PARSELINE:<in|out|*>:<match>:`, `/parseline`,
+  `$parseline`, `$parsetype`, and `$parseutf`.
+- **Sockets & TLS**: non-blocking TCP, UDP and ArmorTLS sockets via `/sockopen`
+  (`-e` for post-quantum TLS 1.3), `/socklisten`, `/sockaccept`, `/sockudp`,
+  `/sockwrite`, `/sockread`, `/sockclose`, `/sockmark`, `/sockrename`,
+  `/sockpause`, `$sock*`, and `SOCKOPEN`/`SOCKREAD`/`SOCKWRITE`/`SOCKCLOSE`/
+  `SOCKLISTEN`/`UDPREAD` events.
+- **Custom windows & drawing**: `@window` text buffers (`/window`, `/aline`,
+  `/iline`, `/rline`, `/dline`, `/clear`, `$line`, `$window`) and offscreen
+  RGBA picture buffers (`/window -p`, `/drawrect`, `/drawline`, `/drawdot`,
+  `/drawfill`, `/drawreplace`, `/drawsave` writing BMP files inside `data`).
+- **Permissions & native plugins**: scripts run with capability gates stored
+  in `<scripts>/.permissions` (manage them in the **Scripts** dialog or with
+  `/script permissions` and `/script allow|deny sockets|run|dll`). Sockets are
+  **on** by default; `/run` (detached process launch) and `$dll`/`$dllcall`/
+  `/dll` (native plugins loaded only from the scripts folder) are **off** by
+  default and opt-in. Legacy `dde`, `comopen`/`comclose`/`comreg`, `exit`, and
+  `dcc` remain intentionally unsupported.
 
 ## Python, JavaScript, Java and Rust scripts
 
@@ -132,8 +150,10 @@ cc.alias('hi', (args, e) => cc.say(e.channel, 'Hi ' + args));
 ```
 
 Each library has `say`, `action`, `notice`, `raw`, `echo` (shown only to
-you), `command` (one of the client's own commands, such as `/sysinfo`), `on`
-and `alias`. Events are `text`, `action`, `notice`, `join`, `part`, `quit`,
+you), `command` (one of the client's own commands, such as `/sysinfo`), `on`,
+`alias`, `menu` (all 5 popup menu kinds), `prompt`, `dialog_open`,
+`dialog_update`, `dialog_close`, `on_dialog`, `members`, `topic`, `state`,
+`timer`, and `stop_timer`. Events are `text`, `action`, `notice`, `join`, `part`, `quit`,
 `nick`, `kick`, `topic`, `invite`, `ctcp`, `raw`, `connect`, `disconnect`,
 `input`, `signal` and `start`, or `*` for all of them. An event has `event`,
 `nick`, `user`, `host`, `target`, `channel`, `text`, `other` (the new nick,

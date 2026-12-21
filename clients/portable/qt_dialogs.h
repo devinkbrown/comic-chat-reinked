@@ -7,6 +7,10 @@
 #include <QStringList>
 
 #include <functional>
+#include <map>
+#include <string>
+
+namespace comic_script { struct DialogSpec; struct DialogControl; using DialogCallback = std::function<void(const std::string&, int, const std::string&, bool, int)>; }
 
 class QCheckBox;
 class QLineEdit;
@@ -114,4 +118,46 @@ private:
     QLineEdit* nick_;
     QCheckBox* mentions_;
     QCheckBox* private_;
+};
+
+// Combined live-preview Character & Background picker.
+class CharacterBackdropDialog : public QDialog {
+public:
+    CharacterBackdropDialog(QWidget* parent,
+                            const QStringList& characters,
+                            const QStringList& backdrops,
+                            const QString& currentCharacter,
+                            const QString& currentBackdrop,
+                            std::function<QPixmap(const QString& character, const QString& backdrop, int emotion, const QSize& size)> renderPreview,
+                            std::function<QIcon(const QString& character)> characterIcon = {});
+    QString selectedCharacter() const { return character_; }
+    QString selectedBackdrop() const { return backdrop_; }
+
+private:
+    void updatePreview();
+    void filterList(QListWidget* list, const QStringList& all, const QString& filter, const QString& current, bool icons);
+    QStringList characters_, backdrops_;
+    QString character_, backdrop_;
+    int emotion_ = -1;
+    std::function<QPixmap(const QString&, const QString&, int, const QSize&)> renderPreview_;
+    std::function<QIcon(const QString&)> characterIcon_;
+    QLabel* preview_;
+    QLabel* caption_;
+    QLineEdit *charSearch_, *bgSearch_;
+    QListWidget *charList_, *bgList_;
+};
+
+// Native Qt host for declarative script dialogs (mIRC dialog tables & plugins).
+class ScriptDialogHost {
+public:
+    explicit ScriptDialogHost(QWidget* parent = nullptr);
+    ~ScriptDialogHost();
+    bool open(const comic_script::DialogSpec& spec, comic_script::DialogCallback callback);
+    void update(const std::string& name, const comic_script::DialogControl& control);
+    void close(const std::string& name);
+
+private:
+    struct Entry;
+    QWidget* parent_;
+    std::map<std::string, Entry*> dialogs_;
 };
