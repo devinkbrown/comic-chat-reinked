@@ -12,7 +12,7 @@ try {
     $probe = Join-Path $run.FullName 'avb-render.exe'
     & cl /nologo /std:c++latest /MT /O2 /EHsc /Zc:strictStrings- /DWIN32 /D_WINDOWS /D_MBCS /DNDEBUG /I. /I..\..\original\inc "/Fo$obj" /c tests\avb-render.cpp
     if ($LASTEXITCODE) { throw 'Could not compile the avatar test' }
-    $libs = 'uuid.lib secur32.lib comctl32.lib ole32.lib oleaut32.lib oldnames.lib wsock32.lib shell32.lib winmm.lib imm32.lib winspool.lib comdlg32.lib oledlg.lib wininet.lib iphlpapi.lib crypt32.lib advapi32.lib ntdll.lib'.Split(' ')
+    $libs = 'uuid.lib secur32.lib comctl32.lib ole32.lib oleaut32.lib oldnames.lib wsock32.lib ws2_32.lib shell32.lib winmm.lib imm32.lib winspool.lib comdlg32.lib oledlg.lib wininet.lib iphlpapi.lib crypt32.lib advapi32.lib ntdll.lib'.Split(' ')
     # The art's zlib decompression comes from ArmorTLS (armortls/inflate.zig).
     $libs += 'x64\Release\comic_chat_armor.lib'
     # The 8x paintings are JPEG XL rebuilding JPEG: chat.mak takes libjxl from

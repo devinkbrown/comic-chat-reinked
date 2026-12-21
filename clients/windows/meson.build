@@ -1,4 +1,4 @@
-project('comic-chat-mfc', 'c', 'cpp', version: '2.5.0', meson_version: '>=1.8.0',
+project('comic-chat-mfc', 'c', 'cpp', version: '3.0.2', meson_version: '>=1.8.0',
   default_options: ['buildtype=release', 'cpp_std=vc++latest', 'b_vscrt=static_from_buildtype',
                     'b_ndebug=if-release', 'warning_level=1', 'b_lto=true'])
 
@@ -94,7 +94,7 @@ resources = import('windows').compile_resources('chat.rc', args: ['/l', '0x409']
   include_directories: includes,
   depend_files: files('resource.h', 'uiartids.h', 'uiart.rc2', 'res/chat.rc2', 'cchat.rcv') + files(rc_assets))
 foreach name : ['uuid', 'secur32', 'comctl32', 'ole32', 'oleaut32', 'oldnames',
-                'wsock32', 'shell32', 'winmm', 'imm32', 'winspool', 'comdlg32', 'oledlg', 'wininet', 'iphlpapi']
+                'wsock32', 'ws2_32', 'shell32', 'winmm', 'imm32', 'winspool', 'comdlg32', 'oledlg', 'wininet', 'iphlpapi']
   libs += cpp.find_library(name)
 endforeach
 manifest = files('chat-dpi.manifest')

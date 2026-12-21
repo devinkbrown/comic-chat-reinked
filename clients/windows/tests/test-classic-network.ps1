@@ -108,7 +108,7 @@ try {
     $linkArgs += @(Get-ChildItem -LiteralPath $BuildDirectory -Filter '*.obj' |
         Where-Object { ($TestNativeViewport -or $env:NATIVE_VIEWPORT_ACCEPTANCE -eq '1' -or $_.Name -ne 'private_balloon.obj') -and
                        ($TestNativeNavigation -or $env:NATIVE_NAVIGATION_ACCEPTANCE -eq '1' -or $_.Name -ne 'private_continuation.obj') } | ForEach-Object FullName)
-    $linkArgs += 'uuid.lib secur32.lib comctl32.lib ole32.lib oleaut32.lib oldnames.lib wsock32.lib shell32.lib winmm.lib imm32.lib winspool.lib comdlg32.lib oledlg.lib wininet.lib'.Split(' ')
+    $linkArgs += 'uuid.lib secur32.lib comctl32.lib ole32.lib oleaut32.lib oldnames.lib wsock32.lib ws2_32.lib iphlpapi.lib shell32.lib winmm.lib imm32.lib winspool.lib comdlg32.lib oledlg.lib wininet.lib'.Split(' ')
     if (!$ArmorLibrary) { $ArmorLibrary = Join-Path $BuildDirectory 'comic_chat_armor.lib' }
     $linkArgs += @($ArmorLibrary, 'crypt32.lib', 'advapi32.lib', 'ntdll.lib')
     # JPEG XL paintings (avbfile.cpp): chat.mak takes libjxl from JXL_ROOT and

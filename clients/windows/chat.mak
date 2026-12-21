@@ -153,7 +153,7 @@ APP_MANIFEST=/manifest:embed /manifestinput:chat-dpi.manifest
 LINK32_FLAGS=/nologo /subsystem:windows $(APP_MANIFEST) /FORCE:MULTIPLE /incremental:no /debug $(LINK_CFG) \
  /machine:$(LINK_MACHINE) /nodefaultlib:"libc" \
  /LIBPATH:"$(VCTOOLSINSTALLDIR)ATLMFC\lib\spectre\$(ATLMFC_ARCH)" \
- uuid.lib secur32.lib comctl32.lib ole32.lib oleaut32.lib oldnames.lib wsock32.lib \
+ uuid.lib secur32.lib comctl32.lib ole32.lib oleaut32.lib oldnames.lib wsock32.lib ws2_32.lib \
  shell32.lib winmm.lib imm32.lib winspool.lib comdlg32.lib oledlg.lib wininet.lib iphlpapi.lib \
  $(ARMORTLS_SYSTEM_LIBS) \
  /out:"$(OUTDIR)\CChat.exe"
