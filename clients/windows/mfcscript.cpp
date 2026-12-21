@@ -1,6 +1,4 @@
 // Scripting in the Windows client: the client's side of comic_script::Host.
-#include "stdafx.h"
-#include <wincrypt.h>
 #include "../portable/scripting.h"
 #include "../portable/armor_script_tls.h"
 #include "../portable/sysinfo.h"
@@ -12,6 +10,8 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "stdafx.h"
+#include <wincrypt.h>
 #include "chat.h"
 #include "chatdoc.h"
 #include "ircproto.h"
@@ -233,7 +233,7 @@ public:
             wc.hInstance = GetModuleHandleW(nullptr);
             wc.lpszClassName = L"ComicScriptDialog";
             wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
-            wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+            wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
             RegisterClassW(&wc);
             reg = true;
         }

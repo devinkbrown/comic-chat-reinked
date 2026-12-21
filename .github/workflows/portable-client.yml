@@ -46,7 +46,22 @@ jobs:
       - name: Install GCC 14
         run: |
           sudo apt-get update
-          sudo apt-get install --yes g++-14 ninja-build pkg-config dpkg-dev libsecret-1-dev gnome-keyring dbus-daemon python3-venv fonts-dejavu-core qt6-base-dev qt6-base-dev-tools qt6-qpa-plugins qt6-multimedia-dev libgtk-4-dev libjxl-dev xvfb
+          sudo apt-get install --yes g++-14 ninja-build pkg-config dpkg-dev patchelf libsecret-1-dev gnome-keyring dbus-daemon python3-venv fonts-dejavu-core qt6-base-dev qt6-base-dev-tools qt6-qpa-plugins qt6-multimedia-dev libgtk-4-dev xvfb
+
+      - name: Install libjxl 0.13.0
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -eux
+          mkdir -p jxl-debs
+          curl -fsSLo jxl-debs-amd64-ubuntu-24.04.tar "https://github.com/libjxl/libjxl/releases/download/v0.13.0/jxl-debs-amd64-ubuntu-24.04.tar"
+          tar -C jxl-debs -xf jxl-debs-amd64-ubuntu-24.04.tar
+          ls -la jxl-debs
+          debs=$(find jxl-debs -maxdepth 2 -name '*.deb' \
+            ! -name '*gdk*' ! -name '*gimp*' ! -name '*tools*' ! -name '*java*' ! -name '*dbgsym*' ! -name '*devtools*' | sort)
+          test -n "$debs"
+          sudo apt-get install --yes --no-install-recommends $debs
+          pkg-config --modversion libjxl
+          test "$(pkg-config --modversion libjxl)" = "0.13.0"
 
       - name: Install Zig 0.17.0
         working-directory: ${{ runner.temp }}
@@ -117,29 +132,35 @@ jobs:
 
           cmake --install build/portable-cmake --prefix "$stage/usr"
           strip --strip-unneeded "$stage/usr/bin/comic-chat-gtk" "$stage/usr/bin/comic-chat-portable"
+          # Bundle libjxl 0.13.0 shared libraries so stock Ubuntu 24.04 (libjxl 0.7) can decode 8x CCHAT-X3 paintings.
+          mkdir -p "$stage/usr/lib/comic-chat"
+          cp -a /usr/lib/x86_64-linux-gnu/libjxl*.so* "$stage/usr/lib/comic-chat/"
+          rm -f "$stage/usr/lib/comic-chat/"*.so
+          patchelf --set-rpath '$ORIGIN/../lib/comic-chat' "$stage/usr/bin/comic-chat-gtk" "$stage/usr/bin/comic-chat-portable"
+          ldd "$stage/usr/bin/comic-chat-gtk" | grep libjxl
           mkdir -p "$stage/usr/share/doc/comic-chat-reinked"
           cp LICENSE "$stage/usr/share/doc/comic-chat-reinked/LICENSE"
           cp docs/RELEASE-NOTES.md "$stage/usr/share/doc/comic-chat-reinked/RELEASE-NOTES.md"
 
           # Portable tarball (with install.sh helper for user or system installs).
-          cp -a "$stage/usr/bin" "$stage/usr/share" "$pkgroot/"
+          cp -a "$stage/usr/bin" "$stage/usr/lib" "$stage/usr/share" "$pkgroot/"
           cp LICENSE "$pkgroot/LICENSE"
           cat > "$pkgroot/README.txt" <<'EOF'
-          Comic Chat: Reinked 3.0 (Linux x86_64)
+          Comic Chat: Reinked 3.0.2 (Linux x86_64)
 
-          This archive includes both Linux clients:
+          This archive includes both Linux clients and bundled libjxl 0.13.0:
             - bin/comic-chat-gtk       Native GTK 4 interface
             - bin/comic-chat-portable  Qt 6 interface
 
-          Run directly from this folder (the art bundle is found automatically in
-          ../share/comic-chat/comic-chat-art.rcc), or install with:
-            ./install.sh            # installs into ~/.local
+          Run directly from this folder (the art bundle and libjxl are found
+          automatically in ../share/comic-chat/ and ../lib/comic-chat/), or install with:
+            ./install.sh                # installs into ~/.local
             sudo ./install.sh --system  # installs into /usr/local
 
           Runtime libraries on common distributions:
-            Ubuntu 24.04 / Debian: libgtk-4-1 libqt6widgets6 libqt6network6 libqt6multimedia6 qt6-qpa-plugins libjxl0.7 libsecret-1-0 fonts-dejavu-core
-            Fedora: gtk4 qt6-qtbase qt6-qtmultimedia jxl-pixbuf-loader libsecret dejavu-sans-fonts
-            Arch:   gtk4 qt6-base qt6-multimedia libjxl libsecret ttf-dejavu
+            Ubuntu 24.04 / Debian: libgtk-4-1 libqt6widgets6 libqt6network6 libqt6multimedia6 qt6-qpa-plugins libhwy1t64 libsecret-1-0 fonts-dejavu-core
+            Fedora: gtk4 qt6-qtbase qt6-qtmultimedia libsecret dejavu-sans-fonts
+            Arch:   gtk4 qt6-base qt6-multimedia libsecret ttf-dejavu
 
           Source & docs: https://github.com/devinkbrown/comic-chat-reinked
           EOF
@@ -151,8 +172,9 @@ jobs:
             PREFIX="/usr/local"
           fi
           HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-          mkdir -p "$PREFIX/bin" "$PREFIX/share"
+          mkdir -p "$PREFIX/bin" "$PREFIX/lib" "$PREFIX/share"
           cp -a "$HERE/bin/." "$PREFIX/bin/"
+          cp -a "$HERE/lib/." "$PREFIX/lib/"
           cp -a "$HERE/share/." "$PREFIX/share/"
           chmod 755 "$PREFIX/bin/comic-chat-gtk" "$PREFIX/bin/comic-chat-portable"
           echo "Installed Comic Chat: Reinked to $PREFIX"
@@ -162,7 +184,7 @@ jobs:
           tar -C "$dist" -czf "$dist/ComicChat-Reinked-Linux-x86_64.tar.gz" ComicChat-Reinked-Linux-x86_64
           rm -rf "$pkgroot"
 
-          # Debian/Ubuntu .deb package with computed shared-library dependencies.
+          # Debian/Ubuntu .deb package with computed shared-library dependencies (libjxl 0.13.0 is bundled).
           cat > "$shlib/debian/control" <<'EOF'
           Source: comic-chat-reinked
           Section: net
@@ -172,7 +194,7 @@ jobs:
           Package: comic-chat-reinked
           Architecture: amd64
           EOF
-          deps=$(cd "$shlib" && dpkg-shlibdeps -O "$stage/usr/bin/comic-chat-gtk" "$stage/usr/bin/comic-chat-portable" | sed 's/^shlibs:Depends=//')
+          deps=$(cd "$shlib" && dpkg-shlibdeps --ignore-missing-info -l"$stage/usr/lib/comic-chat" -O "$stage/usr/bin/comic-chat-gtk" "$stage/usr/bin/comic-chat-portable" | sed 's/^shlibs:Depends=//' | sed -E 's/(^|, )libjxl[^,]*(, |$)/\1/g; s/^, //; s/, $//; s/, , /, /g')
           test -n "$deps"
           cp -a "$stage/usr" "$debroot/"
           mkdir -p "$debroot/DEBIAN"
