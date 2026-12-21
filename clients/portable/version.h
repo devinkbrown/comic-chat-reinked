@@ -4,7 +4,7 @@
 // IRC real name, /sysinfo and the original client's CTCP VERSION reply
 // (clients/windows/chatver.h keeps the same number).
 #define COMIC_CHAT_PRODUCT "Comic Chat: Reinked"
-#define COMIC_CHAT_VERSION "3.0"
+#define COMIC_CHAT_VERSION "3.0.2"
 #define COMIC_CHAT_PRODUCT_VERSION COMIC_CHAT_PRODUCT " " COMIC_CHAT_VERSION
 // This release, as the CTCP VERSION reply names it.
 #define COMIC_CHAT_RELEASE_NAME "Christmas Release"

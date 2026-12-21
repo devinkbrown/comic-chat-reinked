@@ -39,7 +39,12 @@ especially to Koach and Stormy.*
   - Fixed **Koach** avatar neck alignment (`koach.avb`, 6 `faces2` anchor
     offsets adjusted while preserving lossless 8× JPEG XL planes).
   - Bundled 8× paintings losslessly recompressed as JPEG XL (`CCHAT-X3`).
-- **UI polish**:
+- **UI polish & identity**:
+  - Configurable **Full name** and **Ident** in every client (Connect dialog
+    on macOS, GTK 4, and Qt 6; **Options › Personal Info** on Windows MFC,
+    saved across sessions and used in `USER` registration).
+  - Exact version conformity (`3.0.2`) across every About screen, bundle
+    metadata, Windows file properties, `/sysinfo`, and CTCP `VERSION` reply.
   - Instant descriptive hover hints in the toolbar tooltips and status bar on
     macOS, Qt, and GTK.
   - Fixed the padlock Query button leaving the bottom status bar stuck on

@@ -101,6 +101,18 @@ static void sessionFlow() {
     CHECK(sent.find("CAP LS 302\r\n") != std::string::npos);
     CHECK(sent.find("NICK Tester\r\n") != std::string::npos);
     CHECK(sent.find("USER Tester 0 * :Comic Chat: Reinked\r\n") != std::string::npos);
+    CHECK(std::string(COMIC_CHAT_VERSION) == "3.0.2");
+    {
+        std::string idSent;
+        IrcSession::Events idEvents;
+        idEvents.send = [&](std::string_view bytes) { idSent.append(bytes); };
+        IrcSession::Options idOpts{"irc.example", "Nick", "#room", false, false, {}};
+        idOpts.ident = "my ident:\r\n";
+        idOpts.realName = "  Ada Lovelace\r\n ";
+        IrcSession idSession(idOpts, idEvents);
+        idSession.connected();
+        CHECK(idSent.find("USER myident 0 * :Ada Lovelace\r\n") != std::string::npos);
+    }
     sent.clear();
     // Split across reads on purpose.
     session.receive(":srv CAP * LS :multi-prefix server-time\r\n:srv 433 * Tester :Nickname in use\r\n:srv 00");

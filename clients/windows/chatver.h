@@ -11,12 +11,12 @@
 
 #define VER_PRODUCTMAJORVERSION   3
 #define VER_PRODUCTMINORVERSION   0
-#define VER_PRODUCTBUILD          0
+#define VER_PRODUCTBUILD          2
 #define VER_PRODUCTBUILD_QFE      0
 
-#define VER_PRODUCTVERSION        3,0,0,0
+#define VER_PRODUCTVERSION        3,0,2,0
 /* Keep in step with clients/portable/version.h. */
-#define VER_PRODUCTVERSION_STR    "3.0"
+#define VER_PRODUCTVERSION_STR    "3.0.2"
 
 #define VER_FILEVERSION           VER_PRODUCTVERSION
 #define VER_FILEVERSION_STR       VER_PRODUCTVERSION_STR

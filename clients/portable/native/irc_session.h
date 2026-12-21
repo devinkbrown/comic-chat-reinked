@@ -103,6 +103,9 @@ public:
         // The interface has protected rooms (ProtectedBridge), for what
         // speechBlocked() suggests in a room that requires encryption.
         bool protectedRooms = false;
+        // Optional IRC username (ident) and real name (GECOS) sent in USER.
+        // Empty values fall back to the nickname and COMIC_CHAT_PRODUCT.
+        std::string ident, realName;
     };
     // Room events (joined, left, names, userJoined, userLeft, message,
     // topic, backdrop) concern the room eventRoom() names while they run.
@@ -442,6 +445,7 @@ private:
     bool scripted();
 
     void writeLine(const std::string& line);
+    std::string userRegistrationLine() const;
     // Lines written while handling one read, one tick or one thing you say
     // leave together: one TLS record batch and one socket write.
     struct Batch {

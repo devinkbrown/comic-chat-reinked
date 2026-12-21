@@ -219,7 +219,7 @@ static NSTextField* SectionLabel(NSString* text) {
 @interface CCConnectSheet : NSObject <NSTableViewDataSource, NSTableViewDelegate>
 @property(nonatomic, strong) NSPanel* panel;
 @property(nonatomic, strong) NSTableView* table;
-@property(nonatomic, strong) NSTextField *host, *port, *nick, *room, *account, *certificate, *pin;
+@property(nonatomic, strong) NSTextField *host, *port, *nick, *realName, *ident, *room, *account, *certificate, *pin;
 @property(nonatomic, strong) NSSecureTextField* password;
 @property(nonatomic, strong) NSButton *tls, *insecure, *externalAuth, *browseCert;
 @property(nonatomic, weak) CCChatWindow* owner;
@@ -272,6 +272,10 @@ static NSTextField* SectionLabel(NSString* text) {
     _host.placeholderString = @"Server address, such as eshmaki.me";
     _port = [NSTextField textFieldWithString:@"6697"];
     _nick = [NSTextField textFieldWithString:[Defaults() stringForKey:@"nick"] ?: @"ComicGuest"];
+    _realName = [NSTextField textFieldWithString:[Defaults() stringForKey:@"realName"] ?: @""];
+    _realName.placeholderString = @COMIC_CHAT_PRODUCT;
+    _ident = [NSTextField textFieldWithString:[Defaults() stringForKey:@"ident"] ?: @""];
+    _ident.placeholderString = @"Leave empty to use your nickname";
     _room = [NSTextField textFieldWithString:@""];
     _room.placeholderString = @"Leave empty to just connect";
     // Account sign-in: the account is saved with the server, the password never.
@@ -298,6 +302,7 @@ static NSTextField* SectionLabel(NSString* text) {
     };
     NSGridView* grid = [NSGridView gridViewWithViews:@[
         @[label(@"Server:"), _host], @[label(@"Port:"), _port], @[label(@"Nickname:"), _nick],
+        @[label(@"Full name:"), _realName], @[label(@"Ident:"), _ident],
         @[label(@"Go to room:"), _room], @[NSGridCell.emptyContentView, _tls], @[NSGridCell.emptyContentView, _insecure],
         @[label(@"Account:"), _account], @[label(@"Password:"), _password],
         @[label(@"Client cert:"), certRow], @[NSGridCell.emptyContentView, _externalAuth],
@@ -435,6 +440,10 @@ static NSTextField* SectionLabel(NSString* text) {
     }
     _password.stringValue = @"";
     [Defaults() setObject:nick forKey:@"nick"];
+    NSString* realName = [_realName.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString* ident = [_ident.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    [Defaults() setObject:realName forKey:@"realName"];
+    [Defaults() setObject:ident forKey:@"ident"];
     [_panel.sheetParent endSheet:_panel returnCode:NSModalResponseOK];
     [_owner connectTo:chosen nick:STD(nick) password:std::move(secret)];
 }
@@ -2999,6 +3008,8 @@ static std::string Picked(NSPopUpButton* pick, const std::vector<std::string>& i
     options.protectedRooms = true;
     options.account = target.account;
     options.mechanism = target.mechanism;
+    options.realName = STD([Defaults() stringForKey:@"realName"] ?: @"");
+    options.ident = STD([Defaults() stringForKey:@"ident"] ?: @"");
     if (target.tls && !target.pin.empty()) options.pinned = parseFingerprint(target.pin);
     if (target.tls && !target.certificate.empty()) {
         std::ifstream file(target.certificate, std::ios::binary);
@@ -4266,6 +4277,7 @@ static NSMenuItem* Chosen(id sender) {
     [NSApp orderFrontStandardAboutPanelWithOptions:@{
         NSAboutPanelOptionApplicationName: @COMIC_CHAT_PRODUCT,
         NSAboutPanelOptionApplicationVersion: @COMIC_CHAT_VERSION,
+        NSAboutPanelOptionVersion: @COMIC_CHAT_VERSION,
         NSAboutPanelOptionCredits: AboutCredits(),
     }];
 }

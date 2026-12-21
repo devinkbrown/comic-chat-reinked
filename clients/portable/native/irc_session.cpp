@@ -246,7 +246,7 @@ void IrcSession::connected() {
         if (events_.status) events_.status("Connected to " + options_.host + " (not encrypted); registering " + nick_ + "…");
         writeLine(caps_.begin(wantedCapabilities(), authMechanisms()));
         writeLine("NICK " + nick_);
-        writeLine("USER " + nick_ + " 0 * :" COMIC_CHAT_PRODUCT);
+        writeLine(userRegistrationLine());
         return;
     }
     std::vector<cc_armor_bytes> roots;
@@ -306,10 +306,32 @@ void IrcSession::handleTls(const char* error, const void* output) {
                             : std::string("Encrypted: ")) + protection);
         writeLine(caps_.begin(wantedCapabilities(), authMechanisms()));
         writeLine("NICK " + nick_);
-        writeLine("USER " + nick_ + " 0 * :" COMIC_CHAT_PRODUCT);
+        writeLine(userRegistrationLine());
     }
     if (out.plain.size) plain(std::string_view(reinterpret_cast<const char*>(out.plain.data), out.plain.size));
     if (out.peer_closed) fail("The server closed the connection");
+}
+
+std::string IrcSession::userRegistrationLine() const {
+    std::string cleanIdent;
+    for (unsigned char c : options_.ident) {
+        if (c <= ' ' || c == ':' || c == 0x7f) continue;
+        if (cleanIdent.size() >= 64) break;
+        cleanIdent.push_back(static_cast<char>(c));
+    }
+    if (cleanIdent.empty()) cleanIdent = nick_;
+    std::string cleanReal;
+    for (unsigned char c : options_.realName) {
+        if (c == '\r' || c == '\n' || c == '\0') continue;
+        if (cleanReal.size() >= 200) break;
+        cleanReal.push_back(static_cast<char>(c));
+    }
+    while (!cleanReal.empty() && cleanReal.back() == ' ') cleanReal.pop_back();
+    size_t start = 0;
+    while (start < cleanReal.size() && cleanReal[start] == ' ') ++start;
+    if (start) cleanReal.erase(0, start);
+    if (cleanReal.empty()) cleanReal = COMIC_CHAT_PRODUCT;
+    return "USER " + cleanIdent + " 0 * :" + cleanReal;
 }
 
 void IrcSession::receive(std::string_view bytes) {

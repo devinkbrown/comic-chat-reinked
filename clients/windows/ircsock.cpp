@@ -1613,7 +1613,18 @@ void CIrcSocket::BeginAccountLogin(const char* nick, const char* realName) {
         return;
     }
     const std::string nickLine = std::string("NICK ") + nick + "\r\n";
-    const std::string userLine = std::string("USER comicchat 0 * :") + realName + "\r\n";
+    std::string ident = "comicchat";
+    if (!theApp.m_strEmail.IsEmpty()) {
+        std::string custom;
+        for (const char* p = GetMyUserName(); p && *p; ++p) {
+            const unsigned char c = static_cast<unsigned char>(*p);
+            if (c <= ' ' || c == ':' || c == 0x7f) continue;
+            if (custom.size() >= 64) break;
+            custom.push_back(*p);
+        }
+        if (!custom.empty()) ident = std::move(custom);
+    }
+    const std::string userLine = "USER " + ident + " 0 * :" + realName + "\r\n";
     if (nickLine.size() > 512 || userLine.size() > 512) { FailAccount(); return; }
     if (!external && (!m_pszPassword || !*m_pszPassword)) {
         const auto generation = TransportGeneration();

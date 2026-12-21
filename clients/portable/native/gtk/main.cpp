@@ -5565,6 +5565,8 @@ void ChatWindow::connectTo(const SavedServer& target, const std::string& nick, s
     options.multipleRooms = true;  // a tab for each room you join
     options.protectedRooms = true;  // Room > Protected Room
     options.account = target.mechanism == "EXTERNAL" ? std::string() : target.account;
+    options.realName = configString("connect", "realName", "");
+    options.ident = configString("connect", "ident", "");
     options.password = std::move(password);
     std::fill(password.begin(), password.end(), '\0');
     options.mechanism = target.mechanism;
@@ -5690,24 +5692,32 @@ void ChatWindow::showConnectDialog(std::optional<SavedServer> preset) {
     gtk_spin_button_set_value(GTK_SPIN_BUTTON(port), 6697);
     GtkWidget* nick = gtk_entry_new();
     gtk_editable_set_text(GTK_EDITABLE(nick), configString("connect", "nick", "ComicGuest").c_str());
+    GtkWidget* realName = gtk_entry_new();
+    gtk_editable_set_text(GTK_EDITABLE(realName), configString("connect", "realName", "").c_str());
+    gtk_entry_set_placeholder_text(GTK_ENTRY(realName), COMIC_CHAT_PRODUCT);
+    GtkWidget* ident = gtk_entry_new();
+    gtk_editable_set_text(GTK_EDITABLE(ident), configString("connect", "ident", "").c_str());
+    gtk_entry_set_placeholder_text(GTK_ENTRY(ident), "Leave empty to use your nickname");
     GtkWidget* room = gtk_entry_new();
     gtk_entry_set_placeholder_text(GTK_ENTRY(room), "Leave empty to just connect");
     field(0, "Ser_ver", host);
     field(1, "_Port", port);
     field(2, "_Nickname", nick);
-    field(3, "_Go to room", room);
+    field(3, "Full _name", realName);
+    field(4, "_Ident", ident);
+    field(5, "_Go to room", room);
     GtkWidget* tls = gtk_check_button_new_with_mnemonic("Use _TLS encryption (post-quantum when the server offers it)");
     gtk_check_button_set_active(GTK_CHECK_BUTTON(tls), TRUE);
-    gtk_grid_attach(GTK_GRID(grid), tls, 1, 4, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), tls, 1, 6, 1, 1);
     GtkWidget* insecure = gtk_check_button_new_with_mnemonic("Accept an _invalid server certificate (not verified)");
-    gtk_grid_attach(GTK_GRID(grid), insecure, 1, 5, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), insecure, 1, 7, 1, 1);
     // Account sign-in: the account is saved with the server, the password never.
     GtkWidget* account = gtk_entry_new();
     gtk_entry_set_placeholder_text(GTK_ENTRY(account), "Leave empty to connect without an account");
     GtkWidget* password = gtk_password_entry_new();
     gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(password), TRUE);
-    field(6, "_Account", account);
-    field(7, "Pass_word", password);
+    field(8, "_Account", account);
+    field(9, "Pass_word", password);
     gtk_box_append(GTK_BOX(box), grid);
 
     // Advanced security: a client certificate, signing in with it, and a
@@ -5763,11 +5773,13 @@ void ChatWindow::showConnectDialog(std::optional<SavedServer> preset) {
     gtk_window_set_default_widget(GTK_WINDOW(dialog), connectButton);
     gtk_entry_set_activates_default(GTK_ENTRY(host), TRUE);
     gtk_entry_set_activates_default(GTK_ENTRY(nick), TRUE);
+    gtk_entry_set_activates_default(GTK_ENTRY(realName), TRUE);
+    gtk_entry_set_activates_default(GTK_ENTRY(ident), TRUE);
     gtk_entry_set_activates_default(GTK_ENTRY(room), TRUE);
 
     struct Form {
         ChatWindow* owner;
-        GtkWidget *dialog, *list, *host, *port, *nick, *room, *tls, *insecure, *account, *password;
+        GtkWidget *dialog, *list, *host, *port, *nick, *realName, *ident, *room, *tls, *insecure, *account, *password;
         GtkWidget *advanced, *method, *certificate, *pin, *problem;
         std::vector<SavedServer> servers;
         void complain(const std::string& text, GtkWidget* focus) {
@@ -5815,7 +5827,7 @@ void ChatWindow::showConnectDialog(std::optional<SavedServer> preset) {
             return s;
         }
     };
-    auto* form = new Form{this, dialog, list, host, port, nick, room, tls, insecure, account, password,
+    auto* form = new Form{this, dialog, list, host, port, nick, realName, ident, room, tls, insecure, account, password,
                           advanced, method, certificate, pin, problem, loadServers()};
     g_signal_connect(browse, "clicked", G_CALLBACK(+[](GtkButton*, gpointer f) {
         auto* form = static_cast<Form*>(f);
@@ -5864,6 +5876,8 @@ void ChatWindow::showConnectDialog(std::optional<SavedServer> preset) {
         }
         gtk_editable_set_text(GTK_EDITABLE(form->password), "");
         setConfigString("connect", "nick", who);
+        setConfigString("connect", "realName", gtk_editable_get_text(GTK_EDITABLE(form->realName)));
+        setConfigString("connect", "ident", gtk_editable_get_text(GTK_EDITABLE(form->ident)));
         ChatWindow* owner = form->owner;
         gtk_window_destroy(GTK_WINDOW(form->dialog));
         owner->connectTo(chosen, who, std::move(secret));

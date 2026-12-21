@@ -2391,10 +2391,16 @@ private:
             fillServers(servers);
         });
 
+        auto *fullName = new QLineEdit(realName);
+        fullName->setPlaceholderText(QStringLiteral(COMIC_CHAT_PRODUCT));
+        auto *ident = new QLineEdit(identName);
+        ident->setPlaceholderText(tr("Leave empty to use your nickname"));
         auto *form = new QFormLayout;
         form->addRow(tr("Ser&ver"), server);
         form->addRow(tr("&Port"), port);
         form->addRow(tr("&Nickname"), nick);
+        form->addRow(tr("&Full name"), fullName);
+        form->addRow(tr("&Ident"), ident);
         form->addRow(tr("&Go to room"), channel);
         form->addRow("", tls);
         outer->addLayout(form);
@@ -2446,6 +2452,10 @@ private:
         dialog.resize(dialog.sizeHint().expandedTo(QSize(460, 0)));
         if (dialog.exec() != QDialog::Accepted) return;
         QSettings().setValue("nick", nick->text().trimmed());
+        realName = fullName->text().trimmed();
+        identName = ident->text().trimmed();
+        QSettings().setValue("realName", realName);
+        QSettings().setValue("ident", identName);
         serverName = server->text().trimmed(); nickName = nick->text().trimmed();
         pendingChannel = channel->text().trimmed();
         if (serverName.isEmpty() || nickName.isEmpty()) { statusBar()->showMessage("Server and nickname are required"); return; }
@@ -2730,7 +2740,20 @@ private:
         scramFinalAck = identifyPending = false;
         sendRaw(QString::fromStdString(capabilities.begin(std::move(wanted), mechanisms)));
         sendRaw("NICK " + nickName);
-        sendRaw("USER " + nickName + " 0 * :" COMIC_CHAT_PRODUCT);
+        QString userIdent;
+        for (const char ch : identName.toUtf8()) {
+            const unsigned char c = static_cast<unsigned char>(ch);
+            if (c <= ' ' || c == ':' || c == 0x7f) continue;
+            if (userIdent.size() >= 64) break;
+            userIdent.append(QLatin1Char(ch));
+        }
+        if (userIdent.isEmpty()) userIdent = nickName;
+        QString userReal = realName;
+        userReal.remove(QLatin1Char('\r'));
+        userReal.remove(QLatin1Char('\n'));
+        userReal = userReal.trimmed().left(200);
+        if (userReal.isEmpty()) userReal = QStringLiteral(COMIC_CHAT_PRODUCT);
+        sendRaw("USER " + userIdent + " 0 * :" + userReal);
     }
     void failAuthentication(const QString &reason) {
         attachmentTimer.stop();
@@ -5201,7 +5224,8 @@ private:
     std::unique_ptr<ircv3::Scram> scram;
     bool scramAnswered = false, scramFinalAck = false, identifyPending = false;
     ircv3::Message welcomeMessage;
-    QString serverName, nickName, pendingChannel, currentChannel;
+    QString serverName, nickName, identName = QSettings().value("ident").toString(),
+            realName = QSettings().value("realName").toString(), pendingChannel, currentChannel;
     // Scripts: mIRC scripts run inside; Python, JavaScript, Java and Rust
     // scripts run as their own processes. What they send goes through the
     // same pacing and encrypted-room checks as what you type.
