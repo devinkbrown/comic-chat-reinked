@@ -32,6 +32,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: portable-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   linux:
     name: Linux CMake and Meson
@@ -280,7 +284,7 @@ jobs:
 
   macos:
     name: macOS native and Qt apps
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 50
     env:
       BASH_ENV: ${{ github.workspace }}/.github/scripts/log-steps.sh
