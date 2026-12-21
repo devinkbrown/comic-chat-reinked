@@ -12,6 +12,9 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #else
 #include <dlfcn.h>
@@ -161,8 +164,8 @@ bool ScriptNative::call(const std::string& library, const std::string& proc,
     if (!fn) { error = "exported function not found: " + proc; return false; }
 
     std::vector<char> dBuf(4096, '\0'), pBuf(4096, '\0');
-    const std::size_t dn = std::min(data.size(), dBuf.size() - 1);
-    const std::size_t pn = std::min(parms.size(), pBuf.size() - 1);
+    const std::size_t dn = (std::min)(data.size(), dBuf.size() - 1);
+    const std::size_t pn = (std::min)(parms.size(), pBuf.size() - 1);
     std::memcpy(dBuf.data(), data.data(), dn);
     std::memcpy(pBuf.data(), parms.data(), pn);
     out.code = fn(nullptr, nullptr, dBuf.data(), pBuf.data(), 0, 0);

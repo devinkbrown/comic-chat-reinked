@@ -465,7 +465,7 @@ public:
     void ShowProtectedRoom(CWnd* owner, const char* room);
     // Onyx room calls (onyxcall.cpp).
     bool CanCall(const char* room) const;
-    bool IsOnyx() const { return m_roomPolicies && m_roomPolicies->active(); }
+    bool IsOnyx() const;
     bool ShowRoomCall(CWnd* owner, const char* room);
     bool DescribeCall(const char* room, onyx_link::Session& session) const;
     bool SendCallLine(UINT generation, const char* room, const char* line, size_t length);

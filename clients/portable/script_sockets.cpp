@@ -11,15 +11,19 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
 using SockFd = SOCKET;
+using PollFd = WSAPOLLFD;
 static constexpr SockFd kBadFd = INVALID_SOCKET;
 static int sockErr() { return WSAGetLastError(); }
 static void closeFd(SockFd fd) { if (fd != kBadFd) closesocket(fd); }
 static bool isWouldBlock(int e) { return e == WSAEWOULDBLOCK || e == WSAEINPROGRESS || e == WSAEALREADY; }
 static void setNonBlock(SockFd fd) { u_long on = 1; ioctlsocket(fd, FIONBIO, &on); }
-static int sockPoll(struct pollfd* fds, unsigned long n, int timeout) { return WSAPoll(fds, n, timeout); }
+static int sockPoll(PollFd* fds, unsigned long n, int timeout) { return WSAPoll(fds, n, timeout); }
 #else
 #include <arpa/inet.h>
 #include <cerrno>
@@ -31,6 +35,7 @@ static int sockPoll(struct pollfd* fds, unsigned long n, int timeout) { return W
 #include <sys/types.h>
 #include <unistd.h>
 using SockFd = int;
+using PollFd = struct pollfd;
 static constexpr SockFd kBadFd = -1;
 static int sockErr() { return errno; }
 static void closeFd(SockFd fd) { if (fd >= 0) ::close(fd); }
@@ -39,7 +44,7 @@ static void setNonBlock(SockFd fd) {
     const int flags = fcntl(fd, F_GETFL, 0);
     if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 }
-static int sockPoll(struct pollfd* fds, nfds_t n, int timeout) { return ::poll(fds, n, timeout); }
+static int sockPoll(PollFd* fds, nfds_t n, int timeout) { return ::poll(fds, n, timeout); }
 #endif
 
 namespace comic_script {
@@ -377,7 +382,7 @@ std::size_t ScriptSockets::read(const std::string& name, bool raw, std::size_t m
     Entry& e = *it->second;
     if (e.rxBuf.empty()) return 0;
     if (raw) {
-        const std::size_t n = std::min(e.rxBuf.size(), maxBytes == 0 ? std::size_t(4096) : maxBytes);
+        const std::size_t n = (std::min)(e.rxBuf.size(), maxBytes == 0 ? std::size_t(4096) : maxBytes);
         out = e.rxBuf.substr(0, n);
         e.rxBuf.erase(0, n);
         e.info.rq = e.rxBuf.size();
@@ -460,13 +465,13 @@ std::vector<SocketEvent> ScriptSockets::poll(long long nowMs) {
     std::vector<SocketEvent> events;
     if (impl_->sockets.empty()) return events;
 
-    std::vector<struct pollfd> fds;
+    std::vector<PollFd> fds;
     std::vector<std::string> keys;
     fds.reserve(impl_->sockets.size());
     keys.reserve(impl_->sockets.size());
     for (auto& [k, e] : impl_->sockets) {
         if (e->info.createdMs == 0) e->info.createdMs = nowMs;
-        struct pollfd pfd{};
+        PollFd pfd{};
         pfd.fd = e->fd;
         if (!e->info.paused) pfd.events |= POLLIN;
         if (e->info.status == "connecting" || !e->txBuf.empty()) pfd.events |= POLLOUT;

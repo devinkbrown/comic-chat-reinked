@@ -532,6 +532,9 @@ void scrollToEnd(GtkWidget* view) {
 }
 
 class ChatWindow;
+GtkWidget* modalWindow(GtkWidget* parent, const char* title, int width, int height);
+GtkWidget* paddedBox(GtkWidget* dialog);
+GtkWidget* leftLabel(const char* text);
 GMenu* g_scriptCommands = nullptr;  // Tools > Script Commands in the menu bar
 std::vector<ChatWindow*> g_windows;
 
@@ -2754,9 +2757,11 @@ private:
                 g_object_set_data(G_OBJECT(w), "cid", GINT_TO_POINTER(c.id));
                 g_signal_connect(w, "clicked", G_CALLBACK(+[](GtkButton* btn, gpointer p) {
                     auto* e = static_cast<ScriptDlgEntry*>(p);
-                    if (e->callback)
+                    if (e->callback) {
+                        const char* lbl = gtk_button_get_label(btn);
                         e->callback("sclick", GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "cid")),
-                                    gtk_button_get_label(btn) ?: "", false, -1);
+                                    lbl ? lbl : "", false, -1);
+                    }
                 }), raw);
             } else if (c.kind == "check" || c.kind == "radio") {
                 w = gtk_check_button_new_with_label(c.text.c_str());
@@ -2764,9 +2769,11 @@ private:
                 g_object_set_data(G_OBJECT(w), "cid", GINT_TO_POINTER(c.id));
                 g_signal_connect(w, "toggled", G_CALLBACK(+[](GtkCheckButton* cbw, gpointer p) {
                     auto* e = static_cast<ScriptDlgEntry*>(p);
-                    if (e->callback)
+                    if (e->callback) {
+                        const char* lbl = gtk_check_button_get_label(cbw);
                         e->callback("sclick", GPOINTER_TO_INT(g_object_get_data(G_OBJECT(cbw), "cid")),
-                                    gtk_check_button_get_label(cbw) ?: "", gtk_check_button_get_active(cbw), -1);
+                                    lbl ? lbl : "", gtk_check_button_get_active(cbw), -1);
+                    }
                 }), raw);
             } else if (c.kind == "combo") {
                 std::vector<const char*> strs;
@@ -4930,10 +4937,11 @@ void ChatWindow::openArtPicker(bool focusBackdrop) {
     g_signal_connect(cancelBtn, "clicked", G_CALLBACK(+[](GtkButton*, gpointer p) {
         gtk_window_destroy(GTK_WINDOW(static_cast<State*>(p)->dialog));
     }), st);
-    g_signal_connect(applyBtn, "clicked", G_CALLBACK(+[](GtkButton*, gpointer p) {
+    auto onApply = +[](GtkButton*, gpointer p) {
         auto* s = static_cast<State*>(p);
         ChatWindow* w = s->win;
-        const std::string av = s->avatar, bg = s->backdrop;
+        const std::string av = s->avatar;
+        const std::string bg = s->backdrop;
         if (!av.empty()) {
             w->forEachEngine([&](ComicEngine& art) { art.selectLocalAvatar(av); });
             if (w->session) w->session->announceCharacter();
@@ -4947,7 +4955,8 @@ void ChatWindow::openArtPicker(bool focusBackdrop) {
         w->refreshMembers();
         w->pageDirty = true;
         gtk_window_destroy(GTK_WINDOW(s->dialog));
-    }), st);
+    };
+    g_signal_connect(applyBtn, "clicked", G_CALLBACK(onApply), st);
 
     st->refill();
     st->updatePreview();

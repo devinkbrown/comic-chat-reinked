@@ -1598,6 +1598,8 @@ void CIrcSocket::ServicesTimeout() {
     FinishServicesLogin();
 }
 
+bool CIrcSocket::IsOnyx() const { return m_roomPolicies && m_roomPolicies->active(); }
+
 void CIrcSocket::AccountTimeout() {
     if (m_accountDeadline && GetTickCount64() >= m_accountDeadline) FailAccount();
 }

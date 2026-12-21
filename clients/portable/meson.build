@@ -257,6 +257,7 @@ if not qt_app.disabled()
       mac_app = executable('comic-chat-mac', 'native/macos/main.mm',
         # The macOS SDK headers use enum arithmetic that C++26 rejects.
         objcpp_args: ['-std=c++23', '-fobjc-arc'],
+        link_args: meson.get_compiler('objcpp').get_supported_link_arguments(['-Wl,-no_warn_duplicate_libraries']),
         dependencies: [native_call, native_engine, native_session, native_protected,
                        dependency('appleframeworks', modules: ['Cocoa', 'Network', 'Security', 'UniformTypeIdentifiers'])],
       )

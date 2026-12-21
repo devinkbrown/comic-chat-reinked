@@ -1,9 +1,10 @@
 // Scripting in the Windows client: the client's side of comic_script::Host.
+#include "stdafx.h"
+#include <wincrypt.h>
 #include "../portable/scripting.h"
 #include "../portable/armor_script_tls.h"
 #include "../portable/sysinfo.h"
 #include "../portable/floodguard.h"
-#include <wincrypt.h>
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
@@ -11,7 +12,6 @@
 #include <memory>
 #include <string>
 #include <vector>
-#include "stdafx.h"
 #include "chat.h"
 #include "chatdoc.h"
 #include "ircproto.h"
@@ -111,41 +111,45 @@ public:
         if (!currentRoom) return {};
         return std::string((LPCSTR)currentRoom->m_strTopic);
     }
+    struct PromptBoxState {
+        std::wstring prompt, initial, out;
+        bool password = false;
+        bool ok = false;
+    };
+    static PromptBoxState* s_activePrompt;
+    static INT_PTR CALLBACK promptDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
+        if (msg == WM_INITDIALOG && s_activePrompt) {
+            HWND ed = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", s_activePrompt->initial.c_str(),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | (s_activePrompt->password ? ES_PASSWORD : 0),
+                16, 44, 280, 24, hwnd, reinterpret_cast<HMENU>(101), GetModuleHandleW(nullptr), nullptr);
+            CreateWindowExW(0, L"BUTTON", L"OK", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+                136, 80, 75, 26, hwnd, reinterpret_cast<HMENU>(IDOK), GetModuleHandleW(nullptr), nullptr);
+            CreateWindowExW(0, L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                221, 80, 75, 26, hwnd, reinterpret_cast<HMENU>(IDCANCEL), GetModuleHandleW(nullptr), nullptr);
+            CreateWindowExW(0, L"STATIC", s_activePrompt->prompt.c_str(), WS_CHILD | WS_VISIBLE,
+                16, 14, 280, 24, hwnd, reinterpret_cast<HMENU>(100), GetModuleHandleW(nullptr), nullptr);
+            SetFocus(ed);
+            return FALSE;
+        }
+        if (msg == WM_COMMAND && LOWORD(wp) == IDOK && s_activePrompt) {
+            wchar_t buf[1024]{};
+            GetDlgItemTextW(hwnd, 101, buf, 1024);
+            s_activePrompt->out = buf;
+            s_activePrompt->ok = true;
+            EndDialog(hwnd, IDOK);
+            return TRUE;
+        }
+        if (msg == WM_COMMAND && LOWORD(wp) == IDCANCEL) { EndDialog(hwnd, IDCANCEL); return TRUE; }
+        return FALSE;
+    }
+
     bool prompt(const comic_script::PromptSpec& spec, comic_script::PromptResult& res) override {
         const std::wstring title = wide(spec.title.empty() ? "Script Input" : spec.title);
         const std::wstring text = wide(spec.prompt);
         if (spec.edit || spec.password) {
             // Minimal in-memory Win32 modal input dialog.
-            struct BoxState { std::wstring prompt, initial, out; bool password, ok; };
-            static BoxState* activeState = nullptr;
-            BoxState st{text, wide(spec.initial), {}, spec.password, false};
-            activeState = &st;
-            auto dlgProc = [](HWND hwnd, UINT msg, WPARAM wp, LPARAM) -> INT_PTR {
-                if (msg == WM_INITDIALOG && activeState) {
-                    SetDlgItemTextW(hwnd, 100, activeState->prompt.c_str());
-                    HWND ed = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", activeState->initial.c_str(),
-                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | (activeState->password ? ES_PASSWORD : 0),
-                        16, 44, 280, 24, hwnd, reinterpret_cast<HMENU>(101), GetModuleHandleW(nullptr), nullptr);
-                    CreateWindowExW(0, L"BUTTON", L"OK", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-                        136, 80, 75, 26, hwnd, reinterpret_cast<HMENU>(IDOK), GetModuleHandleW(nullptr), nullptr);
-                    CreateWindowExW(0, L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-                        221, 80, 75, 26, hwnd, reinterpret_cast<HMENU>(IDCANCEL), GetModuleHandleW(nullptr), nullptr);
-                    CreateWindowExW(0, L"STATIC", activeState->prompt.c_str(), WS_CHILD | WS_VISIBLE,
-                        16, 14, 280, 24, hwnd, reinterpret_cast<HMENU>(100), GetModuleHandleW(nullptr), nullptr);
-                    SetFocus(ed);
-                    return FALSE;
-                }
-                if (msg == WM_COMMAND && LOWORD(wp) == IDOK && activeState) {
-                    wchar_t buf[1024]{};
-                    GetDlgItemTextW(hwnd, 101, buf, 1024);
-                    activeState->out = buf;
-                    activeState->ok = true;
-                    EndDialog(hwnd, IDOK);
-                    return TRUE;
-                }
-                if (msg == WM_COMMAND && LOWORD(wp) == IDCANCEL) { EndDialog(hwnd, IDCANCEL); return TRUE; }
-                return FALSE;
-            };
+            PromptBoxState st{text, wide(spec.initial), {}, spec.password, false};
+            s_activePrompt = &st;
             alignas(4) BYTE mem[256]{};
             auto* tpl = reinterpret_cast<DLGTEMPLATE*>(mem);
             tpl->style = DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU;
@@ -153,10 +157,11 @@ public:
             tpl->cy = 82;
             auto* tptr = reinterpret_cast<WORD*>(tpl + 1);
             tptr += 2; // menu + class
-            for (wchar_t ch : title) *tptr++ = ch;
+            const size_t maxTitleChars = 80;
+            for (size_t i = 0; i < title.size() && i < maxTitleChars; ++i) *tptr++ = title[i];
             *tptr++ = 0;
-            DialogBoxIndirectParamW(GetModuleHandleW(nullptr), tpl, AfxGetMainWnd() ? AfxGetMainWnd()->GetSafeHwnd() : nullptr, dlgProc, 0);
-            activeState = nullptr;
+            DialogBoxIndirectParamW(GetModuleHandleW(nullptr), tpl, AfxGetMainWnd() ? AfxGetMainWnd()->GetSafeHwnd() : nullptr, promptDlgProc, 0);
+            s_activePrompt = nullptr;
             res.accepted = st.ok;
             res.cancelled = !st.ok;
             res.text = utf8(st.out.c_str());
@@ -240,7 +245,7 @@ public:
         entry->hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, L"ComicScriptDialog",
             wide(spec.title.empty() ? spec.name : spec.title).c_str(),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-            CW_USEDEFAULT, CW_USEDEFAULT, std::max(180, int(spec.w * sx) + 16), std::max(120, int(spec.h * sy) + 39),
+            CW_USEDEFAULT, CW_USEDEFAULT, (std::max)(180, int(spec.w * sx) + 16), (std::max)(120, int(spec.h * sy) + 39),
             parent, nullptr, GetModuleHandleW(nullptr), entry.get());
         if (!entry->hwnd) return false;
         for (const auto& c : spec.controls) {
@@ -255,7 +260,7 @@ public:
             else if (c.kind == "box") { cls = L"BUTTON"; style |= BS_GROUPBOX; }
             HWND ctrl = CreateWindowExW((c.kind == "edit" || c.kind == "list") ? WS_EX_CLIENTEDGE : 0,
                 cls, wide(c.text).c_str(), style, int(c.x * sx), int(c.y * sy),
-                std::max(24, int(c.w * sx)), std::max(18, int(c.h * sy)),
+                (std::max)(24, int(c.w * sx)), (std::max)(18, int(c.h * sy)),
                 entry->hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(c.id)), GetModuleHandleW(nullptr), nullptr);
             if (!ctrl) continue;
             EnableWindow(ctrl, c.enabled ? TRUE : FALSE);
@@ -322,6 +327,8 @@ public:
     bool connected() const override { return CurrentConnection() && CurrentSocket().m_hSocket != INVALID_SOCKET; }
     std::string clientVersion() const override { return COMIC_CHAT_PRODUCT_VERSION " (Windows)"; }
 };
+
+WindowsHost::PromptBoxState* WindowsHost::s_activePrompt = nullptr;
 
 WindowsHost host;
 std::unique_ptr<comic_script::Manager> manager;
