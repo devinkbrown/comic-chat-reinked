@@ -341,8 +341,10 @@ jobs:
         run: |
           set -eux
           qt="$(brew --prefix qt)"
-          "$qt/bin/macdeployqt" "Comic Chat Qt.app"
-          "$qt/bin/macdeployqt" "Comic Chat.app"
+          brew_lib="$(brew --prefix)/lib"
+          "$qt/bin/macdeployqt" "Comic Chat Qt.app" -libpath="$brew_lib"
+          "$qt/bin/macdeployqt" "Comic Chat.app" -libpath="$brew_lib"
+          test -f "Comic Chat.app/Contents/Frameworks/libjxl_cms.0.13.dylib"
           # The native app draws its comic page with Qt off screen.
           # Homebrew's qt is a meta-package: the platform plugins live in qtbase.
           plugin=$(find -L "$(brew --prefix qtbase)/" "$qt/" -path '*platforms/libqoffscreen.dylib' 2>/dev/null | head -n 1)
