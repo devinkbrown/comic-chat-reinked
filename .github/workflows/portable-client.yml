@@ -56,9 +56,7 @@ jobs:
           curl -fsSLo jxl-debs-amd64-ubuntu-24.04.tar "https://github.com/libjxl/libjxl/releases/download/v0.13.0/jxl-debs-amd64-ubuntu-24.04.tar"
           tar -C jxl-debs -xf jxl-debs-amd64-ubuntu-24.04.tar
           ls -la jxl-debs
-          debs=$(find jxl-debs -maxdepth 2 -name '*.deb' \
-            ! -name '*gdk*' ! -name '*gimp*' ! -name '*tools*' ! -name '*java*' ! -name '*dbgsym*' ! -name '*devtools*' | sort)
-          test -n "$debs"
+          debs="$PWD/jxl-debs/libjxl_0.13.0_amd64.deb $PWD/jxl-debs/libjxl-dev_0.13.0_amd64.deb"
           sudo apt-get install --yes --no-install-recommends $debs
           pkg-config --modversion libjxl
           test "$(pkg-config --modversion libjxl)" = "0.13.0"
