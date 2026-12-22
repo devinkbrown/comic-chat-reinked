@@ -10,6 +10,7 @@ does it ensure sibling dylibs carry @loader_path in LC_RPATH.
 
 from __future__ import annotations
 
+import argparse
 import os
 from pathlib import Path
 import shutil
@@ -19,7 +20,6 @@ import sys
 
 
 SYSTEM_PREFIXES = ("/System/", "/usr/lib/")
-HOMEBREW_PREFIXES = ("/opt/homebrew/", "/usr/local/")
 
 
 def run(cmd: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -60,10 +60,10 @@ def brew_prefix() -> Path:
     return Path("/opt/homebrew")
 
 
-def build_lookup_tables(prefix: Path) -> tuple[dict[str, Path], dict[str, Path]]:
+def build_lookup_tables(prefix: Path, extra_lib_dirs: list[Path]) -> tuple[dict[str, Path], dict[str, Path]]:
     dylibs: dict[str, Path] = {}
     frameworks: dict[str, Path] = {}
-    search_dirs: list[Path] = []
+    search_dirs: list[Path] = [d for d in extra_lib_dirs if d.is_dir()]
     if (prefix / "lib").is_dir():
         search_dirs.append(prefix / "lib")
     opt_dir = prefix / "opt"
@@ -223,15 +223,15 @@ def bundle_app(app: Path, dylib_map: dict[str, Path], fw_map: dict[str, Path]) -
             for dep in otool_deps(binary):
                 if dep.startswith(SYSTEM_PREFIXES):
                     continue
-                is_brew = dep.startswith(HOMEBREW_PREFIXES)
+                is_abs = dep.startswith("/")
                 is_rpath = dep.startswith("@rpath/")
-                if not (is_brew or is_rpath):
+                if not (is_abs or is_rpath):
                     continue
 
                 if ".framework/" in dep:
                     fw_rel = dep.split("@rpath/", 1)[1] if is_rpath else dep[dep.rfind("/") + 1 :]
-                    if is_brew:
-                        # Extract <Name>.framework/... from full Homebrew path.
+                    if is_abs:
+                        # Extract <Name>.framework/... from full absolute path.
                         idx = dep.find(".framework/")
                         start = dep.rfind("/", 0, idx) + 1
                         fw_rel = dep[start:]
@@ -241,7 +241,7 @@ def bundle_app(app: Path, dylib_map: dict[str, Path], fw_map: dict[str, Path]) -
                         copy_framework(fw_map[fw_name], frameworks_dir / fw_name)
                         copied_fws.append(fw_name)
                         changed = True
-                    if is_brew and dst_fw_bin.exists():
+                    if is_abs and dst_fw_bin.exists():
                         make_writable(binary)
                         run(["install_name_tool", "-change", dep, f"@rpath/{fw_rel}", str(binary)])
                         rewritten += 1
@@ -252,7 +252,7 @@ def bundle_app(app: Path, dylib_map: dict[str, Path], fw_map: dict[str, Path]) -
                     continue
                 dst = frameworks_dir / name
                 if not dst.exists():
-                    src = Path(dep) if is_brew and Path(dep).is_file() else dylib_map.get(name)
+                    src = Path(dep) if is_abs and Path(dep).is_file() else dylib_map.get(name)
                     if src is not None and src.is_file():
                         shutil.copyfile(src, dst)
                         dst.chmod(0o755)
@@ -260,7 +260,7 @@ def bundle_app(app: Path, dylib_map: dict[str, Path], fw_map: dict[str, Path]) -
                         ensure_rpath(dst, "@loader_path")
                         copied_dylibs.append(name)
                         changed = True
-                if is_brew and dst.exists():
+                if is_abs and dst.exists():
                     make_writable(binary)
                     run(["install_name_tool", "-change", dep, f"@rpath/{name}", str(binary)])
                     rewritten += 1
@@ -272,8 +272,8 @@ def bundle_app(app: Path, dylib_map: dict[str, Path], fw_map: dict[str, Path]) -
         for dep in otool_deps(binary):
             if dep.startswith(SYSTEM_PREFIXES):
                 continue
-            if dep.startswith(HOMEBREW_PREFIXES):
-                errors.append(f"{rel}: absolute Homebrew reference remains: {dep}")
+            if dep.startswith("/"):
+                errors.append(f"{rel}: absolute non-system reference remains: {dep}")
             elif dep.startswith("@rpath/"):
                 target = frameworks_dir / dep[len("@rpath/"):]
                 if not target.exists():
@@ -291,12 +291,20 @@ def bundle_app(app: Path, dylib_map: dict[str, Path], fw_map: dict[str, Path]) -
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) < 2:
-        print(f"Usage: {argv[0]} APP.app [APP2.app ...]", file=sys.stderr)
-        return 2
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--lib-dir",
+        action="append",
+        default=[],
+        help="Additional library directory to search before Homebrew prefixes (repeatable)",
+    )
+    parser.add_argument("apps", nargs="+", help="macOS .app bundle paths")
+    args = parser.parse_args(argv[1:])
+
     prefix = brew_prefix()
-    dylib_map, fw_map = build_lookup_tables(prefix)
-    for arg in argv[1:]:
+    extra_lib_dirs = [Path(d).resolve() for d in args.lib_dir]
+    dylib_map, fw_map = build_lookup_tables(prefix, extra_lib_dirs)
+    for arg in args.apps:
         app = Path(arg).resolve()
         if not (app / "Contents").is_dir():
             print(f"Not an app bundle: {app}", file=sys.stderr)

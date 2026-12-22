@@ -294,8 +294,50 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v5
 
-      - name: Install Qt and Ninja
-        run: brew install qt ninja jpeg-xl
+      - name: Install Qt 6.8.3
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: 'mac'
+          target: 'desktop'
+          modules: 'qtmultimedia'
+
+      - name: Ensure Ninja and pkg-config
+        run: |
+          set -eu
+          command -v ninja || python3 -m pip install --user ninja
+          command -v pkg-config
+
+      - name: Build libjxl 0.13.0
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -eux
+          git clone --depth 1 --branch v0.13.0 https://github.com/libjxl/libjxl.git libjxl-src
+          git -C libjxl-src submodule update --init --depth 1 third_party/brotli third_party/highway third_party/skcms
+          cmake -G Ninja -S libjxl-src -B libjxl-build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/jxl-prefix" \
+            -DCMAKE_INSTALL_NAME_DIR="@rpath" \
+            -DCMAKE_MACOSX_RPATH=ON \
+            -DBUILD_SHARED_LIBS=ON \
+            -DBUILD_TESTING=OFF \
+            -DJPEGXL_ENABLE_TOOLS=OFF \
+            -DJPEGXL_ENABLE_BENCHMARK=OFF \
+            -DJPEGXL_ENABLE_EXAMPLES=OFF \
+            -DJPEGXL_ENABLE_MANPAGES=OFF \
+            -DJPEGXL_ENABLE_DOXYGEN=OFF \
+            -DJPEGXL_ENABLE_JNI=OFF \
+            -DJPEGXL_ENABLE_SJPEG=OFF \
+            -DJPEGXL_ENABLE_OPENEXR=OFF \
+            -DJPEGXL_ENABLE_PLUGINS=OFF \
+            -DJPEGXL_ENABLE_SKCMS=ON \
+            -DJPEGXL_FORCE_SYSTEM_BROTLI=OFF \
+            -DJPEGXL_FORCE_SYSTEM_HWY=OFF \
+            -DJPEGXL_FORCE_SYSTEM_LCMS2=OFF
+          cmake --build libjxl-build --parallel 4
+          cmake --install libjxl-build
+          ls -la "$RUNNER_TEMP/jxl-prefix/lib"
+          PKG_CONFIG_PATH="$RUNNER_TEMP/jxl-prefix/lib/pkgconfig" pkg-config --modversion libjxl
 
       - name: Install Zig 0.17.0
         working-directory: ${{ runner.temp }}
@@ -317,7 +359,10 @@ jobs:
         working-directory: clients/portable
         run: |
           set -eux
-          cmake -G Ninja -S . -B ../../build/portable-macos -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"
+          export PKG_CONFIG_PATH="$RUNNER_TEMP/jxl-prefix/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          cmake -G Ninja -S . -B ../../build/portable-macos -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$Qt6_DIR" \
+            -DCMAKE_BUILD_RPATH="$RUNNER_TEMP/jxl-prefix/lib"
           cmake --build ../../build/portable-macos --parallel 3
           cmake --build ../../build/portable-macos --target comic-chat-portable qt_irc_test onyx_call_test --parallel 3
           QT_QPA_PLATFORM=offscreen ctest --test-dir ../../build/portable-macos --output-on-failure --timeout 300 -E '^onyx_vault$'
@@ -353,21 +398,25 @@ jobs:
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
           set -eux
-          qt="$(brew --prefix qt)"
-          brew_lib="$(brew --prefix)/lib"
-          "$qt/bin/macdeployqt" "Comic Chat Qt.app" -libpath="$brew_lib"
-          "$qt/bin/macdeployqt" "Comic Chat.app" -libpath="$brew_lib"
+          qt="${Qt6_DIR:?Qt6_DIR not set}"
+          jxl_lib="$RUNNER_TEMP/jxl-prefix/lib"
+          "$qt/bin/macdeployqt" "Comic Chat Qt.app" -libpath="$jxl_lib"
+          "$qt/bin/macdeployqt" "Comic Chat.app" -libpath="$jxl_lib"
           # The native app draws its comic page with Qt off screen.
-          # Homebrew's qt is a meta-package: the platform plugins live in qtbase.
-          plugin=$(find -L "$(brew --prefix qtbase)/" "$qt/" -path '*platforms/libqoffscreen.dylib' 2>/dev/null | head -n 1)
+          plugin="$qt/plugins/platforms/libqoffscreen.dylib"
+          if [ ! -f "$plugin" ]; then
+            plugin=$(find -L "$qt" -path '*platforms/libqoffscreen.dylib' 2>/dev/null | head -n 1)
+          fi
           test -n "$plugin"
           mkdir -p "Comic Chat.app/Contents/PlugIns/platforms"
           cp "$plugin" "Comic Chat.app/Contents/PlugIns/platforms/"
           chmod u+w "Comic Chat.app/Contents/PlugIns/platforms/libqoffscreen.dylib"
-          # Close all transitive Homebrew @rpath dylibs and normalize install names/rpaths.
-          python3 "$GITHUB_WORKSPACE/.github/scripts/bundle-macos-dylibs.py" "Comic Chat.app" "Comic Chat Qt.app"
+          # Close all transitive @rpath dylibs and normalize install names/rpaths.
+          python3 "$GITHUB_WORKSPACE/.github/scripts/bundle-macos-dylibs.py" \
+            --lib-dir "$jxl_lib" --lib-dir "$qt/lib" \
+            "Comic Chat.app" "Comic Chat Qt.app"
+          test -f "Comic Chat.app/Contents/Frameworks/libjxl.0.13.dylib"
           test -f "Comic Chat.app/Contents/Frameworks/libjxl_cms.0.13.dylib"
-          test -f "Comic Chat.app/Contents/Frameworks/libbrotlicommon.1.dylib"
           otool -L "Comic Chat.app/Contents/PlugIns/platforms/libqoffscreen.dylib"
           # A Developer ID signature when one is configured, otherwise ad hoc.
           sh "$GITHUB_WORKSPACE/.github/scripts/sign-macos.sh" "$GITHUB_WORKSPACE/clients/portable/macos/entitlements.plist" \
