@@ -361,7 +361,7 @@ jobs:
           set -eux
           export PKG_CONFIG_PATH="$RUNNER_TEMP/jxl-prefix/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
           cmake -G Ninja -S . -B ../../build/portable-macos -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_PREFIX_PATH="$Qt6_DIR" \
+            -DCMAKE_PREFIX_PATH="${QT_ROOT_DIR:?QT_ROOT_DIR not set}" \
             -DCMAKE_BUILD_RPATH="$RUNNER_TEMP/jxl-prefix/lib"
           cmake --build ../../build/portable-macos --parallel 3
           cmake --build ../../build/portable-macos --target comic-chat-portable qt_irc_test onyx_call_test --parallel 3
@@ -398,7 +398,7 @@ jobs:
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
           set -eux
-          qt="${Qt6_DIR:?Qt6_DIR not set}"
+          qt="${QT_ROOT_DIR:?QT_ROOT_DIR not set}"
           jxl_lib="$RUNNER_TEMP/jxl-prefix/lib"
           "$qt/bin/macdeployqt" "Comic Chat Qt.app" -libpath="$jxl_lib"
           "$qt/bin/macdeployqt" "Comic Chat.app" -libpath="$jxl_lib"
